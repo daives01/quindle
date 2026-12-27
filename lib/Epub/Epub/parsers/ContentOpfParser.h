@@ -1,4 +1,5 @@
 #pragma once
+#include <BufferedFile.h>
 #include <Print.h>
 
 #include <algorithm>
@@ -6,7 +7,6 @@
 #include <optional>
 #include <vector>
 
-#include "Epub.h"
 #include "expat.h"
 
 class BookMetadataCache;
@@ -35,6 +35,8 @@ class ContentOpfParser final : public Print {
   const bool metadataOnly;
   bool metadataComplete = false;
   HalFile tempItemStore;
+  std::optional<serialization::BufferedFileWriter> manifestWriter;
+  std::optional<serialization::BufferedFileReader> manifestReader;
   std::string coverItemId;
   bool hasExplicitStartReference = false;
   // XML character data is allowed to arrive in several callbacks for one text
@@ -66,7 +68,6 @@ class ContentOpfParser final : public Print {
     uint32_t fileOffset;  // offset in .items.bin
   };
   std::deque<ItemIndexEntry> itemIndex;
-  bool useItemIndex = false;
 
   // FNV-1a hash function
   static uint32_t fnvHash(const std::string& s) {

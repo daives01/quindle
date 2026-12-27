@@ -294,3 +294,34 @@ TEST(ContentOpfParserCover, ReadingParserStillOpensManifestCache) {
   EXPECT_EQ(Storage.writeOpens, 1);
   EXPECT_EQ(Storage.readOpens, 1);
 }
+
+TEST(ContentOpfParserSpine, ResolvesOutOfOrderReferencesAcrossBuffers) {
+  std::string xml = "<package><manifest>";
+  for (int i = 0; i < 200; ++i) {
+    const auto n = std::to_string(i);
+    xml += "<item id=\"part" + n + "\" href=\"" + n + ".xhtml\"/>";
+  }
+  xml += R"(</manifest><spine><itemref idref="part199"/><itemref idref="part0"/>
+    <itemref idref="missing"/><itemref idref="part90"/></spine><guide/></package>)";
+  const std::string cachePath = "/cache", basePath = "OPS/";
+  BookMetadataCache cache;
+  Storage = {};
+  ContentOpfParser parser(cachePath, basePath, xml.size(), &cache);
+  parse(parser, xml);
+  EXPECT_EQ(cache.spine, (std::vector<std::string>{"OPS/199.xhtml", "OPS/0.xhtml", "OPS/90.xhtml"}));
+  EXPECT_EQ(Storage.readOpens, 1);
+}
+
+TEST(ContentOpfParserSpine, RejectsFailedManifestFlush) {
+  const std::string xml = R"(<package><manifest><item id="a" href="a.xhtml"/></manifest>
+    <spine><itemref idref="a"/></spine></package>)";
+  const std::string path = "/cache";
+  BookMetadataCache cache;
+  Storage = {};
+  Storage.failWrite = true;
+  ContentOpfParser parser(path, path, xml.size(), &cache);
+  ASSERT_TRUE(parser.setup());
+  EXPECT_EQ(parser.write(reinterpret_cast<const uint8_t*>(xml.data()), xml.size()), 0u);
+  EXPECT_TRUE(cache.spine.empty());
+  EXPECT_EQ(Storage.readOpens, 0);
+}

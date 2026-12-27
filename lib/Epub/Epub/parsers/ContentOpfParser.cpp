@@ -2,7 +2,6 @@
 
 #include <FsHelpers.h>
 #include <Logging.h>
-#include <Serialization.h>
 #include <XmlParserUtils.h>
 
 #include <cctype>
@@ -129,6 +128,8 @@ ContentOpfParser::~ContentOpfParser() {
   if (metadataOnly || !cache) {
     return;
   }
+  manifestWriter.reset();
+  manifestReader.reset();
   if (tempItemStore) {
     tempItemStore.close();
   }
@@ -234,38 +235,34 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
 
   if (self->state == IN_PACKAGE && xmlLocalNameEquals(name, "manifest")) {
     self->state = IN_MANIFEST;
-    if (self->cache && !Storage.openFileForWrite("COF", self->cachePath + itemCacheFile, self->tempItemStore)) {
-      LOG_ERR("COF", "Couldn't open temp items file for writing. This is probably going to be a fatal error.");
+    if (self->cache) {
+      if (!Storage.openFileForWrite("COF", self->cachePath + itemCacheFile, self->tempItemStore)) {
+        XML_StopParser(self->parser, XML_FALSE);
+        return;
+      }
+      self->itemIndex.clear();
+      self->manifestWriter.emplace(self->tempItemStore, 2048);
     }
     return;
   }
 
   if (self->state == IN_PACKAGE && xmlLocalNameEquals(name, "spine")) {
     self->state = IN_SPINE;
-    if (self->cache && !Storage.openFileForRead("COF", self->cachePath + itemCacheFile, self->tempItemStore)) {
-      LOG_ERR("COF", "Couldn't open temp items file for reading. This is probably going to be a fatal error.");
-    }
-
-    // Sort the (unconditionally-built) item index so every idref lookup uses binary
-    // search. Without this, small/medium manifests fell back to an O(spine × manifest)
-    // linear rescan of .items.bin per itemref (up to ~200ms/item at large scale).
     if (!self->itemIndex.empty()) {
+      if (!Storage.openFileForRead("COF", self->cachePath + itemCacheFile, self->tempItemStore)) {
+        XML_StopParser(self->parser, XML_FALSE);
+        return;
+      }
+      self->manifestReader.emplace(self->tempItemStore, 2048);
       std::sort(self->itemIndex.begin(), self->itemIndex.end(), [](const ItemIndexEntry& a, const ItemIndexEntry& b) {
         return a.idHash < b.idHash || (a.idHash == b.idHash && a.idLen < b.idLen);
       });
-      self->useItemIndex = true;
-      LOG_DBG("COF", "Using fast index for %zu manifest items", self->itemIndex.size());
     }
     return;
   }
 
   if (self->state == IN_PACKAGE && xmlLocalNameEquals(name, "guide")) {
     self->state = IN_GUIDE;
-    // TODO Remove print
-    LOG_DBG("COF", "Entering guide state.");
-    if (self->cache && !Storage.openFileForRead("COF", self->cachePath + itemCacheFile, self->tempItemStore)) {
-      LOG_ERR("COF", "Couldn't open temp items file for reading. This is probably going to be a fatal error.");
-    }
     return;
   }
 
@@ -325,18 +322,16 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
       }
     }
 
-    // Record index entry for fast lookup later
-    if (self->tempItemStore) {
-      ItemIndexEntry entry;
-      entry.idHash = fnvHash(itemId);
-      entry.idLen = static_cast<uint16_t>(itemId.size());
-      entry.fileOffset = static_cast<uint32_t>(self->tempItemStore.position());
-      self->itemIndex.push_back(entry);
-    }
-
-    if (self->tempItemStore) {
-      serialization::writeString(self->tempItemStore, itemId);
-      serialization::writeString(self->tempItemStore, href);
+    if (self->manifestWriter) {
+      if (itemId.size() > UINT16_MAX || href.size() > UINT16_MAX) {
+        XML_StopParser(self->parser, XML_FALSE);
+        return;
+      }
+      auto& writer = *self->manifestWriter;
+      self->itemIndex.push_back(
+          {fnvHash(itemId), static_cast<uint16_t>(itemId.size()), static_cast<uint32_t>(writer.position())});
+      serialization::writeString(writer, itemId);
+      serialization::writeString(writer, href);
     }
 
     if (itemId == self->coverItemId) {
@@ -382,61 +377,32 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
     return;
   }
 
-  // NOTE: This relies on spine appearing after item manifest (which is pretty safe as it's part of the EPUB spec)
-  // Only run the spine parsing if there's a cache to add it to
-  if (self->cache) {
-    if (self->state == IN_SPINE && xmlLocalNameEquals(name, "itemref")) {
-      for (int i = 0; atts[i]; i += 2) {
-        if (strcmp(atts[i], "idref") == 0) {
-          const std::string idref = atts[i + 1];
-          std::string href;
-          bool found = false;
-
-          if (self->useItemIndex) {
-            // Fast path: binary search
-            uint32_t targetHash = fnvHash(idref);
-            uint16_t targetLen = static_cast<uint16_t>(idref.size());
-
-            auto it = std::lower_bound(self->itemIndex.begin(), self->itemIndex.end(),
-                                       ItemIndexEntry{targetHash, targetLen, 0},
-                                       [](const ItemIndexEntry& a, const ItemIndexEntry& b) {
-                                         return a.idHash < b.idHash || (a.idHash == b.idHash && a.idLen < b.idLen);
-                                       });
-
-            // Check for match (may need to check a few due to hash collisions)
-            while (it != self->itemIndex.end() && it->idHash == targetHash) {
-              self->tempItemStore.seek(it->fileOffset);
-              std::string itemId;
-              serialization::readString(self->tempItemStore, itemId);
-              if (itemId == idref) {
-                serialization::readString(self->tempItemStore, href);
-                found = true;
-                break;
-              }
-              ++it;
-            }
-          } else {
-            // Fallback linear scan, only reached when the index is empty (no manifest
-            // items). The fast binary-search path above is used for all real manifests.
-            self->tempItemStore.seek(0);
-            std::string itemId;
-            while (self->tempItemStore.available()) {
-              serialization::readString(self->tempItemStore, itemId);
-              serialization::readString(self->tempItemStore, href);
-              if (itemId == idref) {
-                found = true;
-                break;
-              }
-            }
-          }
-
-          if (found && self->cache) {
-            self->cache->createSpineEntry(href);
-          }
+  if (self->state == IN_SPINE && self->manifestReader && xmlLocalNameEquals(name, "itemref")) {
+    for (int i = 0; atts[i]; i += 2) {
+      if (strcmp(atts[i], "idref") != 0) continue;
+      const std::string idref = atts[i + 1];
+      if (idref.size() > UINT16_MAX) return;
+      const ItemIndexEntry target{fnvHash(idref), static_cast<uint16_t>(idref.size()), 0};
+      auto it = std::lower_bound(self->itemIndex.begin(), self->itemIndex.end(), target,
+                                 [](const ItemIndexEntry& a, const ItemIndexEntry& b) {
+                                   return a.idHash < b.idHash || (a.idHash == b.idHash && a.idLen < b.idLen);
+                                 });
+      auto& reader = *self->manifestReader;
+      std::string itemId, href;
+      for (; it != self->itemIndex.end() && it->idHash == target.idHash && it->idLen == target.idLen; ++it) {
+        if (!reader.seek(it->fileOffset) || !serialization::tryReadString(reader, itemId, UINT16_MAX) ||
+            !serialization::tryReadString(reader, href, UINT16_MAX)) {
+          XML_StopParser(self->parser, XML_FALSE);
+          return;
+        }
+        if (itemId == idref) {
+          self->cache->createSpineEntry(href);
+          break;
         }
       }
-      return;
+      break;
     }
+    return;
   }
   // parse the guide
   if (self->state == IN_GUIDE && xmlLocalNameEquals(name, "reference")) {
@@ -509,19 +475,23 @@ void XMLCALL ContentOpfParser::endElement(void* userData, const XML_Char* name) 
 
   if (self->state == IN_SPINE && xmlLocalNameEquals(name, "spine")) {
     self->state = IN_PACKAGE;
+    self->manifestReader.reset();
     if (self->tempItemStore) self->tempItemStore.close();
     return;
   }
 
   if (self->state == IN_GUIDE && xmlLocalNameEquals(name, "guide")) {
     self->state = IN_PACKAGE;
-    if (self->tempItemStore) self->tempItemStore.close();
     return;
   }
 
   if (self->state == IN_MANIFEST && xmlLocalNameEquals(name, "manifest")) {
     self->state = IN_PACKAGE;
-    if (self->tempItemStore) self->tempItemStore.close();
+    if (self->manifestWriter) {
+      const bool written = self->manifestWriter->flush();
+      self->manifestWriter.reset();
+      if (!self->tempItemStore.close() || !written) XML_StopParser(self->parser, XML_FALSE);
+    }
     return;
   }
 
