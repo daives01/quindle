@@ -152,24 +152,20 @@ bool CoverGridHomeUi::isMenuButton(const int x, const int y) const {
 }
 
 void CoverGridHomeUi::drawHeaderBand() {
-  // Clock and battery share the menu icon's center line; the battery sits right beside the icon.
+  // The same corner as on every other screen; the menu icon sits below the battery.
   const ThemeMetrics& metrics = UITheme::getInstance().getMetrics();
-  const fui::Rect button = menuButtonRect();
-  const int centerY = button.y + button.height / 2;
-  const int statusOffset = BaseTheme::HEADER_STATUS_TOP - metrics.topPadding + BaseTheme::HEADER_STATUS_HEIGHT / 2;
-  GUI.drawHeader(renderer,
-                 Rect{0, centerY - statusOffset, button.x + (button.width - ICON_SIZE) / 2, metrics.batteryBarHeight},
-                 nullptr);
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.batteryBarHeight}, nullptr);
 }
 
 void CoverGridHomeUi::drawMenuButton(UiScreen& screen) {
   const fui::Rect rect = menuButtonRect();
   const auto value = static_cast<int16_t>(books->size() + tabs.count);
   if (menuRow < 0) screen.frame().hit(rect, SELECT, value, fui::InputTouch);
-  renderer.drawIcon(MenuIcon, rect.x + (rect.width - ICON_SIZE) / 2, rect.y + (rect.height - ICON_SIZE) / 2, ICON_SIZE);
+  // Low in its touch area, with its right edge under the battery's.
+  const int16_t iconX = rect.right() - ICON_SIZE - 8;
+  renderer.drawIcon(MenuIcon, iconX, rect.bottom() - ICON_SIZE - 5, ICON_SIZE);
   if (selected == value) {
-    screen.target().fill(fui::Rect{static_cast<int16_t>(rect.x + 14), static_cast<int16_t>(rect.bottom() - 10),
-                                   static_cast<int16_t>(rect.width - 28), 2},
+    screen.target().fill(fui::Rect{iconX, static_cast<int16_t>(rect.bottom() - 6), ICON_SIZE, 2},
                          fui::Paint::solid(fui::Color::Black));
   }
 }
