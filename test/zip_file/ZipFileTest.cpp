@@ -143,8 +143,6 @@ class ZipFileTest : public ::testing::Test {
   void install(ZipBuilder& builder) {
     std::vector<uint8_t> bytes = builder.build();
     centralDirOffset = builder.centralDirOffset;
-    // the end-of-central-directory record is the last 22 bytes
-    endOfDirectoryOffset = static_cast<uint32_t>(bytes.size()) - 22;
     Storage.setFile(path, std::move(bytes));
   }
 
@@ -173,7 +171,6 @@ class ZipFileTest : public ::testing::Test {
   }
 
   uint32_t centralDirOffset = 0;
-  uint32_t endOfDirectoryOffset = 0;
 };
 
 TEST_F(ZipFileTest, ReportsSizesForStoredAndDeflatedEntries) {
@@ -221,10 +218,9 @@ TEST_F(ZipFileTest, LookupCacheDoesNotOutliveTheOpenArchive) {
   ZipFile zip(path);
   EXPECT_EQ(sizeOf(zip, "b.txt"), 2u);
 
-  // replace the archive while the ZipFile lives on; same total length keeps
-  // the central directory where the remembered zip details expect it
+  // Replacing the archive can move the directory as well as change an entry.
   ZipBuilder after;
-  after.addStored("a.txt", "aa").addStored("b.txt", "bbbb");
+  after.addStored("a.txt", "a longer first member").addStored("b.txt", "bbbb");
   install(after);
   EXPECT_EQ(sizeOf(zip, "b.txt"), 4u);
 }
@@ -261,9 +257,9 @@ TEST_F(ZipFileTest, AlternatingLookupsWrapAroundTheDirectoryCursor) {
   EXPECT_EQ(sizeOf(zip, "four"), 4u);
   HalFile::readOffsets.clear();
   EXPECT_EQ(sizeOf(zip, "one"), 1u);
-  // The scan resumed after "four", hit the end record, and only then wrapped.
+  // The known end of the directory lets the cursor wrap without rereading the footer.
   ASSERT_FALSE(HalFile::readOffsets.empty());
-  EXPECT_EQ(HalFile::readOffsets.front(), endOfDirectoryOffset);
+  EXPECT_EQ(HalFile::readOffsets.front(), centralDirOffset);
   EXPECT_EQ(sizeOf(zip, "three"), 3u);
   EXPECT_EQ(sizeOf(zip, "two"), 2u);
   EXPECT_EQ(sizeOf(zip, "four"), 4u);
@@ -319,6 +315,57 @@ TEST_F(ZipFileTest, PreloadedDirectoryServesLookupsWithoutOpeningTheArchive) {
   EXPECT_EQ(sizeOf(zip, "a.txt"), 4u);
   EXPECT_EQ(sizeOf(zip, "b.txt"), 2u);
   EXPECT_EQ(Storage.openCount, opensAfterPreload);
+}
+
+TEST_F(ZipFileTest, FindsTheFooterAcrossWindowsAndIgnoresSignaturesInComments) {
+  ZipBuilder builder;
+  builder.addStored("chap.xhtml", "Chapter");
+  for (const size_t length : {1015, 65535}) {
+    auto bytes = builder.build();
+    bytes.resize(bytes.size() - 2);
+    putLe16(bytes, length);
+    std::string comment(length, 'x');
+    comment.replace(length - 40, 4, "PK\x05\x06");
+    putBytes(bytes, comment);
+    Storage.setFile(path, std::move(bytes));
+    ZipFile zip(path);
+    EXPECT_EQ(extract(zip, "chap.xhtml"), "Chapter");
+  }
+}
+
+TEST_F(ZipFileTest, BatchesChapterSizesAcrossDirectoryBlocks) {
+  ZipBuilder builder;
+  std::deque<ZipFile::SizeTarget> targets;
+  std::deque<uint32_t> sizes(200);
+  for (uint16_t i = 0; i < sizes.size(); ++i) {
+    const std::string name = "chapter-" + std::to_string(i) + ".xhtml";
+    builder.addStored(name, std::string(i + 1, 'a'), "extra", "comment");
+    targets.push_back({ZipFile::fnvHash64(name.data(), name.size()), static_cast<uint16_t>(name.size()), i});
+  }
+  std::sort(targets.begin(), targets.end(), [](const auto& a, const auto& b) { return a.hash < b.hash; });
+  install(builder);
+  ZipFile zip(path);
+  EXPECT_EQ(zip.fillUncompressedSizes(targets, sizes), 200);
+  for (size_t i = 0; i < sizes.size(); ++i) EXPECT_EQ(sizes[i], i + 1);
+  EXPECT_LT(HalFile::readOffsets.size(), 30u);
+}
+
+TEST_F(ZipFileTest, RefusesEntriesThatCrossTheDirectoryBoundary) {
+  ZipBuilder builder;
+  builder.addStored("a", "one").addStored("b", "two");
+  auto bytes = builder.build();
+  bytes[builder.centralDirOffset + 47 + 28] = 100;  // second filename would run past the directory
+  Storage.setFile(path, std::move(bytes));
+  ZipFile zip(path);
+  EXPECT_FALSE(zip.loadAllFileStatSlims());
+  std::vector<std::string> names;
+  EXPECT_FALSE(zip.enumerateFilePaths([&](std::string_view name) { names.emplace_back(name); }));
+  EXPECT_EQ(names, std::vector<std::string>{"a"});
+
+  bytes = builder.build();
+  bytes[26] = 200;  // local header points beyond the archive
+  Storage.setFile(path, std::move(bytes));
+  EXPECT_EQ(zip.readFileToMemory("a"), nullptr);
 }
 
 TEST_F(ZipFileTest, RejectsArchivesWithoutAnEndOfCentralDirectoryRecord) {
