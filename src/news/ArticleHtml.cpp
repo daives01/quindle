@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 #include <vector>
 
 #include "util/HtmlToPlainText.h"
@@ -344,26 +345,34 @@ size_t skipElement(const std::string& html, size_t pos, const std::string& name)
 
 }  // namespace
 
-void appendXmlText(std::string& out, const char* text, const size_t length) {
+bool appendXmlText(std::string& out, const char* text, const size_t length, const size_t limit) {
   for (size_t i = 0; i < length; ++i) {
-    const char c = text[i];
+    const unsigned char c = text[i];
+    std::string_view escaped;
     switch (c) {
       case '&':
-        out += "&amp;";
+        escaped = "&amp;";
         break;
       case '<':
-        out += "&lt;";
+        escaped = "&lt;";
         break;
       case '>':
-        out += "&gt;";
+        escaped = "&gt;";
         break;
       case '"':
-        out += "&quot;";
+        escaped = "&quot;";
         break;
       default:
-        if (static_cast<unsigned char>(c) >= 0x20 || c == '\n' || c == '\t') out += c;
+        if (c < 0x20 && c != '\n' && c != '\t') continue;
+        if (out.size() >= limit) return false;
+        if (c >= 0xC0 && limit - out.size() < (c < 0xE0 ? 2u : c < 0xF0 ? 3u : 4u)) return false;
+        out += static_cast<char>(c);
+        continue;
     }
+    if (out.size() + escaped.size() > limit) return false;
+    out += escaped;
   }
+  return true;
 }
 
 std::string articleBody(const std::string& html) {

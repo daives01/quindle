@@ -5,7 +5,8 @@
 namespace news {
 
 // Escapes text for XML and drops bytes that XML does not allow.
-void appendXmlText(std::string& out, const char* text, size_t length);
+// Returns false if the next character would exceed the output limit.
+bool appendXmlText(std::string& out, const char* text, size_t length, size_t limit = std::string::npos);
 
 // Any web HTML in, well-formed XHTML body out. Text only: pictures, media and scripts are dropped.
 std::string articleBody(const std::string& html);

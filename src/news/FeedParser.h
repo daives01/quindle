@@ -34,7 +34,8 @@ class FeedParser {
 
   // False once there is no point in sending more.
   bool feed(const char* data, size_t length);
-  void finish();
+  // False for a truncated response, malformed XML, or an early stop by the handler.
+  bool finish();
 
   bool isFeed() const { return feedSeen; }
   const std::string& title() const { return feedTitle; }
@@ -47,6 +48,7 @@ class FeedParser {
   void start(const char* name, const char** attributes);
   void end(const char* name);
   void text(const char* data, size_t length);
+  void tag(const char* local, bool closing);
   Field fieldFor(const char* name) const;
   void finishItem();
 
@@ -60,6 +62,7 @@ class FeedParser {
   int depth = 0;
   int itemDepth = 0;
   int fieldDepth = 0;
+  size_t fieldLimit = 0;
   Field field = Field::None;
   bool feedSeen = false;
   bool atom = false;

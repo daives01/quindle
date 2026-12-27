@@ -76,10 +76,10 @@ Sync::Result Sync::load(Feed& feed, std::string* page) {
   FeedParser* reading = nullptr;
   FeedParser parser([&](FeedItem&& item) {
     if (cancelled()) return false;
-    const uint32_t id = hashOf(item.id, feed.id);
-    if (std::find(listed.begin(), listed.end(), id) != listed.end()) return true;
-    listed.push_back(id);
     const bool more = ++items < MAX_ITEMS;
+    const uint32_t id = hashOf(item.id, feed.id);
+    if (std::find(listed.begin(), listed.end(), id) != listed.end()) return more;
+    listed.push_back(id);
     if (std::find(feed.seen.begin(), feed.seen.end(), id) != feed.seen.end() || store.article(id)) return more;
 
     // Without a date the order of the feed counts.
@@ -127,14 +127,14 @@ Sync::Result Sync::load(Feed& feed, std::string* page) {
         return wanted;
       },
       options);
-  parser.finish();
+  const bool finished = parser.finish();
 
   Result result = Result::Ok;
   if (cancelled()) {
     result = Result::Cancelled;
   } else if (cardFailed) {
     result = Result::Card;
-  } else if (!parser.isFeed()) {
+  } else if (!parser.isFeed() || (!finished && items == 0)) {
     const int status = HttpDownloader::lastStatus();
     result = complete || (status >= 200 && status < 300) ? Result::NoFeed
              : status > 0                                ? Result::NotFound
@@ -149,14 +149,14 @@ Sync::Result Sync::load(Feed& feed, std::string* page) {
     return result;
   }
 
-  // A feed cut short, or read up to the limit, may still list the rest.
-  if (complete && items < MAX_ITEMS) {
-    feed.seen = std::move(listed);
-  } else {
-    for (const uint32_t id : listed) {
-      if (std::find(feed.seen.begin(), feed.seen.end(), id) == feed.seen.end()) feed.seen.push_back(id);
+  // A partial response may still list older items. Keep at most one extra feed's worth.
+  if (!complete || !finished) {
+    for (const uint32_t id : feed.seen) {
+      if (listed.size() == 2 * MAX_ITEMS) break;
+      if (std::find(listed.begin(), listed.end(), id) == listed.end()) listed.push_back(id);
     }
   }
+  feed.seen = std::move(listed);
   if (feed.title.empty()) feed.title = parser.title().empty() ? siteName(feed.url) : parser.title();
   std::move(fresh.begin(), fresh.end(), std::back_inserter(store.articles));
   store.prune(feed.id, limit);

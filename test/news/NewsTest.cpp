@@ -14,6 +14,7 @@ namespace {
 
 struct Parsed {
   bool isFeed = false;
+  bool complete = false;
   std::string title;
   std::vector<FeedItem> items;
 };
@@ -27,7 +28,7 @@ Parsed parse(const std::string& xml, const size_t chunk = 7, const size_t limit 
   for (size_t i = 0; i < xml.size(); i += chunk) {
     if (!parser.feed(xml.data() + i, std::min(chunk, xml.size() - i))) break;
   }
-  parser.finish();
+  result.complete = parser.finish();
   result.isFeed = parser.isFeed();
   result.title = parser.title();
   return result;
@@ -107,6 +108,34 @@ TEST(FeedParser, KeepsItemsBeforeAnError) {
   const auto feed = parse("<rss><channel><item><title>Fine</title></item><item><title>Bad</oops></channel></rss>");
   ASSERT_EQ(feed.items.size(), 1u);
   EXPECT_EQ(feed.items[0].title, "Fine");
+  EXPECT_FALSE(feed.complete);
+  EXPECT_FALSE(parse("<feed><entry><title>Fine</title></entry>").complete);
+}
+
+TEST(FeedParser, ReadsPrefixedEntriesAndDistinguishesUntitledItems) {
+  const auto feed = parse(R"(<atom:feed xmlns:atom="http://www.w3.org/2005/Atom" xmlns:media="other">
+    <atom:title>Notes</atom:title><media:entry><title>Ignore</title></media:entry>
+    <atom:entry><atom:content>One</atom:content></atom:entry>
+    <atom:entry><atom:content>Two</atom:content></atom:entry>
+  </atom:feed>)",
+                          1);
+  ASSERT_TRUE(feed.complete);
+  EXPECT_EQ(feed.title, "Notes");
+  ASSERT_EQ(feed.items.size(), 2u);
+  EXPECT_NE(feed.items[0].id, feed.items[1].id);
+  const auto rss = parse(R"(<rss:rss xmlns:rss="rss"><rss:channel><rss:item>
+    <rss:enclosure url="book.epub"/></rss:item></rss:channel></rss:rss>)");
+  ASSERT_EQ(rss.items.size(), 1u);
+  EXPECT_EQ(rss.items.front().id, "book.epub");
+}
+
+TEST(FeedParser, FieldLimitKeepsOneCompleteUtf8Prefix) {
+  const std::string prefix(2047, 'x');
+  const std::string xml = "<rss><channel><title>" + prefix + "€abc</title></channel></rss>";
+  EXPECT_EQ(parse(xml, 1).title, prefix);
+  EXPECT_EQ(parse(xml, xml.size()).title, prefix);
+  const auto atom = parse("<feed><title>" + prefix + "&amp;abc</title></feed>");
+  EXPECT_EQ(atom.title, prefix);
 }
 
 TEST(FeedParser, KnowsWhatIsNotAFeed) {
@@ -142,6 +171,8 @@ TEST(FeedDate, ReadsCommonForms) {
   EXPECT_EQ(parseFeedDate("Sat, 26-Dec-2026 15:00:00 GMT"), 1798297200);
   EXPECT_EQ(parseFeedDate("2026-12-26"), 1798243200);
   EXPECT_EQ(parseFeedDate("2026-12-26 15:00:00"), 1798297200);
+  EXPECT_EQ(parseFeedDate("2026-02-29"), 0);
+  EXPECT_GT(parseFeedDate("2024-02-29"), 0);
   EXPECT_EQ(parseFeedDate("yesterday"), 0);
   EXPECT_EQ(parseFeedDate(""), 0);
 }

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 #include "ArticleHtml.h"
 
@@ -30,11 +31,13 @@ bool prefixIs(const char* name, const char* prefix) {
   return strncmp(name, prefix, length) == 0 && name[length] == ':';
 }
 
-bool isEpub(const std::string& url, const char* type) {
+bool feedElement(const char* name) { return !strchr(name, ':') || prefixIs(name, "atom") || prefixIs(name, "rss"); }
+
+bool isEpub(const std::string_view url, const char* type) {
   if (url.empty()) return false;
   if (strncasecmp(type, "application/epub+zip", 20) == 0) return true;
   const size_t end = std::min(url.find_first_of("?#"), url.size());
-  return end > 5 && strncasecmp(url.c_str() + end - 5, ".epub", 5) == 0;
+  return end > 5 && strncasecmp(url.data() + end - 5, ".epub", 5) == 0;
 }
 
 std::string trimmed(const std::string& text) {
@@ -52,7 +55,12 @@ std::string address(const std::string& text) {
 }
 
 int64_t utcSeconds(int year, const int month, const int day, const int hour, const int minute, const int second) {
-  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 24 || minute > 59 || second > 60) return 0;
+  if (year < 1970 || month < 1 || month > 12 || day < 1 || hour < 0 || hour > 23 || minute < 0 || minute > 59 ||
+      second < 0 || second > 60)
+    return 0;
+  constexpr int DAYS[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+  if (day > DAYS[month - 1] + (month == 2 && leap)) return 0;
   // Days since 1970 in the proleptic Gregorian calendar, with years starting in March.
   year -= month <= 2;
   const int64_t era = year / 400;
@@ -131,16 +139,16 @@ int64_t parseFeedDate(const std::string& raw) {
     while (*p && !isdigit(static_cast<unsigned char>(*p))) ++p;
   }
   char name[4] = {};
-  if (sscanf(p, "%d%*[ -]%3[A-Za-z]%n", &day, name, &used) != 2) return 0;
+  if (sscanf(p, "%2d%*[ -]%3[A-Za-z]%n", &day, name, &used) != 2) return 0;
   p += used;
   while (*p && !isdigit(static_cast<unsigned char>(*p))) ++p;
-  if (sscanf(p, "%d%n", &year, &used) != 1) return 0;
+  if (sscanf(p, "%4d%n", &year, &used) != 1) return 0;
   p += used;
   if (year < 100) year += year < 70 ? 2000 : 1900;
   int length = 0;
-  if (sscanf(p, " %d:%d%n", &hour, &minute, &length) == 2) {
+  if (sscanf(p, " %2d:%2d%n", &hour, &minute, &length) == 2) {
     p += length;
-    if (*p == ':' && sscanf(p, ":%d%n", &second, &length) == 1) p += length;
+    if (*p == ':' && sscanf(p, ":%2d%n", &second, &length) == 1) p += length;
   }
   constexpr char MONTHS[] = "janfebmaraprmayjunjulaugsepoctnovdec";
   for (char& c : name) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
@@ -240,14 +248,16 @@ bool FeedParser::feed(const char* data, size_t length) {
   return true;
 }
 
-void FeedParser::finish() {
-  if (!stopped && anyInput) XML_Parse(parser, "", 0, XML_TRUE);
+bool FeedParser::finish() {
+  const bool complete =
+      !stopped && anyInput && reference.empty() && XML_Parse(parser, "", 0, XML_TRUE) == XML_STATUS_OK;
   stopped = true;
+  return complete;
 }
 
 FeedParser::Field FeedParser::fieldFor(const char* name) const {
   const char* local = xmlLocalName(name);
-  const bool plain = local == name || prefixIs(name, "atom") || prefixIs(name, "rss");
+  const bool plain = feedElement(name);
   if (itemDepth == 0) {
     return plain && feedTitle.empty() && strcmp(local, "title") == 0 && depth == (atom ? 2 : 3) ? Field::FeedTitle
                                                                                                 : Field::None;
@@ -290,15 +300,13 @@ void FeedParser::start(const char* name, const char** attributes) {
   if (field != Field::None) {
     // Elements inside a body are the body. Names lose their prefix, so xhtml:p works too.
     if (markup || field == Field::Summary || field == Field::Content) {
-      value += '<';
-      value += local;
-      value += strcmp(local, "br") == 0 || strcmp(local, "hr") == 0 ? "/>" : ">";
+      tag(local, false);
       markup = true;
     }
     return;
   }
 
-  if (itemDepth == 0 && (strcmp(local, "item") == 0 || strcmp(local, "entry") == 0) && !strchr(name, ':')) {
+  if (itemDepth == 0 && (strcmp(local, "item") == 0 || strcmp(local, "entry") == 0) && feedElement(name)) {
     itemDepth = depth;
     item = {};
     summary.clear();
@@ -307,14 +315,16 @@ void FeedParser::start(const char* name, const char** attributes) {
     return;
   }
 
-  if (itemDepth != 0 && depth == itemDepth + 1) {
-    const std::string href = attribute(attributes, "href");
-    if (strcmp(local, "enclosure") == 0 && !strchr(name, ':')) {
-      const std::string url = attribute(attributes, "url");
-      if (item.epubUrl.empty() && isEpub(url, attribute(attributes, "type"))) item.epubUrl = url;
+  if (itemDepth != 0 && depth == itemDepth + 1 && feedElement(name)) {
+    if (strcmp(local, "enclosure") == 0) {
+      const std::string_view url = attribute(attributes, "url");
+      if (item.epubUrl.empty() && url.size() <= MAX_LINE && isEpub(url, attribute(attributes, "type")))
+        item.epubUrl = url;
       return;
     }
+    const std::string_view href = attribute(attributes, "href");
     if (strcmp(local, "link") == 0 && !href.empty()) {
+      if (href.size() > MAX_LINE) return;
       const char* rel = attribute(attributes, "rel");
       if (isEpub(href, attribute(attributes, "type"))) {
         if (item.epubUrl.empty()) item.epubUrl = href;
@@ -328,21 +338,39 @@ void FeedParser::start(const char* name, const char** attributes) {
   field = fieldFor(name);
   if (field == Field::None) return;
   fieldDepth = depth;
+  fieldLimit = field == Field::Summary || field == Field::Content ? MAX_BODY : MAX_LINE;
   value.clear();
   const char* type = attribute(attributes, "type");
   markup = atom && strcmp(type, "xhtml") == 0;
   escaped = atom && (*type == '\0' || strcmp(type, "text") == 0);
 }
 
-void FeedParser::text(const char* data, const size_t length) {
-  if (field == Field::None) return;
-  const bool body = field == Field::Summary || field == Field::Content;
-  if (value.size() + length > (body ? MAX_BODY : MAX_LINE)) return;
-  if (markup || escaped) {
-    appendXmlText(value, data, length);
-  } else {
-    value.append(data, length);
+void FeedParser::tag(const char* local, const bool closing) {
+  if (!fieldLimit) return;
+  const bool single = strcmp(local, "br") == 0 || strcmp(local, "hr") == 0;
+  if (closing && single) return;
+  if (value.size() + strlen(local) + 2 + (closing || single) > fieldLimit) {
+    fieldLimit = 0;
+    return;
   }
+  value += closing ? "</" : "<";
+  value += local;
+  value += single ? "/>" : ">";
+}
+
+void FeedParser::text(const char* data, const size_t length) {
+  if (field == Field::None || !fieldLimit) return;
+  if (markup || escaped) {
+    if (!appendXmlText(value, data, length, fieldLimit)) fieldLimit = 0;
+    return;
+  }
+  size_t count = std::min(length, fieldLimit - value.size());
+  if (count < length) {
+    // Keep one UTF-8 prefix regardless of how the network split the response.
+    while (count && (static_cast<unsigned char>(data[count]) & 0xC0) == 0x80) --count;
+    fieldLimit = 0;
+  }
+  value.append(data, count);
 }
 
 void FeedParser::end(const char* name) {
@@ -385,12 +413,7 @@ void FeedParser::end(const char* name) {
     field = Field::None;
     markup = escaped = false;
   } else if (markup) {
-    const char* local = xmlLocalName(name);
-    if (strcmp(local, "br") != 0 && strcmp(local, "hr") != 0) {
-      value += "</";
-      value += local;
-      value += '>';
-    }
+    tag(xmlLocalName(name), true);
   }
   --depth;
 }
@@ -400,7 +423,6 @@ void FeedParser::finishItem() {
   item.html = content.empty() ? std::move(summary) : std::move(content);
   summary.clear();
   content.clear();
-  if (item.id.empty()) item.id = item.link.empty() ? item.title + std::to_string(item.date) : item.link;
   if (item.title.empty()) {
     // Microblogs have no titles; the first words stand in.
     item.title = plainLine(item.html.substr(0, 400));
@@ -413,6 +435,14 @@ void FeedParser::finishItem() {
     }
   }
   if (item.title.empty() && item.html.empty() && item.epubUrl.empty()) return;
+  if (item.id.empty()) {
+    if (!item.link.empty())
+      item.id = item.link;
+    else if (!item.epubUrl.empty())
+      item.id = item.epubUrl;
+    else
+      item.id = item.title + std::to_string(item.date);
+  }
   if (!onItem(std::move(item))) {
     stopped = true;
     XML_StopParser(parser, XML_FALSE);
