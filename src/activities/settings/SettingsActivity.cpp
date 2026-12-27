@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 
 #include "AboutActivity.h"
 #include "BleSettingsActivity.h"
@@ -147,7 +148,9 @@ void SettingsActivity::rebuildSettings() {
   };
 
   // Language leads so a user stuck in an unfamiliar language finds it first.
-  addAction(SettingsSection::General, StrId::STR_LANGUAGE, SettingAction::Language);
+  if (std::size(SORTED_LANGUAGE_INDICES) > 1) {
+    addAction(SettingsSection::General, StrId::STR_LANGUAGE, SettingAction::Language);
+  }
   addAction(SettingsSection::General, StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts);
   addAction(SettingsSection::Reader, StrId::STR_TEXT_SETTINGS, SettingAction::TextSettings);
   addAction(SettingsSection::Reader, StrId::STR_MANAGE_FONTS, SettingAction::DownloadFonts);
@@ -184,9 +187,9 @@ void SettingsActivity::rebuildSettings() {
     if (section == SettingsSection::Controls && setting.valuePtr == &CrossPointSettings::longPressButtonBehavior) {
       setting.nameId = StrId::STR_PAGE_TURN_LONG_PRESS;
     }
-    const bool isUiTheme = setting.nameId == StrId::STR_UI_THEME;
+    const bool isRefreshFrequency = setting.nameId == StrId::STR_REFRESH_FREQ;
     settings.push_back(std::move(setting));
-    if (isUiTheme) addAction(SettingsSection::Display, StrId::STR_UI_FONT, SettingAction::UiFont);
+    if (isRefreshFrequency) addAction(SettingsSection::Display, StrId::STR_UI_FONT, SettingAction::UiFont);
   }
 
   if (section == SettingsSection::Controls && controlsGroup == ControlsGroup::Front) {
