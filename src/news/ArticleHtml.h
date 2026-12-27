@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 namespace news {
 
@@ -9,7 +10,7 @@ namespace news {
 bool appendXmlText(std::string& out, const char* text, size_t length, size_t limit = std::string::npos);
 
 // Any web HTML in, well-formed XHTML body out. Text only: pictures, media and scripts are dropped.
-std::string articleBody(const std::string& html);
+std::string articleBody(std::string_view html);
 
 // One line of text without tags, for titles.
 std::string plainLine(const std::string& html);

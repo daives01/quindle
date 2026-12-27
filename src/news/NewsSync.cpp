@@ -1,10 +1,14 @@
 #include "NewsSync.h"
 
+#include <BufferedFile.h>
 #include <HalClock.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <Memory.h>
 
 #include <algorithm>
+#include <cstring>
 #include <ctime>
 
 #include "ArticleEpub.h"
@@ -20,7 +24,18 @@ constexpr size_t MAX_ARTICLES = 40;  // in each feed, not counting starred ones
 constexpr int MAX_ITEMS = 300;       // read from a feed in one go
 constexpr int MAX_BOOKS = 5;         // downloaded for a feed in one refresh
 constexpr size_t MAX_PAGE = 512 * 1024;
+constexpr size_t MAX_BODY_RAM = 1024 * 1024;
+constexpr char BODY_FILE[] = "/.crosspoint/news/bodies.tmp";
 constexpr int64_t EARLIEST_CLOCK = 1735689600;  // 2025; before it the clock was never set
+
+struct Candidate {
+  SavedArticle article;  // id zero reserves a place for an existing article
+  std::string byline;
+  HalMemory::PsramBuffer html;
+  size_t length = 0;
+  size_t offset = 0;
+  bool written = false;
+};
 
 std::string byline(const FeedItem& item) {
   std::string line = item.author;
@@ -36,13 +51,40 @@ std::string byline(const FeedItem& item) {
   return line;
 }
 
-bool saveArticle(const SavedArticle& article, const FeedItem& item, const std::string& source) {
+bool stageBody(Candidate& item, const std::string& html, size_t& retained, HalFile& spill) {
+  if (html.empty()) return true;
+  item.length = html.size();
+  if (item.length <= MAX_BODY_RAM - retained) item.html = HalMemory::allocatePsram(item.length);
+  if (item.html) {
+    memcpy(item.html.get(), html.data(), item.length);
+    retained += item.length;
+    return true;
+  }
+  if (!spill && !Storage.openFileForWrite("NEWS", BODY_FILE, spill)) return false;
+  item.offset = spill.position();
+  return spill.write(html.data(), item.length) == item.length;
+}
+
+bool saveArticle(const Candidate& item, const std::string& source, HalFile& spill) {
+  const auto& article = item.article;
+  std::unique_ptr<char[]> buffer;
+  std::string_view html;
+  if (item.html) {
+    html = {reinterpret_cast<const char*>(item.html.get()), item.length};
+  } else if (item.length) {
+    buffer = makeUniqueNoThrow<char[]>(item.length);
+    if (!buffer || !spill.seek(item.offset) || spill.read(buffer.get(), item.length) != static_cast<int>(item.length))
+      return false;
+    html = {buffer.get(), item.length};
+  }
   const std::string path = article.path();
   HalFile file;
   if (!Storage.openFileForWrite("NEWS", path, file)) return false;
+  serialization::BufferedFileWriter out(file, 4096);
   const bool saved =
-      writeArticleEpub({item.title, source, byline(item), articleBody(item.html)}, article.id,
-                       [&](const void* data, const size_t length) { return file.write(data, length) == length; });
+      writeArticleEpub({article.title, source, item.byline, articleBody(html)}, article.id,
+                       [&](const void* data, const size_t length) { return out.write(data, length) == length; }) &&
+      out.flush();
   if (!file.close() || !saved) {
     Storage.remove(path.c_str());
     return false;
@@ -63,17 +105,24 @@ int64_t Sync::now() const {
 Sync::Result Sync::load(Feed& feed, std::string* page) {
   const size_t limit = feed.seen.empty() ? FIRST_ARTICLES : MAX_ARTICLES;
   const int64_t fetchedAt = now();
-  const std::string givenTitle = feed.title;
-  std::vector<SavedArticle> fresh;
+  std::vector<Candidate> newest;
+  newest.reserve(limit);
   std::vector<uint32_t> listed;
-  std::vector<int64_t> dates;  // of the unstarred articles kept, unsorted
   for (const SavedArticle& article : store.articles) {
-    if (article.feed == feed.id && !article.starred) dates.push_back(article.date);
+    if (article.feed != feed.id || article.starred) continue;
+    newest.emplace_back().article.date = article.date;
+    if (newest.size() == limit) break;
   }
   int items = 0;
   bool cardFailed = false;
+  size_t retained = 0;
+  HalFile spill;
+  ScopedCleanup cleanup{[&] {
+    if (!spill) return;
+    spill.close();
+    Storage.remove(BODY_FILE);
+  }};
 
-  FeedParser* reading = nullptr;
   FeedParser parser([&](FeedItem&& item) {
     if (cancelled()) return false;
     const bool more = ++items < MAX_ITEMS;
@@ -84,32 +133,31 @@ Sync::Result Sync::load(Feed& feed, std::string* page) {
 
     // Without a date the order of the feed counts.
     if (item.date <= 0 || item.date > fetchedAt) item.date = fetchedAt - items;
-    if (dates.size() >= limit) {
-      const auto oldest = std::min_element(dates.begin(), dates.end());
-      if (item.date <= *oldest) return more;
-      *oldest = item.date;
-    } else {
-      dates.push_back(item.date);
+    if (newest.size() == limit) {
+      const auto& oldest = newest.back();
+      if (item.date <= oldest.article.date) return more;
+      if (oldest.html) retained -= oldest.length;
+      newest.pop_back();
     }
 
-    SavedArticle article;
+    // Existing articles and earlier feed entries win ties, as in Store::prune.
+    const auto pos = std::upper_bound(newest.begin(), newest.end(), item.date,
+                                      [](int64_t date, const Candidate& c) { return date > c.article.date; });
+    auto& pending = *newest.emplace(pos);
+    auto& article = pending.article;
     article.id = id;
     article.feed = feed.id;
     article.date = item.date;
-    article.title = item.title;
+    article.title = std::move(item.title);
     if (!item.epubUrl.empty()) {
       article.epubUrl = resolveLink(feed.url, item.epubUrl);
-    } else {
-      const std::string& source = !givenTitle.empty() ? givenTitle : reading->title();
-      if (!saveArticle(article, item, source)) {
-        cardFailed = true;
-        return false;
-      }
+      return more;
     }
-    fresh.push_back(std::move(article));
-    return more;
+    // Do not create EPUBs for articles a later item in the feed may displace.
+    pending.byline = byline(item);
+    cardFailed = !stageBody(pending, item.html, retained, spill);
+    return !cardFailed && more;
   });
-  reading = &parser;
 
   Storage.mkdir("/.crosspoint");
   Storage.mkdir(FOLDER);
@@ -139,12 +187,26 @@ Sync::Result Sync::load(Feed& feed, std::string* page) {
     result = complete || (status >= 200 && status < 300) ? Result::NoFeed
              : status > 0                                ? Result::NotFound
                                                          : Result::NoConnection;
+  } else {
+    const std::string& source = feed.title.empty() ? parser.title() : feed.title;
+    for (Candidate& item : newest) {
+      if (!item.article.id || !item.article.epubUrl.empty()) continue;
+      if (!saveArticle(item, source, spill)) {
+        result = Result::Card;
+        break;
+      }
+      item.written = true;
+      item.html.reset();
+      if (cancelled()) {
+        result = Result::Cancelled;
+        break;
+      }
+    }
   }
   if (result != Result::Ok) {
     LOG_ERR("NEWS", "Feed failed: result %d, HTTP %d", static_cast<int>(result), HttpDownloader::lastStatus());
-    // Articles already written stay only if they made it into the list.
-    for (const SavedArticle& article : fresh) {
-      if (article.epubUrl.empty()) Storage.remove(article.path().c_str());
+    for (const Candidate& item : newest) {
+      if (item.written) Storage.remove(item.article.path().c_str());
     }
     return result;
   }
@@ -158,12 +220,14 @@ Sync::Result Sync::load(Feed& feed, std::string* page) {
   }
   feed.seen = std::move(listed);
   if (feed.title.empty()) feed.title = parser.title().empty() ? siteName(feed.url) : parser.title();
-  for (SavedArticle& article : fresh) {
-    if (article.epubUrl.empty()) store.fileCreated(article.id);
-    store.articles.push_back(std::move(article));
+  [[maybe_unused]] const auto before = store.articles.size();
+  for (Candidate& item : newest) {
+    if (!item.article.id) continue;
+    if (item.written) store.fileCreated(item.article.id);
+    store.articles.push_back(std::move(item.article));
   }
+  LOG_INF("NEWS", "%d items, %u new", items, static_cast<unsigned>(store.articles.size() - before));
   store.prune(feed.id, limit);
-  LOG_INF("NEWS", "%d items, %u new", items, static_cast<unsigned>(fresh.size()));
   return Result::Ok;
 }
 

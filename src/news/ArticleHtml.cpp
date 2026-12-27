@@ -4,8 +4,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <string_view>
 #include <vector>
@@ -108,7 +108,7 @@ void appendCodepoint(std::string& out, const uint32_t cp) {
 }
 
 // The entity at html[pos] as text, and its length. Zero when it is just an ampersand.
-size_t decodeEntity(const std::string& html, const size_t pos, std::string& text) {
+size_t decodeEntity(const std::string_view html, const size_t pos, std::string& text) {
   const size_t length = htmlEntityLength(html, pos);
   if (length == 0) return 0;
   text.clear();
@@ -122,10 +122,11 @@ size_t decodeEntity(const std::string& html, const size_t pos, std::string& text
     return length;
   }
   const bool hex = html[pos + 2] == 'x' || html[pos + 2] == 'X';
-  const char* digits = html.c_str() + pos + (hex ? 3 : 2);
-  char* stop = nullptr;
-  const unsigned long value = strtoul(digits, &stop, hex ? 16 : 10);
-  if (stop == digits || *stop != ';') return 0;
+  const char* digits = html.data() + pos + (hex ? 3 : 2);
+  const char* end = html.data() + pos + length - 1;
+  uint32_t value;
+  const auto parsed = std::from_chars(digits, end, value, hex ? 16 : 10);
+  if (parsed.ec != std::errc{} || parsed.ptr != end) return 0;
   const bool allowed =
       value >= 0x20 && value <= 0x10FFFF && (value < 0xD800 || value > 0xDFFF) && value != 0xFFFE && value != 0xFFFF;
   if (allowed) appendCodepoint(text, static_cast<uint32_t>(value));
@@ -323,7 +324,7 @@ class Builder {
   bool spacePending = false;
 };
 
-std::string tagName(const std::string& html, size_t pos) {
+std::string tagName(const std::string_view html, size_t pos) {
   std::string name;
   while (pos < html.size() && isalnum(static_cast<unsigned char>(html[pos])) && name.size() < 12) {
     name += static_cast<char>(tolower(static_cast<unsigned char>(html[pos++])));
@@ -332,7 +333,7 @@ std::string tagName(const std::string& html, size_t pos) {
 }
 
 // Just past the end tag that closes `name`, or the end of the text.
-size_t skipElement(const std::string& html, size_t pos, const std::string& name) {
+size_t skipElement(const std::string_view html, size_t pos, const std::string& name) {
   while ((pos = html.find("</", pos)) != std::string::npos) {
     if (tagName(html, pos + 2) == name) {
       const size_t end = html.find('>', pos);
@@ -375,7 +376,7 @@ bool appendXmlText(std::string& out, const char* text, const size_t length, cons
   return true;
 }
 
-std::string articleBody(const std::string& html) {
+std::string articleBody(const std::string_view html) {
   Builder builder;
   std::string decoded;
   size_t pos = 0;

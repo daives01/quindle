@@ -7,13 +7,13 @@
 #include <cstdint>
 #include <cstring>
 
-bool htmlTagStart(const std::string& input, size_t pos) {
+bool htmlTagStart(const std::string_view input, size_t pos) {
   if (pos + 1 >= input.size()) return false;
   const unsigned char next = input[pos + 1];
   return next == '/' || next == '!' || next == '?' || std::isalpha(next);
 }
 
-size_t htmlTagEnd(const std::string& input, size_t pos, size_t limit) {
+size_t htmlTagEnd(const std::string_view input, size_t pos, size_t limit) {
   if (!htmlTagStart(input, pos)) return std::string::npos;
   if (input.compare(pos, 4, "<!--") == 0) {
     const size_t end = std::min(limit, input.size());
@@ -36,7 +36,7 @@ size_t htmlTagEnd(const std::string& input, size_t pos, size_t limit) {
   return std::string::npos;
 }
 
-size_t htmlEntityLength(const std::string& input, const size_t pos) {
+size_t htmlEntityLength(const std::string_view input, const size_t pos) {
   if (pos >= input.size() || input[pos] != '&') return 0;
   // An unescaped '&' must not rescan the entire remainder of a book or feed.
   const size_t limit = std::min<size_t>(32, input.size() - pos - 1);

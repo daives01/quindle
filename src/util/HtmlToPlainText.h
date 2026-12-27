@@ -1,14 +1,15 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 // Find the closing '>' of a tag without mistaking quoted attribute text for markup.
 // Returns npos for an incomplete tag or non-tag '<'; limit is exclusive.
-bool htmlTagStart(const std::string& input, size_t pos);
-size_t htmlTagEnd(const std::string& input, size_t pos, size_t limit);
+bool htmlTagStart(std::string_view input, size_t pos);
+size_t htmlTagEnd(std::string_view input, size_t pos, size_t limit);
 
 // Length including '&' and ';', or zero for a bare ampersand.
-size_t htmlEntityLength(const std::string& input, size_t pos);
+size_t htmlEntityLength(std::string_view input, size_t pos);
 
 // Convert an HTML fragment to plain text for the dictionary's plain-text
 // fallback. Styling is ignored: block elements become line breaks and HTML

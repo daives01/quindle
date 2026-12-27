@@ -21,7 +21,10 @@ add_executable(NewsTest
 
 target_include_directories(NewsTest PRIVATE
   ${REPO_ROOT}/test/sync_extensions/stubs
+  ${REPO_ROOT}/lib/Memory
   ${REPO_ROOT}/test/library_builder/stubs
+  ${REPO_ROOT}/lib/hal
+  ${REPO_ROOT}/lib/Serialization
   ${REPO_ROOT}/src
   ${REPO_ROOT}/lib/Epub
   ${REPO_ROOT}/lib/XmlParserUtils
