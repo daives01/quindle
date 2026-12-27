@@ -416,11 +416,8 @@ bool EpubReaderActivity::backgroundBuildTick() {
   // panel still shows the page; redraw so nothing is later painted over the blank buffer.
   const uint32_t loansBefore = renderer.frameBufferLoanCount();
   const bool built = section->buildSomeMore(BACKGROUND_BUILD_PAGES_PER_TICK, &buttonContactClosed);
-  if (renderer.frameBufferLoanCount() != loansBefore) {
-    pageBufferStale = true;
-    requestUpdate();
-    return true;
-  }
+  const bool redraw = renderer.frameBufferLoanCount() != loansBefore;
+  if (redraw) pageBufferStale = true;
   if (!built) {
     LOG_ERR("ERS", "Background section build failed");
     backgroundBuildFailedSpine = currentSpineIndex;
@@ -429,9 +426,15 @@ bool EpubReaderActivity::backgroundBuildTick() {
     requestUpdate();
     return true;
   }
-  if (section->isBuildComplete() && applyDeferredReposition()) {
+  const bool complete = section->isBuildComplete();
+  if ((complete && applyDeferredReposition()) || redraw) {
     requestUpdate();
     return true;
+  }
+  // Replace the estimate on disk without refreshing a page the reader is still looking at.
+  if (complete && lastSavedSpineIndex == currentSpineIndex && lastSavedPage == section->currentPage &&
+      lastSavedPageCount != section->pageCount && saveProgress(currentSpineIndex, lastSavedPage, section->pageCount)) {
+    lastSavedPageCount = section->pageCount;
   }
   return false;
 }
