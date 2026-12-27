@@ -53,6 +53,8 @@ uv tool run --python 3.13 --from platformio --with-requirements requirements.txt
 
 The firmware is `.pio/build/quindle/firmware.bin`. The build never writes to a reader.
 
+To check a change faster, set `QUINDLE_FAST_LINK=1`. That firmware is laid out differently, so build without it before installing.
+
 ### Simulator
 
 To run Quindle on your computer, install SDL2 and add `-e simulator` to the `pio run` command. On macOS, run `git apply simulator/mac-sdk.patch` first and undo it afterwards with `git apply -R simulator/mac-sdk.patch`.
