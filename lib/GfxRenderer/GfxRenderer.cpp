@@ -995,19 +995,11 @@ VisualText resolveLaidOutText(const GfxRenderer::LaidOutText& text, std::string&
 void GfxRenderer::drawLine(int x1, int y1, int x2, int y2, const bool state) const {
   if (fontCacheManager_ && fontCacheManager_->isScanning()) return;
   if (x1 == x2) {
-    if (y2 < y1) {
-      std::swap(y1, y2);
-    }
-    for (int y = y1; y <= y2; y++) {
-      drawPixel(x1, y, state);
-    }
+    if (y2 < y1) std::swap(y1, y2);
+    fillRect(x1, y1, 1, y2 - y1 + 1, state);
   } else if (y1 == y2) {
-    if (x2 < x1) {
-      std::swap(x1, x2);
-    }
-    for (int x = x1; x <= x2; x++) {
-      drawPixel(x, y1, state);
-    }
+    if (x2 < x1) std::swap(x1, x2);
+    fillRect(x1, y1, x2 - x1 + 1, 1, state);
   } else {
     // Bresenham's line algorithm — integer arithmetic only
     int dx = x2 - x1;
@@ -1035,30 +1027,31 @@ void GfxRenderer::drawLine(int x1, int y1, int x2, int y2, const bool state) con
 }
 
 void GfxRenderer::drawLine(int x1, int y1, int x2, int y2, const int lineWidth, const bool state) const {
-  for (int i = 0; i < lineWidth; i++) {
-    drawLine(x1, y1 + i, x2, y2 + i, state);
+  if (lineWidth <= 0) return;
+  if (y1 == y2) {
+    fillRect(std::min(x1, x2), y1, std::abs(x2 - x1) + 1, lineWidth, state);
+  } else if (x1 == x2) {
+    fillRect(x1, std::min(y1, y2), lineWidth, std::abs(y2 - y1) + 1, state);
+  } else {
+    for (int i = 0; i < lineWidth; i++) drawLine(x1, y1 + i, x2, y2 + i, state);
   }
 }
 
 void GfxRenderer::drawRect(const int x, const int y, const int width, const int height, const bool state) const {
-  drawLine(x, y, x + width - 1, y, state);
-  drawLine(x + width - 1, y, x + width - 1, y + height - 1, state);
-  drawLine(x + width - 1, y + height - 1, x, y + height - 1, state);
-  drawLine(x, y, x, y + height - 1, state);
+  drawRect(x, y, width, height, 1, state);
 }
 
-// Border is inside the rectangle
 void GfxRenderer::drawRect(const int x, const int y, const int width, const int height, const int lineWidth,
                            const bool state) const {
-  // Keep the border inside [x, x+width) like the thin overload: the previous
-  // right/bottom edges at x+width / y+height sat one pixel outside the rect,
-  // so stroked boxes looked shifted against fills computed from the rect.
-  for (int i = 0; i < lineWidth; i++) {
-    drawLine(x + i, y + i, x + width - 1 - i, y + i, state);
-    drawLine(x + width - 1 - i, y + i, x + width - 1 - i, y + height - 1 - i, state);
-    drawLine(x + width - 1 - i, y + height - 1 - i, x + i, y + height - 1 - i, state);
-    drawLine(x + i, y + height - 1 - i, x + i, y + i, state);
+  if (width <= 0 || height <= 0 || lineWidth <= 0) return;
+  if (lineWidth >= width - lineWidth || lineWidth >= height - lineWidth) {
+    fillRect(x, y, width, height, state);
+    return;
   }
+  fillRect(x, y, width, lineWidth, state);
+  fillRect(x, y + height - lineWidth, width, lineWidth, state);
+  fillRect(x, y + lineWidth, lineWidth, height - 2 * lineWidth, state);
+  fillRect(x + width - lineWidth, y + lineWidth, lineWidth, height - 2 * lineWidth, state);
 }
 
 void GfxRenderer::drawArc(const int maxRadius, const int cx, const int cy, const int xDir, const int yDir,
