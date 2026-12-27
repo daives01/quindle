@@ -1895,6 +1895,7 @@ void PluginCatalogActivity::buildScreen(UiScreen& screen) {
   const bool listState = state == State::BROWSING || state == State::LIST_PICKER;
   const std::string title = listState ? browsingHeaderLabel() : catalogTitle;
   screenHeader(screen, title.c_str());
+  if (navTab() != NavTab::None) screen.takeBottom(static_cast<int16_t>(navbar::height()), 0);
   if (buildStatusScreen(screen)) return;
 
   switch (state) {

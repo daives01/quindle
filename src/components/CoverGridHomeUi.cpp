@@ -9,16 +9,14 @@
 #include <utility>
 
 #include "MappedInputManager.h"
+#include "NavBar.h"
 #include "UITheme.h"
 #include "activities/ActivityManager.h"
-#include "icons/apps.h"
 #include "icons/blocks.h"
 #include "icons/book.h"
 #include "icons/folder.h"
-#include "icons/library.h"
 #include "icons/menu.h"
 #include "icons/settings2.h"
-#include "icons/transfer.h"
 #include "util/BookProgress.h"
 
 namespace fui = freeink::ui;
@@ -26,7 +24,6 @@ namespace {
 constexpr fui::ActionId SELECT = 1;
 constexpr int16_t COVER_CELL_INSET = 6;
 constexpr int16_t HEADER_HEIGHT = 64;
-constexpr int16_t TAB_BAR_HEIGHT = 96;
 constexpr int16_t ICON_SIZE = 32;
 constexpr int16_t MENU_WIDTH = 270;
 constexpr int16_t MENU_ROW_HEIGHT = 76;
@@ -112,7 +109,7 @@ void CoverGridHomeUi::draw(UiScreen& screen) {
                                                 static_cast<int16_t>(renderer.getScreenHeight() - safe.y - safe.height),
                                                 left});
   screen.takeTop(HEADER_HEIGHT, 0);
-  drawTabs(screen, screen.takeBottom(TAB_BAR_HEIGHT, theme.spaceMd));
+  drawTabs(screen.takeBottom(navbar::HEIGHT, theme.spaceMd).y);
   if (books->empty()) {
     drawEmpty(screen);
   } else {
@@ -159,7 +156,7 @@ void CoverGridHomeUi::drawHeaderBand() {
 
 void CoverGridHomeUi::drawMenuButton(UiScreen& screen) {
   const fui::Rect rect = menuButtonRect();
-  const auto value = static_cast<int16_t>(books->size() + tabs.count);
+  const auto value = static_cast<int16_t>(books->size() + TAB_COUNT);
   if (menuRow < 0) screen.frame().hit(rect, SELECT, value, fui::InputTouch);
   // Low in its touch area, with its right edge under the battery's.
   const int16_t iconX = rect.right() - ICON_SIZE - 11;
@@ -325,39 +322,11 @@ void CoverGridHomeUi::drawRecents(UiScreen& screen, fui::Rect rect, const int co
   fui::coverGrid(screen.frame(), rect, grid);
 }
 
-void CoverGridHomeUi::drawTabs(UiScreen& screen, fui::Rect rect) {
-  int count = 0;
-  const auto addTab = [this, &count](const uint8_t* icon, const char* label) {
-    auto& tab = tabItems[count];
-    tab.value = static_cast<int16_t>(books->size() + count);
-    tab.selected = selected == tab.value;
-    tab.label = label;
-    tabIcons[count++] = icon;
-  };
-  // Same order as HomeActivity::tabItem().
-  addTab(LibraryIcon, tr(STR_LIBRARY));
-  if (HAS_APPS) addTab(AppsIcon, tr(STR_APPS));
-  addTab(TransferIcon, tr(STR_TRANSFER));
-  tabs.tabs = tabItems.data();
-  tabs.count = static_cast<uint8_t>(count);
-  tabs.action = selectAction();
-  tabs.inputMask = fui::InputTouch;
-  tabs.text = screen.theme().bodyText;
-  tabs.text.align = fui::TextAlign::Center;
-  tabs.iconSize = ICON_SIZE;
-  tabs.iconPainterUserData = this;
-  tabs.iconPainter = [](fui::DrawTarget&, fui::Rect iconRect, const fui::TabItem& tab, uint8_t, void* user) {
-    const auto& self = *static_cast<CoverGridHomeUi*>(user);
-    const uint8_t* bitmap = self.tabIcons[tab.value - static_cast<int>(self.books->size())];
-    self.renderer.drawIcon(bitmap, iconRect.x, iconRect.y, iconRect.width);
-    return true;
-  };
-  // No pill fill; the underline marks the selected tab.
-  tabs.tabStyles.explicitlySet = true;
-  tabs.selectedUnderline = 2;
-  screen.target().fill(fui::Rect{0, rect.y, static_cast<int16_t>(renderer.getScreenWidth()), 2},
-                       fui::Paint::solid(fui::Color::Black));
-  fui::tabBar(screen.frame(), rect, tabs);
+void CoverGridHomeUi::drawTabs(const int top) {
+  // Same order as HomeActivity::coverTabItem().
+  constexpr NavTab CURSOR_TABS[] = {NavTab::Library, HAS_APPS ? NavTab::Apps : NavTab::Transfer, NavTab::Transfer};
+  const int tab = selected - static_cast<int>(books->size());
+  navbar::draw(renderer, top, NavTab::Home, tab >= 0 && tab < TAB_COUNT ? CURSOR_TABS[tab] : NavTab::None);
 }
 
 bool CoverGridHomeUi::paintFramedCover(fui::DrawTarget& target, fui::Rect rect, size_t index) {

@@ -29,4 +29,5 @@ class SettingsListActivity final : public UiListActivity {
   void onEnter() override;
   void onExit() override;
   void loop() override;
+  NavTab navTab() const override { return NavTab::Other; }
 };

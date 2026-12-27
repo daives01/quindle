@@ -220,6 +220,7 @@ void AppsActivity::render(RenderLock&&) {
   renderUi();
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  if (navbar::height() > 0) navbar::draw(renderer, navbar::top(renderer), navTab());
   renderer.displayBuffer();
 }
 
@@ -230,7 +231,7 @@ void AppsActivity::draw(UiScreen& screen) {
   const auto side = static_cast<int16_t>(metrics.headerSidePadding);
   screen.setContentMarginFromScreen(
       fui::Insets{static_cast<int16_t>(metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing), side,
-                  static_cast<int16_t>(metrics.buttonHintsHeight), side});
+                  static_cast<int16_t>(metrics.buttonHintsHeight + navbar::height()), side});
   auto small = screen.theme().smallText;
   small.align = fui::TextAlign::Center;
   const fui::Rect footer = screen.takeBottom(static_cast<int16_t>(screen.target().lineHeight(small.font) + 16), 0);

@@ -160,6 +160,17 @@ void ActivityManager::loop() {
       return;
     }
 
+    if (currentActivity->navTab() != NavTab::None && !currentActivity->popupOpen()) {
+      int x = 0;
+      int y = 0;
+      const NavTab tab = mappedInput.wasScreenTapped(x, y) ? navbar::tabAt(renderer, x, y) : NavTab::None;
+      if (tab != NavTab::None && tab != NavTab::Other && tab != currentActivity->navTab()) {
+        haptic_feedback::touchAction();
+        goToTab(tab);
+        return;
+      }
+    }
+
     // Note: do not hold a lock here, the loop() method must be responsible for acquire one if needed
     currentActivity->loop();
   }
@@ -350,6 +361,27 @@ void ActivityManager::goToBrowser() {
 
 void ActivityManager::goToPlugins() {
   replaceActivity(std::make_unique<PluginCatalogActivity>(renderer, mappedInput, /*rootMode=*/true));
+}
+
+void ActivityManager::goToTab(const NavTab tab) {
+  switch (tab) {
+    case NavTab::Home:
+      goHome();
+      break;
+    case NavTab::Library:
+      goToLibrary();
+      break;
+#ifdef READER_PUZZLES
+    case NavTab::Apps:
+      goToApps();
+      break;
+#endif
+    case NavTab::Transfer:
+      goToFileTransfer();
+      break;
+    default:
+      break;
+  }
 }
 
 void ActivityManager::goToReader(std::string path, const bool allowFastInitialRefresh) {

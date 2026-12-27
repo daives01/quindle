@@ -21,6 +21,7 @@ class AppsActivity final : public Activity, private UiAppHost {
   void onEnter() override;
   void loop() override;
   void render(RenderLock&&) override;
+  NavTab navTab() const override { return NavTab::Apps; }
 
   // Whether a file name in /Apps is an app: a short plain ASCII stem and ".lua".
   static bool isAppFile(std::string_view name);

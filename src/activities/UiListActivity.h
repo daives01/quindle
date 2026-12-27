@@ -73,6 +73,8 @@ class UiListActivity : public Activity, protected UiAppHost {
   // with headerTitle(); override either for custom chrome.
   virtual const char* headerTitle() const { return nullptr; }
   virtual void drawChrome();
+  // Room below the content for the button hints and the bottom bar.
+  int16_t bottomMargin() const;
   // Button hints, drawn after the app renders. Default: Back/Select/Up/Down.
   virtual void drawFooter();
 

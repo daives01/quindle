@@ -38,6 +38,8 @@ class LibraryListActivity final : public UiTabListActivity {
   void onEnter() override;
   void onExit() override;
   void loop() override;
+  NavTab navTab() const override { return NavTab::Library; }
+  bool popupOpen() const override { return optionPopup.isActive(); }
 
  protected:
   // --- UiListActivity / UiTabListActivity contract ---------------------------

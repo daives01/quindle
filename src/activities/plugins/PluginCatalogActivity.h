@@ -46,6 +46,9 @@ class PluginCatalogActivity final : public CatalogActivity {
 
   void onEnter() override;
   void onExit() override;
+  // Only the list of plugins opened from Home; Settings pushes the same screen.
+  NavTab navTab() const override { return rootMode && state == State::PLUGIN_PICKER ? NavTab::Other : NavTab::None; }
+  bool popupOpen() const override { return pluginHubPopup.isActive(); }
 
  private:
   struct Manifest {

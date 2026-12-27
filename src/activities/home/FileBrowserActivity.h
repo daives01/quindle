@@ -77,4 +77,7 @@ class FileBrowserActivity final : public UiListActivity {
   void onEnter() override;
   void onExit() override;
   void render(RenderLock&& lock) override;
+  // Folders are a step further away and end with their path instead.
+  NavTab navTab() const override { return mode == Mode::Books && basepath == "/" ? NavTab::Other : NavTab::None; }
+  bool popupOpen() const override { return optionPopup.isActive(); }
 };

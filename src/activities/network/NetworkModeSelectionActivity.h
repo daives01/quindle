@@ -34,6 +34,7 @@ class NetworkModeSelectionActivity final : public UiListActivity {
 
   void onModeSelected(NetworkMode mode);
   void onCancel();
+  NavTab navTab() const override { return NavTab::Transfer; }
 
  private:
   int listCount() const override;

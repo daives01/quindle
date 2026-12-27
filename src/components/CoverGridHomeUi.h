@@ -7,7 +7,7 @@
 #include "HomeCoverCache.h"
 #include "RecentBooksStore.h"
 #include "UiAppHost.h"
-#include "components/bars/tab-bar.h"
+#include "activities/ActivityManager.h"
 #include "components/media/cover-grid.h"
 
 class CoverGridHomeUi final : public UiAppHost {
@@ -16,6 +16,8 @@ class CoverGridHomeUi final : public UiAppHost {
   static constexpr int GRID_COLUMNS = 3;
   static constexpr int MAX_BOOKS = 1 + GRID_COLUMNS;
   static constexpr int MAX_MENU_ROWS = 3;
+  // The tabs the button cursor visits: all but Home.
+  static constexpr int TAB_COUNT = HAS_APPS ? 3 : 2;
   static_assert(MAX_BOOKS <= HomeCoverCache::MAX_COVERS);
   // The menu row between Browse Files and Settings; NONE hides it.
   enum class SlotRow : uint8_t { NONE, PLUGINS, OPDS };
@@ -51,7 +53,7 @@ class CoverGridHomeUi final : public UiAppHost {
   void drawEmpty(UiScreen& screen);
   void drawCurrent(UiScreen& screen, freeink::ui::Rect rect);
   void drawRecents(UiScreen& screen, freeink::ui::Rect rect, int coverHeight);
-  void drawTabs(UiScreen& screen, freeink::ui::Rect rect);
+  void drawTabs(int top);
   void drawMenuButton(UiScreen& screen);
   void drawMenu(UiScreen& screen);
   freeink::ui::Rect menuButtonRect() const;
@@ -77,7 +79,4 @@ class CoverGridHomeUi final : public UiAppHost {
   char progressText[12]{};
   // Component styles and interaction tables stay off the render task's stack.
   freeink::ui::CoverGridProps grid;
-  freeink::ui::TabBarProps tabs;
-  std::array<freeink::ui::TabItem, 3> tabItems;
-  std::array<const uint8_t*, 3> tabIcons{};  // parallel to tabItems
 };

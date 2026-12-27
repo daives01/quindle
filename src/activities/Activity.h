@@ -56,6 +56,10 @@ class Activity {
   virtual bool handleForcedRefresh() { return false; }
   virtual bool isHomeActivity() const { return false; }
   virtual bool handleHomeGesture() { return false; }
+  // The tab this screen belongs to; anything but None shows the bottom bar.
+  virtual NavTab navTab() const { return NavTab::None; }
+  // Whether a popup covers the bar, so taps belong to the popup.
+  virtual bool popupOpen() const { return false; }
   // Whether a tap in the status band belongs to this screen instead of opening the control center.
   virtual bool ownsStatusTap(int x, int y) const { return false; }
   virtual ScreenshotInfo getScreenshotInfo() const { return {}; }

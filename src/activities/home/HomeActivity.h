@@ -78,7 +78,7 @@ class HomeActivity final : public Activity {
     return HomeMenuItem::NONE;
   }
   // The cover home shows three tabs and a menu button; everything else is a row in that menu.
-  static constexpr int COVER_TAB_COUNT = HAS_APPS ? 3 : 2;
+  static constexpr int COVER_TAB_COUNT = CoverGridHomeUi::TAB_COUNT;
   static HomeMenuItem coverTabItem(const int tab) {
     if (tab == 0) return HomeMenuItem::LIBRARY;
     return HAS_APPS && tab == 1 ? HomeMenuItem::APPS : HomeMenuItem::FILE_TRANSFER;
@@ -129,6 +129,8 @@ class HomeActivity final : public Activity {
   void loop() override;
   void render(RenderLock&&) override;
   bool isHomeActivity() const override { return true; }
+  NavTab navTab() const override { return coverGridUi ? NavTab::Home : NavTab::None; }
+  bool popupOpen() const override { return menuRow >= 0; }
   bool ownsStatusTap(int x, int y) const override {
     return coverGridUi && (menuRow >= 0 || coverGridUi->isMenuButton(x, y));
   }

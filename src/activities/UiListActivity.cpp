@@ -251,6 +251,11 @@ void UiListActivity::drawChrome() {
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight}, title);
 }
 
+int16_t UiListActivity::bottomMargin() const {
+  const int bar = navTab() == NavTab::None ? 0 : navbar::height();
+  return static_cast<int16_t>(UITheme::getInstance().getMetrics().buttonHintsHeight + bar);
+}
+
 void UiListActivity::drawFooter() {
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
@@ -271,5 +276,6 @@ void UiListActivity::render(RenderLock&&) {
     renderUi();
   }
   drawFooter();
+  if (navTab() != NavTab::None && navbar::height() > 0) navbar::draw(renderer, navbar::top(renderer), navTab());
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }
