@@ -16,6 +16,18 @@ struct AppIcon {
   uint32_t rows[MAX_SIZE]{};  // bit x is column x
   uint8_t size = 0;           // 0 = no icon
 
+  // Takes a 32x32 icon from components/icons, which stores it turned by 90 degrees with 0 as black.
+  void fromBitmap(const uint8_t* bitmap) {
+    size = MAX_SIZE;
+    for (int y = 0; y < size; ++y) {
+      rows[y] = 0;
+      for (int x = 0; x < size; ++x) {
+        const uint8_t byte = bitmap[(size - 1 - x) * (size / 8) + y / 8];
+        if (!(byte >> (7 - y % 8) & 1)) rows[y] |= uint32_t{1} << x;
+      }
+    }
+  }
+
   // Reads the icon at the start of an app. Leaves size at 0 when it is missing or malformed.
   void parse(const char* source, const size_t length) {
     size = 0;

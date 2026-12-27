@@ -6,12 +6,13 @@
 #include <vector>
 
 #include "AppIcon.h"
+#include "BuiltinApps.h"
 #include "activities/Activity.h"
 #include "components/UiAppHost.h"
 #include "util/ButtonNavigator.h"
 
-// A paged grid of the Lua apps in /Apps. The last tile, "Add apps", opens file transfer. Holding an app offers to
-// delete it.
+// A paged grid of the built-in apps, then the Lua apps in /Apps. The last tile, "Add apps", opens file transfer.
+// Holding a Lua app offers to delete it.
 class AppsActivity final : public Activity, private UiAppHost {
  public:
   static constexpr char DIRECTORY[] = "/Apps";
@@ -38,9 +39,13 @@ class AppsActivity final : public Activity, private UiAppHost {
   static void onTile(const freeink::ui::ActionEvent& event, void* user);
   void draw(UiScreen& screen);
   void drawTile(UiScreen& screen, freeink::ui::Rect cell, int index);
-  int tileCount() const { return static_cast<int>(files.size()) + 1; }
+  // Built-in apps have the first tiles, then come the files.
+  static bool isBuiltin(int index) { return index < static_cast<int>(builtinApps().size()); }
+  static int fileIndex(int file) { return static_cast<int>(builtinApps().size()) + file; }
+  const std::string& fileAt(int index) const { return files[index - builtinApps().size()]; }
+  int tileCount() const { return fileIndex(0) + static_cast<int>(files.size()) + 1; }
   int pageCount() const { return (tileCount() + PAGE - 1) / PAGE; }
-  bool isAddTile(int index) const { return index == static_cast<int>(files.size()); }
+  bool isAddTile(int index) const { return index == tileCount() - 1; }
   std::string label(int index) const;
   void loadApps();
   // Selects a tile, reading the icons of its page when the page changes.

@@ -91,16 +91,18 @@ void AppsActivity::loadApps() {
 
 void AppsActivity::loadIcons() {
   icons.fill(AppIcon{});
+  const int first = page * PAGE;
+  const int end = std::min(first + PAGE, tileCount() - 1);
+  for (int i = first; i < end && isBuiltin(i); ++i) icons[i - first].fromBitmap(builtinApps()[i].icon);
   // One buffer for the page; too large for the task stack.
   auto source = makeUniqueNoThrow<char[]>(AppIcon::MAX_SOURCE);
   if (!source) {
     LOG_ERR("Apps", "OOM: icon buffer (%u bytes)", static_cast<unsigned>(AppIcon::MAX_SOURCE));
     return;
   }
-  const int first = page * PAGE;
-  for (int i = first; i < std::min<int>(first + PAGE, files.size()); ++i) {
+  for (int i = std::max(first, fileIndex(0)); i < end; ++i) {
     char path[sizeof("/Apps/.lua") + PuzzleActivity::MAX_STEM];
-    snprintf(path, sizeof(path), "%s/%s", DIRECTORY, files[i].c_str());
+    snprintf(path, sizeof(path), "%s/%s", DIRECTORY, fileAt(i).c_str());
     HalFile file;
     if (!Storage.openFileForRead("Apps", path, file)) continue;
     const int read = file.read(source.get(), AppIcon::MAX_SOURCE);
@@ -110,7 +112,9 @@ void AppsActivity::loadIcons() {
 
 std::string AppsActivity::label(const int index) const {
   if (isAddTile(index)) return tr(STR_ADD_APPS);
-  std::string text = files[index].substr(0, files[index].size() - 4);
+  if (isBuiltin(index)) return I18N.get(builtinApps()[index].name);
+  std::string text = fileAt(index);
+  text.resize(text.size() - 4);
   std::replace(text.begin(), text.end(), '_', ' ');
   return text;
 }
@@ -138,7 +142,7 @@ void AppsActivity::loop() {
   if (!openFile.empty()) {
     const auto file = std::find(files.begin(), files.end(), openFile);
     openFile.clear();
-    if (file != files.end()) open(static_cast<int>(file - files.begin()), /*resume=*/true);
+    if (file != files.end()) open(fileIndex(static_cast<int>(file - files.begin())), /*resume=*/true);
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
@@ -154,7 +158,7 @@ void AppsActivity::loop() {
   if (tapped >= 0 && tapped < tileCount()) {
     if (!tapHeld) {
       open(tapped);
-    } else if (!isAddTile(tapped)) {
+    } else if (!isAddTile(tapped) && !isBuiltin(tapped)) {
       confirmDelete(tapped);
     }
     return;
@@ -184,13 +188,18 @@ void AppsActivity::open(const int index, const bool resume) {
     activityManager.goToFileTransfer(/*addingApps=*/true);
     return;
   }
-  auto puzzle = makeUniqueNoThrow<PuzzleActivity>(renderer, mappedInput, files[index].c_str(), resume);
-  if (!puzzle) {
-    LOG_ERR("Apps", "OOM: app activity (%u bytes)", static_cast<unsigned>(sizeof(PuzzleActivity)));
+  std::unique_ptr<Activity> opened;
+  if (isBuiltin(index)) {
+    opened = builtinApps()[index].create(renderer, mappedInput);
+  } else {
+    opened = makeUniqueNoThrow<PuzzleActivity>(renderer, mappedInput, fileAt(index).c_str(), resume);
+  }
+  if (!opened) {
+    LOG_ERR("Apps", "OOM: %s", label(index).c_str());
     return;
   }
   selected = index;
-  startActivityForResult(std::move(puzzle), [](const ActivityResult&) {});
+  startActivityForResult(std::move(opened), [](const ActivityResult&) {});
 }
 
 void AppsActivity::confirmDelete(const int index) {
@@ -200,7 +209,7 @@ void AppsActivity::confirmDelete(const int index) {
     LOG_ERR("Apps", "OOM: delete dialog");
     return;
   }
-  startActivityForResult(std::move(dialog), [this, file = files[index]](const ActivityResult& result) {
+  startActivityForResult(std::move(dialog), [this, file = fileAt(index)](const ActivityResult& result) {
     if (result.isCancelled) return;
     // The app's save stays, so adding the app again continues the game.
     const std::string path = std::string(DIRECTORY) + "/" + file;
