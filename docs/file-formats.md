@@ -7,10 +7,11 @@ All POD fields are written in the ESP32 little-endian representation used by
 
 ## `book.bin`
 
-### Version 10
+### Version 12
 
 `book.bin` stores EPUB metadata plus lookup tables for spine and TOC entries.
-The current firmware writes this version from `BookMetadataCache`.
+Each TOC entry links to the next entry in the same spine, even when entries are
+interleaved. Version 11 omitted this link and introduced titles without soft hyphens.
 
 ImHex pattern:
 
@@ -19,7 +20,7 @@ import std.mem;
 import std.string;
 import std.core;
 
-#define EXPECTED_VERSION 10
+#define EXPECTED_VERSION 12
 #define MAX_STRING_LENGTH 65535
 
 struct String {
@@ -54,6 +55,7 @@ struct TocEntry {
     String anchor [[comment("Fragment identifier")]];
     u8 level [[comment("Nesting level")]];
     s16 spineIndex [[comment("Index into spine (-1 if none)")]];
+    s16 nextInSpine [[comment("Next TOC index in this spine (-1 if last)")]];
 };
 
 struct BookBin {

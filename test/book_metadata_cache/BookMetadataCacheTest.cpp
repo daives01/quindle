@@ -94,6 +94,25 @@ TEST(BookMetadataCacheToc, DuplicateHrefKeepsFirstSpinePosition) {
   EXPECT_EQ(cache.getTocEntry(0).spineIndex, 7);
 }
 
+TEST(BookMetadataCacheToc, LinksOnlyEntriesInTheSameSpine) {
+  const ScopedTempDir tempDir;
+  BookMetadataCache cache(tempDir.path().string());
+  ASSERT_TRUE(cache.beginWrite() && cache.beginContentOpfPass());
+  for (int i = 0; i < 3; ++i) cache.createSpineEntry(chapterHref(i));
+  ASSERT_TRUE(cache.endContentOpfPass() && cache.beginTocPass());
+  for (int spine : {0, 2, 0, 9, 0}) cache.createTocEntry("Story", chapterHref(spine), "start", 1);
+  ASSERT_TRUE(cache.endTocPass() && cache.endWrite());
+  ASSERT_TRUE(cache.buildBookBin("book.epub", {}) && cache.load());
+  EXPECT_EQ(cache.getSpineEntry(0).tocIndex, 0);
+  EXPECT_EQ(cache.getSpineEntry(1).tocIndex, 0);  // inherited
+  EXPECT_EQ(cache.getSpineEntry(2).tocIndex, 1);
+  EXPECT_EQ(cache.getTocEntry(0).nextInSpine, 2);
+  EXPECT_EQ(cache.getTocEntry(2).nextInSpine, 4);
+  EXPECT_EQ(cache.getTocEntry(4).nextInSpine, -1);
+  EXPECT_EQ(cache.getTocEntry(1).nextInSpine, -1);
+  EXPECT_EQ(cache.getTocEntry(3).nextInSpine, -1);
+}
+
 TEST(BookMetadataCacheToc, RejectsTruncatedTocInsteadOfPublishingPartialCache) {
   const ScopedTempDir tempDir;
   const auto existing = buildBook(tempDir.path().string(), 3);

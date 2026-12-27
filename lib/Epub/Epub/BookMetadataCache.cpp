@@ -14,7 +14,7 @@
 #include "FsHelpers.h"
 
 namespace {
-constexpr uint8_t BOOK_CACHE_VERSION = 11;  // v11: TOC titles stored without soft hyphens
+constexpr uint8_t BOOK_CACHE_VERSION = 12;  // v12: link TOC entries within each spine
 constexpr char bookBinFile[] = "/book.bin";
 constexpr char tmpSpineBinFile[] = "/spine.bin.tmp";
 constexpr char tmpTocBinFile[] = "/toc.bin.tmp";
@@ -36,20 +36,21 @@ void writeTocEntryTo(serialization::BufferedFileWriter& file, const BookMetadata
   serialization::writeString(file, entry.anchor);
   serialization::writePod(file, entry.level);
   serialization::writePod(file, entry.spineIndex);
+  serialization::writePod(file, entry.nextInSpine);
 }
 
 template <typename F>
-bool readSpineEntryFrom(F& file, BookMetadataCache::SpineEntry& entry) {
+bool readEntryFrom(F& file, BookMetadataCache::SpineEntry& entry) {
   return serialization::tryReadString(file, entry.href, UINT16_MAX) &&
          serialization::tryReadPod(file, entry.cumulativeSize) && serialization::tryReadPod(file, entry.tocIndex);
 }
 
 template <typename F>
-bool readTocEntryFrom(F& file, BookMetadataCache::TocEntry& entry) {
+bool readEntryFrom(F& file, BookMetadataCache::TocEntry& entry) {
   return serialization::tryReadString(file, entry.title, UINT16_MAX) &&
          serialization::tryReadString(file, entry.href, UINT16_MAX) &&
          serialization::tryReadString(file, entry.anchor, UINT16_MAX) && serialization::tryReadPod(file, entry.level) &&
-         serialization::tryReadPod(file, entry.spineIndex);
+         serialization::tryReadPod(file, entry.spineIndex) && serialization::tryReadPod(file, entry.nextInSpine);
 }
 
 bool readChapterSize(serialization::BufferedFileReader& input, const size_t fileSize, uint32_t& size) {
@@ -111,7 +112,7 @@ bool BookMetadataCache::beginTocPass() {
     serialization::BufferedFileReader input(spineFile, BUILD_IO_BUFFER_SIZE);
     SpineEntry entry;
     for (int i = 0; i < spineCount; ++i) {
-      if (!readSpineEntryFrom(input, entry)) {
+      if (!readEntryFrom(input, entry)) {
         tocFile.close();
         spineFile.close();
         spineHrefIndex.reset();
@@ -206,21 +207,26 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   SpineEntry spineEntry;
   for (int i = 0; i < spineCount; i++) {
     const uint32_t pos = spineIn.position();
-    if (!readSpineEntryFrom(spineIn, spineEntry)) return false;
+    if (!readEntryFrom(spineIn, spineEntry)) return false;
     serialization::writePod(bookOut, pos + lutOffset + lutSize);
   }
   const auto spineBytes = static_cast<uint32_t>(spineIn.position());
 
-  // Match the first TOC link for each chapter while writing the TOC offsets.
-  std::deque<int16_t> spineToTocIndex(spineCount, -1);
+  auto spineToTocIndex = makeUniqueNoThrow<int16_t[]>(spineCount);
+  auto nextToc = makeUniqueNoThrow<int16_t[]>(tocCount);
+  if (!spineToTocIndex || !nextToc) return false;
+  std::fill_n(spineToTocIndex.get(), spineCount, -1);
   TocEntry tocEntry;
   for (int i = 0; i < tocCount; i++) {
     const uint32_t pos = tocIn.position();
-    if (!readTocEntryFrom(tocIn, tocEntry)) return false;
+    if (!readEntryFrom(tocIn, tocEntry)) return false;
     serialization::writePod(bookOut, pos + lutOffset + lutSize + spineBytes);
-    const int index = tocEntry.spineIndex;
-    if (index >= 0 && index < spineCount && spineToTocIndex[index] == -1)
-      spineToTocIndex[index] = static_cast<int16_t>(i);
+    nextToc[i] = tocEntry.spineIndex;
+  }
+  // Walk backwards so even interleaved TOC entries link to the next one in the same spine.
+  for (int i = tocCount - 1; i >= 0; --i) {
+    const int spine = nextToc[i];
+    nextToc[i] = spine >= 0 && spine < spineCount ? std::exchange(spineToTocIndex[spine], i) : -1;
   }
 
   const bool isZip = !FsHelpers::hasTxtExtension(epubPath) && !FsHelpers::hasMarkdownExtension(epubPath);
@@ -238,7 +244,7 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
 
       if (!spineIn.seek(0)) return false;
       for (int i = 0; i < spineCount; i++) {
-        if (!readSpineEntryFrom(spineIn, spineEntry)) return false;
+        if (!readEntryFrom(spineIn, spineEntry)) return false;
         const std::string path = FsHelpers::normalisePath(spineEntry.href);
 
         ZipFile::SizeTarget t;
@@ -268,7 +274,7 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   if (!spineIn.seek(0)) return false;
   int lastSpineTocIndex = -1;
   for (int i = 0; i < spineCount; i++) {
-    if (!readSpineEntryFrom(spineIn, spineEntry)) return false;
+    if (!readEntryFrom(spineIn, spineEntry)) return false;
     spineEntry.tocIndex = spineToTocIndex[i];
     if (spineEntry.tocIndex == -1) {
       if (isZip) {
@@ -301,7 +307,8 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   // Loop through toc entries from toc file writing to book.bin
   if (!tocIn.seek(0)) return false;
   for (int i = 0; i < tocCount; i++) {
-    if (!readTocEntryFrom(tocIn, tocEntry)) return false;
+    if (!readEntryFrom(tocIn, tocEntry)) return false;
+    tocEntry.nextInSpine = nextToc[i];
     writeTocEntryTo(bookOut, tocEntry);
   }
 
@@ -375,7 +382,7 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
     }
     SpineEntry spineEntry;
     for (int i = 0; i < spineCount; i++) {
-      if (!readSpineEntryFrom(spineFile, spineEntry)) {
+      if (!readEntryFrom(spineFile, spineEntry)) {
         passOut.reset();
         return;
       }
@@ -412,7 +419,8 @@ bool BookMetadataCache::readProgressSizes(const std::string& cachePath, uint16_t
   uint8_t version = 0;
   uint32_t lut = 0;
   uint16_t count = 0, toc = 0;
-  if (!serialization::tryReadPod(file, version) || version != BOOK_CACHE_VERSION ||
+  // Version 11 has identical spine records, so progress survives until the book is reopened.
+  if (!serialization::tryReadPod(file, version) || (version != 11 && version != BOOK_CACHE_VERSION) ||
       !serialization::tryReadPod(file, lut) || !serialization::tryReadPod(file, count) ||
       !serialization::tryReadPod(file, toc) || !count || spine > count || lut > size)
     return false;
@@ -555,9 +563,7 @@ BookMetadataCache::SpineEntry BookMetadataCache::getSpineEntry(const int index) 
     return {};
   }
 
-  SpineEntry entry;
-  if (!seekEntry(index) || !readSpineEntryFrom(bookFile, entry)) return {};
-  return entry;
+  return readEntry<SpineEntry>(index);
 }
 
 BookMetadataCache::TocEntry BookMetadataCache::getTocEntry(const int index) {
@@ -571,14 +577,25 @@ BookMetadataCache::TocEntry BookMetadataCache::getTocEntry(const int index) {
     return {};
   }
 
-  TocEntry entry;
-  if (!seekEntry(spineCount + index) || !readTocEntryFrom(bookFile, entry)) return {};
+  auto entry = readEntry<TocEntry>(spineCount + index);
+  if (entry.nextInSpine <= index || entry.nextInSpine >= tocCount) entry.nextInSpine = -1;
   return entry;
 }
 
-bool BookMetadataCache::seekEntry(const uint32_t index) {
-  uint32_t offset;
-  const uint32_t first = lutOffset + sizeof(uint32_t) * (spineCount + tocCount);
-  return bookFile.seek(lutOffset + sizeof(uint32_t) * index) && serialization::tryReadPod(bookFile, offset) &&
-         offset >= first && offset < bookFile.size() && bookFile.seek(offset);
+template <typename Entry>
+Entry BookMetadataCache::readEntry(const uint32_t index) {
+  // Read adjacent offsets together, then fetch just this record in one read for typical titles.
+  const uint32_t count = spineCount + tocCount;
+  const size_t size = bookFile.size();
+  uint32_t offsets[2] = {0, static_cast<uint32_t>(size)};
+  const size_t bytes = index + 1 < count ? sizeof(offsets) : sizeof(offsets[0]);
+  if (!bookFile.seek(lutOffset + index * sizeof(uint32_t)) ||
+      static_cast<size_t>(bookFile.read(offsets, bytes)) != bytes ||
+      offsets[0] < lutOffset + count * sizeof(uint32_t) || offsets[0] >= offsets[1] || offsets[1] > size ||
+      !bookFile.seek(offsets[0]))
+    return {};
+  serialization::BufferedFileReader input(bookFile, std::min<uint32_t>(offsets[1] - offsets[0], 512));
+  Entry entry;
+  if (!readEntryFrom(input, entry) || input.position() != offsets[1]) return {};
+  return entry;
 }

@@ -590,6 +590,10 @@ std::optional<uint16_t> Section::findAnchor(const std::string& anchor) const {
 
 int Section::getTocIndexForPage(const int page) const {
   int selected = epub->getTocIndexForSpineIndex(spineIndex);
+  if (selected < 0) return selected;
+  auto item = epub->getTocItem(selected);
+  // Inherited titles and single-entry chapters need no anchor lookup.
+  if (item.spineIndex != spineIndex || item.nextInSpine < 0) return selected;
   int latestPage = -1;
   struct TocAnchor {
     size_t hash;
@@ -642,10 +646,7 @@ int Section::getTocIndexForPage(const int page) const {
     }
     count = 0;
   };
-  const int first = std::max(0, selected);
-  for (int i = first; i < epub->getTocItemsCount(); ++i) {
-    const auto item = epub->getTocItem(i);
-    if (item.spineIndex != spineIndex) continue;
+  for (int i = selected; item.spineIndex == spineIndex;) {
     if (item.anchor.empty()) {
       if (page >= 0 && latestPage <= 0) {
         selected = i;
@@ -655,6 +656,9 @@ int Section::getTocIndexForPage(const int page) const {
       targets[count++] = {std::hash<std::string>{}(item.anchor), i};
       if (count == BATCH_SIZE) resolveBatch();
     }
+    if (item.nextInSpine < 0) break;
+    i = item.nextInSpine;
+    item = epub->getTocItem(i);
   }
   if (count > 0) resolveBatch();
   return selected;

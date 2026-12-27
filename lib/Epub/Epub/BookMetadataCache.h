@@ -35,6 +35,7 @@ class BookMetadataCache {
     std::string anchor;
     uint8_t level;
     int16_t spineIndex;
+    int16_t nextInSpine = -1;
 
     TocEntry() : level(0), spineIndex(-1) {}
     TocEntry(std::string title, std::string href, std::string anchor, const uint8_t level, const int16_t spineIndex)
@@ -89,7 +90,8 @@ class BookMetadataCache {
     return hash;
   }
 
-  bool seekEntry(uint32_t index);
+  template <typename Entry>
+  Entry readEntry(uint32_t index);
 
  public:
   BookMetadata coreMetadata;
