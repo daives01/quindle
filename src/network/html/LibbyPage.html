@@ -20,11 +20,12 @@
     <h2>Libby</h2>
     <p id="message" role="status" aria-live="polite">Loading…</p>
     <form id="signIn" hidden>
-      <label for="user">Adobe ID</label>
+      <label for="user">ByteBooks ID</label>
       <input id="user" type="email" autocomplete="username" autocapitalize="none" maxlength="255" required />
       <label for="password">Password</label>
       <input id="password" type="password" autocomplete="current-password" maxlength="255" required />
       <button class="btn btn-primary" type="submit">Activate this reader</button>
+      <p>No ByteBooks ID yet? <a href="https://dtsbytebooks.com/register" target="_blank" rel="noopener">Create one</a>. If you have an Adobe ID, use the same email and tick the box to migrate it.</p>
     </form>
     <button class="btn btn-primary" id="retry" type="button" hidden>Try again</button>
   </div>
@@ -39,14 +40,14 @@
   let account = '';
 
   const errors = {
-    network: 'Could not reach Adobe. Check the reader’s Wi-Fi and try again.',
+    network: 'Could not reach the sign-in service. Check the reader’s Wi-Fi and try again.',
     clock: 'The reader could not get the time. Try again.',
     card: 'Could not write to the SD card.',
   };
   const refusals = {
-    E_AUTH_FAILED: 'Wrong Adobe ID or password.',
-    E_AUTH_BAD_DEVICE_KEY_OR_PKCS12: 'Wrong Adobe ID or password.',
-    E_ACT_TOO_MANY_ACTIVATIONS: 'This Adobe ID has no device activations left.',
+    E_AUTH_FAILED: 'Wrong ByteBooks ID or password.',
+    E_AUTH_BAD_DEVICE_KEY_OR_PKCS12: 'Wrong ByteBooks ID or password.',
+    E_ACT_TOO_MANY_ACTIVATIONS: 'This ByteBooks ID has no device activations left.',
   };
 
   function show(reply) {
@@ -66,10 +67,10 @@
       message.textContent = 'The saved account files are damaged or from another reader. Restore them from a backup.';
     } else if (reply.error) {
       message.textContent = errors[reply.error] || refusals[reply.code] ||
-        'Adobe refused' + (reply.code ? ' (' + reply.code + ').' : '.');
+        'The sign-in service refused' + (reply.code ? ' (' + reply.code + ').' : '.');
       if (!user.value) user.value = account;
     } else {
-      message.textContent = 'Library books need an Adobe ID. This uses one of its device activations.';
+      message.textContent = 'Library books need a ByteBooks ID, which replaced the Adobe ID. This uses one of its device activations.';
     }
   }
 

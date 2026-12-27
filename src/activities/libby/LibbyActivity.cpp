@@ -14,9 +14,12 @@
 #include <ctime>
 
 #include "Branding.h"
+#include "activities/util/ConfirmationActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "components/CatalogScreens.h"
 #include "components/UITheme.h"
 #include "components/icons/listIcons.h"
+#include "libby/Codec.h"
 #include "libby/Device.h"
 #include "libby/Shelf.h"
 #include "network/CrossPointWebServer.h"
@@ -35,6 +38,7 @@ constexpr int POLL_INTERVAL_MS = 2000;
 // Time for the setup page to collect its last answer.
 constexpr unsigned long SETUP_LINGER_MS = 4000;
 constexpr int16_t QR_SIZE = 198;
+constexpr size_t MAX_CREDENTIAL = 255;
 
 std::string dayOf(const int64_t epoch) {
   if (epoch <= 0) return {};
@@ -61,6 +65,14 @@ void LibbyActivity::onEnter() {
         if (self->state != State::BROWSING) return;
         self->app.clearTapFlash();
         self->begin(Task::Refresh);
+      },
+      this);
+  app.on(
+      ACTION_SIGN_IN,
+      [](const fui::ActionEvent&, void* user) {
+        auto* self = static_cast<LibbyActivity*>(user);
+        self->app.clearTapFlash();
+        self->enterAccount();
       },
       this);
 
@@ -133,6 +145,15 @@ void LibbyActivity::startBrowse() {
     case Task::Setup:
       startSetup();
       break;
+    case Task::SignIn:
+      beginLoading();
+      startWork([this] {
+        const Status status =
+            device->adept.activate(device->store, libby::activationDeviceId(), user, password, password.empty());
+        wipePassword();
+        return status;
+      });
+      break;
     case Task::Download:
       if (downloadIndex < 0 || downloadIndex >= listCount()) return showList();
       homeAfterCancel = false;
@@ -202,6 +223,12 @@ Status LibbyActivity::link() {
 }
 
 void LibbyActivity::workFinished() {
+  if (task == Task::SignIn) {
+    wipePassword();      // the work may have stopped before using it
+    task = Task::Setup;  // what Retry goes back to
+    accountReady = device->store.load() == libby::AccountState::Ready;
+    if (accountReady && workStatus.ok() && !homeAfterCancel) return accountAdded();
+  }
   if (homeAfterCancel) return onGoHome();
   if (workStatus.error == Error::Cancelled) return listLoaded ? showList() : finish();
   if (!workStatus.ok()) {
@@ -275,6 +302,7 @@ void LibbyActivity::failWith(const Status& status) {
       message = StrId::STR_LIBBY_NO_CLOCK;
       break;
     case Error::Card:
+    case Error::Unwritten:
       message = StrId::STR_CARD_WRITE_ERROR;
       break;
     case Error::CodeLapsed:
@@ -289,14 +317,25 @@ void LibbyActivity::failWith(const Status& status) {
     case Error::WrongAccount:
       message = StrId::STR_LIBBY_WRONG_ACCOUNT;
       break;
+    case Error::Pending:
+    case Error::PendingOther:
+      message = StrId::STR_LIBBY_SIGN_IN_PENDING;
+      break;
+    case Error::Damaged:
+      message = StrId::STR_LIBBY_ACCOUNT_DAMAGED;
+      break;
     default:
+      if (status.code == "E_AUTH_FAILED" || status.code == "E_AUTH_BAD_DEVICE_KEY_OR_PKCS12") {
+        return fail(StrId::STR_LIBBY_WRONG_PASSWORD);
+      }
+      if (status.code == "E_ACT_TOO_MANY_ACTIVATIONS") return fail(StrId::STR_LIBBY_NO_ACTIVATIONS);
       break;
   }
   LOG_ERR("LIBBY", "Error %d %s", static_cast<int>(status.error), status.code.c_str());
   fail(message, status.code);
 }
 
-// The account needs a password, which is typed on a phone or computer.
+// The account needs a password, which is easier to type on a phone or computer.
 void LibbyActivity::startSetup() {
   setupDoneAt = 0;
   server = makeUniqueNoThrow<CrossPointWebServer>();
@@ -325,8 +364,67 @@ void LibbyActivity::setupLoop() {
   MDNS.end();
   server.reset();
   accountReady = device->store.load() == libby::AccountState::Ready;
+  accountAdded();
+}
+
+void LibbyActivity::accountAdded() {
   if (accountReady && downloadIndex >= 0) return begin(Task::Download);
   showList();
+}
+
+void LibbyActivity::wipePassword() {
+  libby::wipe(password.data(), password.size());
+  password.clear();
+}
+
+// The same sign-in without a phone. The page closes first: only one of the two
+// may use an activation.
+void LibbyActivity::enterAccount() {
+  if (state != SETUP || !server || server->libbyBusy() || setupDoneAt != 0) return;
+  MDNS.end();
+  server.reset();
+  const libby::AccountState saved = device->store.load();
+  if (saved == libby::AccountState::Damaged) return fail(StrId::STR_LIBBY_ACCOUNT_DAMAGED);
+  const libby::Checkpoint* checkpoint = device->store.checkpoint();
+  if (user.empty() && checkpoint) user = checkpoint->account;
+  if (saved != libby::AccountState::Pending || !checkpoint) return askUser();
+
+  // Sending it again needs no password, but may use another activation.
+  user = checkpoint->account;
+  ask(makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, user, tr(STR_LIBBY_RETRY_ACTIVATION), "",
+                                              tr(STR_RETRY)),
+      [this](const ActivityResult&) { begin(Task::SignIn); });
+}
+
+void LibbyActivity::askUser() {
+  ask(makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_BYTEBOOKS_ID), user, MAX_CREDENTIAL),
+      [this](const ActivityResult& result) {
+        const std::string& text = std::get<KeyboardResult>(result.data).text;
+        const size_t first = text.find_first_not_of(' ');
+        user = first == std::string::npos ? "" : text.substr(first, text.find_last_not_of(' ') - first + 1);
+        if (user.empty()) return begin(Task::Setup);
+        askPassword();
+      });
+}
+
+void LibbyActivity::askPassword() {
+  ask(makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_PASSWORD), "", MAX_CREDENTIAL,
+                                               InputType::Password),
+      [this](const ActivityResult& result) {
+        password = std::get<KeyboardResult>(result.data).text;
+        begin(password.empty() ? Task::Setup : Task::SignIn);
+      });
+}
+
+// Opens a screen of the sign-in. Leaving it goes back to the QR code.
+void LibbyActivity::ask(std::unique_ptr<Activity> screen, std::function<void(const ActivityResult&)> next) {
+  if (!screen) return fail(StrId::STR_MEMORY_ERROR);
+  state = State::SEARCH_INPUT;
+  statusMessage.clear();
+  startActivityForResult(std::move(screen), [this, next = std::move(next)](const ActivityResult& result) {
+    if (result.isCancelled) return begin(Task::Setup);
+    next(result);
+  });
 }
 
 std::string LibbyActivity::activeCode() const {
@@ -387,7 +485,10 @@ bool LibbyActivity::handleCustomInput() {
       MDNS.end();
       server.reset();
       showList();
+      return true;
     }
+    routeTouch(mappedInput);
+    if (state == SETUP && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) enterAccount();
     return true;
   }
   // Up on the first row refreshes, for readers without touch.
@@ -448,14 +549,24 @@ void LibbyActivity::buildScreen(UiScreen& screen) {
     const int16_t gap = screen.theme().spaceLg;
     const int16_t pad = static_cast<int16_t>(UITheme::getInstance().getMetrics().contentSidePadding);
     const int16_t hintHeight = static_cast<int16_t>(line * 3);
-    const int spare = screen.body().height - hintHeight - QR_SIZE - line - 2 * gap;
+    const int16_t buttonHeight = screen.theme().rowHeight;
+    const int spare = screen.body().height - hintHeight - QR_SIZE - line - buttonHeight - 3 * gap;
     if (spare > 0) screen.spacer(static_cast<int16_t>(spare / 2));
     screen.target().text(screen.takeTop(hintHeight, gap).inset(fui::Insets{0, pad, 0, pad}), tr(STR_LIBBY_SETUP_HINT),
                          centered);
-    const int16_t size = static_cast<int16_t>(std::min<int>(QR_SIZE, screen.body().height - line - gap));
+    const int16_t size =
+        static_cast<int16_t>(std::min<int>(QR_SIZE, screen.body().height - line - buttonHeight - 2 * gap));
     const fui::Rect band = screen.takeTop(size, gap);
     qrRect = fui::Rect{static_cast<int16_t>(band.x + (band.width - size) / 2), band.y, size, size};
-    screen.target().text(screen.takeTop(line), address.c_str(), centered);
+    screen.target().text(screen.takeTop(line, gap), address.c_str(), centered);
+    fui::ButtonProps here;
+    here.label = tr(STR_LIBBY_ENTER_HERE);
+    here.action = ACTION_SIGN_IN;
+    here.styles = screen.theme().button;
+    here.styles.normal.border = fui::Paint::solid(fui::Color::Black);
+    here.styles.normal.borderWidth = 1;
+    here.radius = screen.theme().controlRadius;
+    screen.button(here, screen.takeTop(buttonHeight).inset(fui::Insets{0, pad, 0, pad}));
     return;
   }
   if (buildStatusScreen(screen, true, true) || !list) return;
@@ -488,6 +599,8 @@ void LibbyActivity::drawFooter() {
       confirm = rows[selected].path.empty() ? tr(STR_DOWNLOAD) : tr(STR_OPEN);
     up = selected == 0 ? tr(STR_REFRESH) : tr(STR_DIR_UP);
     down = listCount() > 1 ? tr(STR_DIR_DOWN) : "";
+  } else if (state == SETUP) {
+    confirm = tr(STR_PLUGIN_SIGN_IN);
   } else if (state == State::ERROR) {
     confirm = tr(STR_RETRY);
   }
