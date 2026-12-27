@@ -158,7 +158,10 @@ Sync::Result Sync::load(Feed& feed, std::string* page) {
   }
   feed.seen = std::move(listed);
   if (feed.title.empty()) feed.title = parser.title().empty() ? siteName(feed.url) : parser.title();
-  std::move(fresh.begin(), fresh.end(), std::back_inserter(store.articles));
+  for (SavedArticle& article : fresh) {
+    if (article.epubUrl.empty()) store.fileCreated(article.id);
+    store.articles.push_back(std::move(article));
+  }
   store.prune(feed.id, limit);
   LOG_INF("NEWS", "%d items, %u new", items, static_cast<unsigned>(fresh.size()));
   return Result::Ok;
@@ -171,6 +174,7 @@ void Sync::downloadBooks(const uint32_t feed) {
     if (cancelled() || ++tries > MAX_BOOKS) return;
     const auto result = HttpDownloader::downloadToFile(article.epubUrl, article.path());
     if (result == HttpDownloader::OK) {
+      store.fileCreated(article.id);
       article.epubUrl.clear();
     } else {
       LOG_ERR("NEWS", "Attached book failed: %d", static_cast<int>(result));
@@ -202,6 +206,7 @@ Sync::Result Sync::refresh() {
 Sync::Result Sync::add(const std::string& typed, std::vector<FeedLink>& choices) {
   choices.clear();
   addedId = 0;
+  if (!store.available()) return Result::Card;
   const auto tryFeed = [&](const std::string& url, std::string* page) {
     const uint32_t id = hashOf(url);
     if (store.feed(id)) {
@@ -215,8 +220,9 @@ Sync::Result Sync::add(const std::string& typed, std::vector<FeedLink>& choices)
     if (result != Result::Ok) return result;
     store.feeds.push_back(std::move(feed));
     downloadBooks(id);
+    if (!store.save()) return Result::Card;
     addedId = id;
-    return store.save() ? Result::Ok : Result::Card;
+    return Result::Ok;
   };
 
   const std::vector<std::string> addresses = addressesFor(typed);

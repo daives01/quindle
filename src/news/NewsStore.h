@@ -40,6 +40,8 @@ class Store {
 
   void load();
   bool available() const { return loaded; }
+  // Roll back new files if the next index write fails.
+  void fileCreated(uint32_t id) { created.push_back(id); }
   // On failure reloads the previous index. Callers must discard pointers into the store.
   bool save();
 
@@ -54,6 +56,7 @@ class Store {
  private:
   bool writeIndex() const;
   bool loaded = false;
+  std::vector<uint32_t> created;
   std::vector<uint32_t> removed;
 };
 

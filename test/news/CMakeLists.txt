@@ -5,7 +5,9 @@ FetchContent_MakeAvailable(arduinojson)
 add_executable(NewsTest
   NewsTest.cpp
   NewsStoreTest.cpp
+  NewsSyncTest.cpp
   ${REPO_ROOT}/src/news/NewsStore.cpp
+  ${REPO_ROOT}/src/news/NewsSync.cpp
   ${REPO_ROOT}/src/news/ArticleEpub.cpp
   ${REPO_ROOT}/src/news/ArticleHtml.cpp
   ${REPO_ROOT}/src/news/FeedFinder.cpp

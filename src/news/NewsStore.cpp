@@ -39,6 +39,7 @@ std::string SavedArticle::path() const { return articlePath(id); }
 
 void Store::load() {
   loaded = false;
+  created.clear();
   removed.clear();
   feeds.clear();
   articles.clear();
@@ -79,9 +80,17 @@ void Store::load() {
 bool Store::save() {
   if (!loaded) return false;
   if (!writeIndex()) {
+    const auto pending = std::move(created);
     load();
+    for (const uint32_t id : pending) {
+      const auto* saved = article(id);
+      if (saved && saved->epubUrl.empty()) continue;
+      const std::string path = articlePath(id);
+      if (!Storage.remove(path.c_str())) LOG_ERR("NEWS", "Could not remove %s", path.c_str());
+    }
     return false;
   }
+  created.clear();
   // A failed index write must leave every article in the previous list readable.
   for (const uint32_t id : removed) {
     const std::string path = articlePath(id);
