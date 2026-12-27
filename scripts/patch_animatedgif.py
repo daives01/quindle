@@ -1,5 +1,5 @@
 """
-Apply the pinned AnimatedGIF width guard and bounded-copy/palette fixes.
+Apply the pinned AnimatedGIF width, palette and unaligned access fixes.
 """
 
 import argparse
@@ -66,7 +66,7 @@ COPY_OLD = """            while (buf < pEnd) {
             }
 """
 
-COPY_NEW = """#ifdef ALLOWS_UNALIGNED
+COPY_V1 = """#ifdef ALLOWS_UNALIGNED
             while (pEnd - buf >= (int)sizeof(BIGUINT)) {
                 BIGUINT tmp = *(BIGUINT *) s;
                 s += sizeof(BIGUINT);
@@ -77,6 +77,25 @@ COPY_NEW = """#ifdef ALLOWS_UNALIGNED
             while (buf < pEnd) {
                 *buf++ = *s++;
             }
+"""
+
+
+COPY_NEW = """            memcpy(buf, s, iPixCount);
+"""
+
+READ_OLD = '#include "AnimatedGIF.h"'
+READ_NEW = READ_OLD + """
+// GIF fields and variable-length codes can start at any byte.
+#undef INTELSHORT
+#undef INTELLONG
+template <typename T>
+static inline T gifRead(const void* p) {
+    T value;
+    memcpy(&value, p, sizeof(value));
+    return value;
+}
+#define INTELSHORT(p) gifRead<uint16_t>(p)
+#define INTELLONG(p) gifRead<BIGUINT>(p)
 """
 
 
@@ -119,7 +138,8 @@ def _patch_decoder(source_path):
     text = original
     for name, before, after in (
         ("global palette", PALETTE_OLD, PALETTE_NEW),
-        ("bounded scanline copy", COPY_OLD, COPY_NEW),
+        ("bounded scanline copy", COPY_V1 if COPY_V1 in text else COPY_OLD, COPY_NEW),
+        ("unaligned reads", READ_OLD, READ_NEW),
     ):
         if after in text:
             continue
@@ -129,7 +149,7 @@ def _patch_decoder(source_path):
     if text != original:
         with open(source_path, "w", encoding="utf-8") as file:
             file.write(text)
-        print("Patched AnimatedGIF palette and scanline bounds")
+        print("Patched AnimatedGIF palette, scanline copy and reads")
     return True
 
 

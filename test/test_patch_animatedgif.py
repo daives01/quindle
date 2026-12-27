@@ -29,7 +29,7 @@ class PatchAnimatedGifTest(unittest.TestCase):
         source = library / "src"
         source.mkdir(parents=True)
         (source / "AnimatedGIF.h").write_text(PATCH.OLD_SNIPPET)
-        (source / "gif.inl").write_text(PATCH.PALETTE_OLD + PATCH.COPY_OLD)
+        (source / "gif.inl").write_text(PATCH.READ_OLD + PATCH.PALETTE_OLD + PATCH.COPY_OLD)
         return library
 
     def test_active_environment_and_idempotence(self):
@@ -41,9 +41,15 @@ class PatchAnimatedGifTest(unittest.TestCase):
         self.assertTrue(PATCH.patch_animatedgif(env, require_found=True))
         self.assertEqual(first, {p.name: p.read_bytes() for p in (active / "src").iterdir()})
         self.assertEqual((sibling / "src" / "AnimatedGIF.h").read_text(), PATCH.OLD_SNIPPET)
-        self.assertEqual((sibling / "src" / "gif.inl").read_text(), PATCH.PALETTE_OLD + PATCH.COPY_OLD)
+        self.assertEqual((sibling / "src" / "gif.inl").read_text(), PATCH.READ_OLD + PATCH.PALETTE_OLD + PATCH.COPY_OLD)
         self.assertIn(PATCH.PALETTE_NEW, first["gif.inl"].decode())
         self.assertIn(PATCH.COPY_NEW, first["gif.inl"].decode())
+
+    def test_upgrades_existing_bounded_copy(self):
+        source = self.library() / "src" / "gif.inl"
+        source.write_text(PATCH.READ_OLD + PATCH.PALETTE_NEW + PATCH.COPY_V1)
+        PATCH._patch_decoder(source)
+        self.assertEqual(source.read_text(), PATCH.READ_NEW + PATCH.PALETTE_NEW + PATCH.COPY_NEW)
 
     def test_unknown_decoder_source_fails_without_rewriting_it(self):
         source = self.library() / "src" / "gif.inl"
