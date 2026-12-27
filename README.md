@@ -18,13 +18,15 @@ Quindle is a personal fork of [CrossPoint Reader](https://github.com/crosspoint-
 ## Changes from CrossPoint
 
 - **Home:** shows the current book and recent books with their covers.
-- **Library:** can be shown as a list or a grid of covers.
-- **Libby:** borrowed ebooks download straight to the reader. You need a library card and an Adobe ID.
+- **Library:** can be shown as a list or a grid of covers, and sorted by series.
+- **Reading:** search inside a book, see the time left in the chapter, and go back after a jump.
+- **Libby:** borrowed ebooks download straight to the reader. You need a library card and an Adobe ID. Your holds are listed too.
 - **News:** saves articles from RSS and Atom feeds to read offline.
 - **Stats:** reading time, streak and time left in the current book.
+- **Clippings:** the passages you saved from every book.
 - **Puzzles:** 4,500 chess puzzles, 1,500 Sudoku grids, nonograms and Minesweeper. They work offline.
 - **Lua apps:** you can add your own by copying a file to the SD card. See the [app guide](apps/README.md).
-- **Lock screen:** shows the current book's cover, your own pictures, or a calendar with the weather. The forecast comes from [Open-Meteo](https://open-meteo.com), which receives the town you pick.
+- **Lock screen:** shows the current book's cover, your own pictures, a random clipping, or a calendar with the weather. The forecast comes from [Open-Meteo](https://open-meteo.com), which receives the town you pick.
 - **Interface:** less text on each screen.
 
 CrossPoint's other features are still included: EPUB, TXT and XTC books, highlights, dictionaries, custom fonts, plugins, progress sync and Wi-Fi transfer.
@@ -52,6 +54,8 @@ uv tool run --python 3.13 --from platformio --with-requirements requirements.txt
 ```
 
 The firmware is `.pio/build/quindle/firmware.bin`. The build never writes to a reader.
+
+To package a release, build without `QUINDLE_FAST_LINK`, then run `python3 scripts/package_release.py`. It names the file as the updater expects.
 
 To check a change faster, set `QUINDLE_FAST_LINK=1`. That firmware is laid out differently, so build without it before installing.
 
