@@ -12,6 +12,7 @@
 #include <string_view>
 
 #include "ArticleHtml.h"
+#include "NewsStore.h"
 
 namespace news {
 namespace {
@@ -440,8 +441,11 @@ void FeedParser::finishItem() {
       item.id = item.link;
     else if (!item.epubUrl.empty())
       item.id = item.epubUrl;
-    else
+    else {
       item.id = item.title + std::to_string(item.date);
+      // The generated title may show only the first few words of an undated post.
+      if (!item.date && !item.html.empty()) item.id += ":" + std::to_string(hashOf(item.html));
+    }
   }
   if (!onItem(std::move(item))) {
     stopped = true;

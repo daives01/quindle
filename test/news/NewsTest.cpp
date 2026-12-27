@@ -129,6 +129,22 @@ TEST(FeedParser, ReadsPrefixedEntriesAndDistinguishesUntitledItems) {
   EXPECT_EQ(rss.items.front().id, "book.epub");
 }
 
+TEST(FeedParser, AnonymousPostsUseMoreThanTheDisplayedTitle) {
+  const std::string prefix(500, 'a');
+  const auto post = [&](const char* suffix) {
+    return "<item><description>" + prefix + suffix + "</description></item>";
+  };
+  const std::string xml = "<rss><channel>" + post("one") + post("two") + post("one") + "</channel></rss>";
+  const auto feed = parse(xml, 1);
+  ASSERT_EQ(feed.items.size(), 3u);
+  EXPECT_EQ(feed.items[0].title, feed.items[1].title);
+  EXPECT_NE(feed.items[0].id, feed.items[1].id);
+  EXPECT_EQ(feed.items[0].id, feed.items[2].id);
+  const auto replay = parse(xml, xml.size());
+  ASSERT_EQ(replay.items.size(), 3u);
+  EXPECT_EQ(replay.items[1].id, feed.items[1].id);
+}
+
 TEST(FeedParser, FieldLimitKeepsOneCompleteUtf8Prefix) {
   const std::string prefix(2047, 'x');
   const std::string xml = "<rss><channel><title>" + prefix + "€abc</title></channel></rss>";
