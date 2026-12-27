@@ -36,10 +36,10 @@ CrossPoint's other features are still included: EPUB, TXT and XTC books, highlig
 > [!WARNING]
 > Quindle is only for the Xteink X4 Pro. Never flash a bootloader or partition table.
 
-The reader must already be running CrossPoint, since you install Quindle from its settings menu. There are no releases yet, so [build the firmware](#build) first.
+The reader must already be running CrossPoint, since you install Quindle from its settings menu. Later updates install over Wi-Fi from **Settings → System → Check for Updates**.
 
 1. Back up the SD card.
-2. Copy `firmware.bin` to the card.
+2. Download the `.bin` file from the [latest release](https://github.com/daives01/quindle/releases/latest) and copy it to the card.
 3. On the reader, open **Settings → System → SD Card Firmware Update** and pick the file.
 
 ## Build
