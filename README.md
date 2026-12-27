@@ -55,9 +55,18 @@ uv tool run --python 3.13 --from platformio --with-requirements requirements.txt
 
 The firmware is `.pio/build/quindle/firmware.bin`. The build never writes to a reader.
 
-To package a release, build without `QUINDLE_FAST_LINK`, then run `python3 scripts/package_release.py`. It names the file as the updater expects.
-
 To check a change faster, set `QUINDLE_FAST_LINK=1`. That firmware is laid out differently, so build without it before installing.
+
+### Release
+
+Raise `VERSION` in `src/Branding.h`, commit and push. Then:
+
+```sh
+python3 scripts/release.py              # tests, builds and packages
+python3 scripts/release.py --publish    # does the same, then releases it on GitHub
+```
+
+Everything is built on your computer. Readers find the release under **Settings → System → Check for Updates**.
 
 ### Simulator
 
