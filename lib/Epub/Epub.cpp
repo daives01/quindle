@@ -545,7 +545,8 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   }
 
   // Try to load existing cache first
-  if (bookMetadataCache->load()) {
+  bool tocOnlyUpgrade = false;
+  if (bookMetadataCache->load(&tocOnlyUpgrade)) {
     if (Txt::isTxtOrMd(filepath)) {
       if (!Txt::validateCache(filepath, cachePath, bookMetadataCache->getCumulativeSize(0))) {
         LOG_DBG("EBP", "TXT/MD cache invalid or outdated: %s", filepath.c_str());
@@ -711,7 +712,11 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   if (!skipLoadingCss) {
     // Parse CSS before reloading book.bin to leave more heap for CSS rule-table growth.
     bookMetadataCache.reset();
-    if (parseCssFiles(cssParser->inspectCache()) != CssParser::ParseResult::Error) {
+    const auto status = cssParser->inspectCache();
+    if (tocOnlyUpgrade && status == CssParser::CacheStatus::Complete &&
+        cssParser->loadFromCache() == CssParser::CacheLoadResult::Complete) {
+      cssParser->clear();
+    } else if (parseCssFiles(status) != CssParser::ParseResult::Error) {
       Storage.removeDir((cachePath + "/sections").c_str());
     }
   }

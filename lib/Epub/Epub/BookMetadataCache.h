@@ -115,7 +115,8 @@ class BookMetadataCache {
   bool buildBookBin(const std::string& epubPath, const BookMetadata& metadata);
 
   // Reading phase (read mode)
-  bool load();
+  // A TOC-only upgrade leaves page layouts compatible.
+  bool load(bool* tocOnlyUpgrade = nullptr);
   // Read only the spine sizes needed for saved progress; never open the source book.
   static bool readProgressSizes(const std::string& cachePath, uint16_t spine, uint32_t& before, uint32_t& through,
                                 uint32_t& total, uint32_t& first);

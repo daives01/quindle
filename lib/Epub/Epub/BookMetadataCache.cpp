@@ -15,6 +15,7 @@
 
 namespace {
 constexpr uint8_t BOOK_CACHE_VERSION = 12;  // v12: link TOC entries within each spine
+constexpr uint8_t UNLINKED_TOC_VERSION = 11;
 constexpr char bookBinFile[] = "/book.bin";
 constexpr char tmpSpineBinFile[] = "/spine.bin.tmp";
 constexpr char tmpTocBinFile[] = "/toc.bin.tmp";
@@ -420,7 +421,7 @@ bool BookMetadataCache::readProgressSizes(const std::string& cachePath, uint16_t
   uint32_t lut = 0;
   uint16_t count = 0, toc = 0;
   // Version 11 has identical spine records, so progress survives until the book is reopened.
-  if (!serialization::tryReadPod(file, version) || (version != 11 && version != BOOK_CACHE_VERSION) ||
+  if (!serialization::tryReadPod(file, version) || (version != UNLINKED_TOC_VERSION && version != BOOK_CACHE_VERSION) ||
       !serialization::tryReadPod(file, lut) || !serialization::tryReadPod(file, count) ||
       !serialization::tryReadPod(file, toc) || !count || spine > count || lut > size)
     return false;
@@ -461,8 +462,9 @@ bool BookMetadataCache::readProgressSizes(const std::string& cachePath, uint16_t
          (!spine || first <= before);
 }
 
-bool BookMetadataCache::load() {
+bool BookMetadataCache::load(bool* tocOnlyUpgrade) {
   loaded = false;
+  if (tocOnlyUpgrade) *tocOnlyUpgrade = false;
   if (!Storage.openFileForRead("BMC", cachePath + bookBinFile, bookFile)) {
     return false;
   }
@@ -475,8 +477,8 @@ bool BookMetadataCache::load() {
   const size_t fileSize = bookFile.size();
   serialization::BufferedFileReader input(bookFile, std::min(fileSize, BUILD_IO_BUFFER_SIZE));
   uint8_t version;
-  if (!serialization::readFields(input, version, lutOffset, spineCount, tocCount) || version != BOOK_CACHE_VERSION ||
-      lutOffset > fileSize)
+  if (!serialization::readFields(input, version, lutOffset, spineCount, tocCount) || lutOffset > fileSize ||
+      (version != BOOK_CACHE_VERSION && version != UNLINKED_TOC_VERSION))
     return rejectCache();
   const size_t limit = std::min<uint32_t>(lutOffset, UINT16_MAX);
   if (!serialization::tryReadString(input, coreMetadata.title, limit) ||
@@ -489,6 +491,10 @@ bool BookMetadataCache::load() {
   // Spine entries follow the LUTs in index order; keep every SIZE_WINDOW-th cumulative size.
   const uint32_t lutSize = (static_cast<uint32_t>(spineCount) + tocCount) * sizeof(uint32_t);
   if (lutSize > fileSize - lutOffset || !input.seek(lutOffset + lutSize)) return rejectCache();
+  if (version == UNLINKED_TOC_VERSION) {
+    if (tocOnlyUpgrade) *tocOnlyUpgrade = true;
+    return rejectCache();
+  }
   windowStarts.clear();
   bookSize = 0;
   windowFirst = -1;

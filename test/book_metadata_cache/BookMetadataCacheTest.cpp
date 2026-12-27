@@ -113,6 +113,25 @@ TEST(BookMetadataCacheToc, LinksOnlyEntriesInTheSameSpine) {
   EXPECT_EQ(cache.getTocEntry(3).nextInSpine, -1);
 }
 
+TEST(BookMetadataCacheToc, PreviousFormatKeepsProgressDuringUpgrade) {
+  const ScopedTempDir tempDir;
+  const auto dir = tempDir.path().string();
+  const auto sizes = buildBook(dir, 1);
+  const auto path = tempDir.path() / "book.bin";
+  // One TOC entry: the previous format ends just before its forward link.
+  std::fstream(path, std::ios::in | std::ios::out | std::ios::binary).put(11);
+  std::filesystem::resize_file(path, std::filesystem::file_size(path) - sizeof(int16_t));
+
+  bool upgrade = false;
+  BookMetadataCache cache(dir);
+  EXPECT_FALSE(cache.load(&upgrade));
+  EXPECT_TRUE(upgrade);
+  uint32_t before, through, total, first;
+  ASSERT_TRUE(BookMetadataCache::readProgressSizes(dir, 0, before, through, total, first));
+  EXPECT_EQ(through, sizes.front());
+  EXPECT_EQ(total, sizes.front());
+}
+
 TEST(BookMetadataCacheToc, RejectsTruncatedTocInsteadOfPublishingPartialCache) {
   const ScopedTempDir tempDir;
   const auto existing = buildBook(tempDir.path().string(), 3);
