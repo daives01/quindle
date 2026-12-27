@@ -507,7 +507,7 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
   LOG_DBG("IMG", "Decode successful");
 }
 
-bool ImageBlock::serialize(HalFile& file) {
+bool ImageBlock::serialize(serialization::BufferedFileWriter& file) {
   serialization::writeString(file, imagePath);
   serialization::writeString(file, srcPath);
   serialization::writePod(file, width);
@@ -515,13 +515,13 @@ bool ImageBlock::serialize(HalFile& file) {
   return true;
 }
 
-std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile& file) {
+std::unique_ptr<ImageBlock> ImageBlock::deserialize(serialization::BufferedFileReader& file) {
   std::string path;
   std::string src;
-  serialization::readString(file, path);
-  serialization::readString(file, src);
+  if (!serialization::tryReadString(file, path, UINT16_MAX) || !serialization::tryReadString(file, src, UINT16_MAX))
+    return nullptr;
   int16_t w, h;
-  serialization::readPod(file, w);
-  serialization::readPod(file, h);
-  return std::unique_ptr<ImageBlock>(new (std::nothrow) ImageBlock(path, src, w, h));
+  if (!serialization::readFields(file, w, h)) return nullptr;
+  if (w <= 0 || h <= 0) return nullptr;
+  return makeUniqueNoThrow<ImageBlock>(path, src, w, h);
 }

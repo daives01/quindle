@@ -519,7 +519,7 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
   flushDecorations();
 }
 
-bool TextBlock::serialize(HalFile& file) const {
+bool TextBlock::serialize(serialization::BufferedFileWriter& file) const {
   if (!isValid) {
     LOG_ERR("TXB", "Serialization failed: invalid block");
     return false;
@@ -546,7 +546,10 @@ bool TextBlock::serialize(HalFile& file) const {
 
   // Ruby text data
   for (size_t i = 0; i < numWords; i++) {
-    serialization::writeString(file, (i < rubyTexts.size()) ? rubyTexts[i] : std::string());
+    if (i < rubyTexts.size())
+      serialization::writeString(file, rubyTexts[i]);
+    else
+      serialization::writePod(file, uint32_t{0});
   }
 
   // Style (alignment + margins/padding/indent)
@@ -581,19 +584,16 @@ bool TextBlock::serialize(HalFile& file) const {
   return true;
 }
 
-std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
+std::unique_ptr<TextBlock> TextBlock::deserialize(serialization::BufferedFileReader& file) {
   uint16_t wc;
   uint8_t flags;
   uint16_t textBytes;
   uint16_t paragraphStartWord;
   uint16_t displayBytes = 0;
-  serialization::readPod(file, wc);
-  serialization::readPod(file, flags);
-  serialization::readPod(file, textBytes);
-  serialization::readPod(file, paragraphStartWord);
+  if (!serialization::readFields(file, wc, flags, textBytes, paragraphStartWord)) return nullptr;
   const bool hasDisplay = (flags & FLAG_DISPLAY) != 0;
   if (hasDisplay) {
-    serialization::readPod(file, displayBytes);
+    if (!serialization::readFields(file, displayBytes)) return nullptr;
   }
   if ((flags & ~(FLAG_FOCUS | FLAG_DISPLAY)) != 0 || (hasDisplay && wc == 0)) {
     LOG_ERR("TXB", "Deserialization failed: bad flags 0x%02X", flags);
@@ -679,11 +679,11 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
   // other reader is guarded by `i < rubyTexts.size()`, so allocate lazily and only once a
   // non-empty annotation actually shows up.
   //
-  // `scratch` is reused across words: readString() resizes it to the incoming length and
+  // `scratch` is reused across words: tryReadString() resizes it to the incoming length and
   // overwrites every byte, so a moved-from value carries nothing into the next iteration.
   std::string scratch;
   for (uint16_t i = 0; i < wc; i++) {
-    serialization::readString(file, scratch);
+    if (!serialization::tryReadString(file, scratch, UINT16_MAX)) return nullptr;
     if (scratch.empty()) continue;
     if (block->rubyTexts.empty()) {
       block->rubyTexts.resize(wc);
@@ -693,27 +693,17 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
 
   // Style (alignment + margins/padding/indent)
   BlockStyle& blockStyle = block->blockStyle;
-  serialization::readPod(file, blockStyle.alignment);
-  serialization::readPod(file, blockStyle.textAlignDefined);
-  serialization::readPod(file, blockStyle.marginTop);
-  serialization::readPod(file, blockStyle.marginBottom);
-  serialization::readPod(file, blockStyle.marginLeft);
-  serialization::readPod(file, blockStyle.marginRight);
-  serialization::readPod(file, blockStyle.paddingTop);
-  serialization::readPod(file, blockStyle.paddingBottom);
-  serialization::readPod(file, blockStyle.paddingLeft);
-  serialization::readPod(file, blockStyle.paddingRight);
-  serialization::readPod(file, blockStyle.textIndent);
-  serialization::readPod(file, blockStyle.textIndentDefined);
-  serialization::readPod(file, blockStyle.isRtl);
-  serialization::readPod(file, blockStyle.directionDefined);
-  serialization::readPod(file, blockStyle.characterSpacing);
-  serialization::readPod(file, blockStyle.fontId);
+  if (!serialization::readFields(
+          file, blockStyle.alignment, blockStyle.textAlignDefined, blockStyle.marginTop, blockStyle.marginBottom,
+          blockStyle.marginLeft, blockStyle.marginRight, blockStyle.paddingTop, blockStyle.paddingBottom,
+          blockStyle.paddingLeft, blockStyle.paddingRight, blockStyle.textIndent, blockStyle.textIndentDefined,
+          blockStyle.isRtl, blockStyle.directionDefined, blockStyle.characterSpacing, blockStyle.fontId))
+    return nullptr;
 
   uint8_t hasWordFonts = 0;
-  serialization::readPod(file, hasWordFonts);
-  if (hasWordFonts > 1) {
-    LOG_ERR("TXB", "Deserialization failed: bad word font flag %u", hasWordFonts);
+  if (!serialization::readFields(file, hasWordFonts)) return nullptr;
+  if (blockStyle.alignment > CssTextAlign::None || hasWordFonts > 1) {
+    LOG_ERR("TXB", "Deserialization failed: invalid style or font flag %u", hasWordFonts);
     return nullptr;
   }
   if (hasWordFonts) {

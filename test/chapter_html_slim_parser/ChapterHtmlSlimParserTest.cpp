@@ -414,6 +414,23 @@ TEST_F(ChapterHtmlSlimParserTest, BlockFontScaleInheritsAndUsesHeadingDefaults) 
   EXPECT_FLOAT_EQ(inherited.fontScale, 1.5f);
 }
 
+TEST_F(ChapterHtmlSlimParserTest, PageCachePreservesBoundariesAndDetectsShortIo) {
+  const ScopedTempDir tempDir;
+  const auto path = tempDir.path() / "pages.bin";
+  Page page;
+  page.elements.push_back(std::make_unique<PageHorizontalRule>(120, 2, 8, 12));
+  HalFile file;
+  ASSERT_TRUE(file.open(path.c_str(), "wb"));
+  ASSERT_TRUE(page.serialize(file));
+  const auto bytes = file.position();
+  file.limitWritesTo(bytes - 1);
+  ASSERT_FALSE(page.serialize(file));
+  ASSERT_TRUE(file.open(path.c_str(), "rb"));
+  ASSERT_NE(Page::deserialize(file), nullptr);
+  EXPECT_EQ(file.position(), bytes);
+  EXPECT_EQ(Page::deserialize(file), nullptr);
+}
+
 TEST_F(ChapterHtmlSlimParserTest, PageImageDeserializeRejectsMissingImageBlock) {
   const ScopedTempDir tempDir;
   const auto path = tempDir.path() / "missing-image-cache.bin";
@@ -425,7 +442,8 @@ TEST_F(ChapterHtmlSlimParserTest, PageImageDeserializeRejectsMissingImageBlock) 
   }
   HalFile input;
   ASSERT_TRUE(input.open(path.c_str(), "rb"));
-  EXPECT_EQ(PageImage::deserialize(input), nullptr);
+  serialization::BufferedFileReader reader(input, 512);
+  EXPECT_EQ(PageImage::deserialize(reader), nullptr);
 }
 
 TEST_P(ChapterHtmlSlimParserTest, KeepsCssVerticalAlignAndInternalLinkMetadata) {
@@ -1795,11 +1813,13 @@ TEST_F(ChapterInlineSizeTest, MixedSizesWithinALineSurviveTheCache) {
   {
     HalFile output;
     ASSERT_TRUE(output.open(path.c_str(), "wb"));
-    ASSERT_TRUE(block.serialize(output));
+    serialization::BufferedFileWriter writer(output, 512);
+    ASSERT_TRUE(block.serialize(writer) && writer.flush());
   }
   HalFile input;
   ASSERT_TRUE(input.open(path.c_str(), "rb"));
-  const auto cached = TextBlock::deserialize(input);
+  serialization::BufferedFileReader reader(input, 512);
+  const auto cached = TextBlock::deserialize(reader);
   ASSERT_NE(cached, nullptr);
   for (uint16_t i = 0; i < block.wordCount(); ++i) {
     EXPECT_EQ(cached->wordFontId(i, NOTOSANS_14_FONT_ID), block.wordFontId(i, NOTOSANS_14_FONT_ID));

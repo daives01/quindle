@@ -210,11 +210,13 @@ TEST(ClippingAnchors, NfcHyphenationMarksSurviveCacheRoundTrip) {
       {
         HalFile file;
         ASSERT_TRUE(file.open(path.c_str(), "wb"));
-        ASSERT_TRUE(block->serialize(file));
+        serialization::BufferedFileWriter writer(file, 512);
+        ASSERT_TRUE(block->serialize(writer) && writer.flush());
       }
       HalFile file;
       ASSERT_TRUE(file.open(path.c_str(), "rb"));
-      auto restored = TextBlock::deserialize(file);
+      serialization::BufferedFileReader reader(file, 512);
+      auto restored = TextBlock::deserialize(reader);
       ASSERT_NE(restored, nullptr);
       for (uint16_t i = 0; i < restored->wordCount(); ++i) {
         const auto range = restored->wordSourceRange(i);
