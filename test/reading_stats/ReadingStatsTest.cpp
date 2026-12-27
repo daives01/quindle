@@ -35,6 +35,17 @@ TEST(ReadingStats, UsesTheLocalDay) {
   EXPECT_EQ(stats.secondsToday(), 100u);
 }
 
+TEST(ReadingStats, SplitsReadingAtLocalMidnight) {
+  ReadingStats stats(TODAY);
+  Session late = at(TODAY, 150);
+  late.zoneMinutes = -420;
+  late.start = TODAY * 86400 + 7 * 3600 - 90;
+  stats.add(late, true);
+  EXPECT_EQ(stats.secondsToday(), 60u);
+  EXPECT_EQ(stats.secondsThisWeek(), 150u);
+  EXPECT_EQ(stats.streak(), 2);
+}
+
 TEST(ReadingStats, CountsTheStreak) {
   ReadingStats stats(TODAY);
   EXPECT_EQ(stats.streak(), 0);
@@ -77,4 +88,7 @@ TEST(ReadingStats, EstimatesTheTimeLeft) {
   stats.add(at(TODAY, 100, 0, 50, "/b.epub"), false);
   EXPECT_EQ(stats.currentTitle(), "b.epub");
   EXPECT_EQ(stats.secondsLeft(), 0u);
+  stats.add(at(TODAY, 60, 5000, 5050), false);
+  EXPECT_EQ(stats.currentPath(), "/a.epub");
+  EXPECT_EQ(stats.secondsLeft(), 4950u * 660 / 550);
 }
