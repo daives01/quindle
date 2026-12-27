@@ -1,0 +1,46 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "AdeptAccount.h"
+#include "LibbyClient.h"
+#include "Platform.h"
+
+// The borrowed books: the saved list, which of them are on the reader, and
+// getting the others there.
+namespace libby {
+
+class AdeptClient;
+
+class Shelf {
+ public:
+  Shelf(Platform& platform, std::string folder) : platform_(platform), folder_(std::move(folder)) {}
+
+  const std::vector<Loan>& loans() const { return loans_; }
+
+  // The list from the last refresh. False when there is none.
+  bool load();
+  // Takes a fresh list, keeping the known files. False if it could not be saved.
+  bool update(std::vector<Loan> loans);
+
+  // True when the loan's book is on the card and opens until about its due date.
+  bool onReader(const Loan& loan) const;
+
+  // Recognizes books that the plugins saved, by title and due date. `account`
+  // may be null; with it, a missing key is made again from the book's licence.
+  void adopt(const Account* account, AdeptClient& adept);
+
+  // Downloads one loan. On failure or cancel the card is as it was.
+  Status download(size_t index, LibbyClient& client, AdeptClient& adept, Account* account);
+
+ private:
+  bool save() const;
+  std::string newPath(const std::string& title) const;
+
+  Platform& platform_;
+  std::string folder_;
+  std::vector<Loan> loans_;
+};
+
+}  // namespace libby
