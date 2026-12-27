@@ -98,6 +98,7 @@ class HalStorage {
   }
   bool remove(const std::string& path) { return std::remove(resolvePath(path).c_str()) == 0; }
   bool rename(const char* from, const char* to) { return std::rename(from, to) == 0; }
+  bool replaceFile(const char* from, const char* to) { return rename(from, to); }
 };
 
 #define Storage HalStorage::getInstance()

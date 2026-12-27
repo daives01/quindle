@@ -82,6 +82,34 @@ std::vector<uint32_t> buildBook(const std::string& dir, const int spineCount) {
 
 }  // namespace
 
+TEST(BookMetadataCacheToc, DuplicateHrefKeepsFirstSpinePosition) {
+  const ScopedTempDir tempDir;
+  BookMetadataCache cache(tempDir.path().string());
+  ASSERT_TRUE(cache.beginWrite() && cache.beginContentOpfPass());
+  for (int i = 0; i < 40; ++i) cache.createSpineEntry(chapterHref(i % 20));
+  ASSERT_TRUE(cache.endContentOpfPass() && cache.beginTocPass());
+  cache.createTocEntry("Repeated", chapterHref(7), "", 1);
+  ASSERT_TRUE(cache.endTocPass() && cache.endWrite());
+  ASSERT_TRUE(cache.buildBookBin("book.epub", {}) && cache.load());
+  EXPECT_EQ(cache.getTocEntry(0).spineIndex, 7);
+}
+
+TEST(BookMetadataCacheToc, RejectsTruncatedTocInsteadOfPublishingPartialCache) {
+  const ScopedTempDir tempDir;
+  const auto existing = buildBook(tempDir.path().string(), 3);
+  BookMetadataCache cache(tempDir.path().string());
+  ASSERT_TRUE(cache.beginWrite() && cache.beginContentOpfPass());
+  cache.createSpineEntry(chapterHref(0));
+  ASSERT_TRUE(cache.endContentOpfPass() && cache.beginTocPass());
+  cache.createTocEntry("Chapter", chapterHref(0), "", 1);
+  ASSERT_TRUE(cache.endTocPass() && cache.endWrite());
+  std::filesystem::resize_file(tempDir.path() / "toc.bin.tmp", 2);
+  EXPECT_FALSE(cache.buildBookBin("book.epub", {}));
+  EXPECT_FALSE(std::filesystem::exists(tempDir.path() / "book.bin.tmp"));
+  ASSERT_TRUE(cache.load());
+  EXPECT_EQ(cache.getCumulativeSize(2), existing.back());
+}
+
 // A loaded book must not hold heap per chapter: 5,000 chapters may hold at most 1 KB more than 30.
 TEST(BookMetadataCacheHeap, ResidentHeapDoesNotGrowWithSpineCount) {
   size_t resident[2] = {};
