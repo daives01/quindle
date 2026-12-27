@@ -13,15 +13,18 @@
   <img src="docs/screens.png" alt="Three screens: Home with the current book and recent covers, the Apps grid, and a nonogram" />
 </p>
 
-Quindle is a personal fork of [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader), built only for the X4 Pro. It changes the Home, Library and lock screens, and adds puzzles and support for small Lua apps.
+Quindle is a personal fork of [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader), built only for the X4 Pro. It changes the Home, Library and lock screens, and adds apps for library loans, news and puzzles, and support for small Lua apps.
 
 ## Changes from CrossPoint
 
 - **Home:** shows the current book and recent books with their covers.
 - **Library:** can be shown as a list or a grid of covers.
+- **Libby:** borrowed ebooks download straight to the reader. You need a library card and an Adobe ID.
+- **News:** saves articles from RSS and Atom feeds to read offline.
+- **Stats:** reading time, streak and time left in the current book.
 - **Puzzles:** 4,500 chess puzzles, 1,500 Sudoku grids, nonograms and Minesweeper. They work offline.
 - **Lua apps:** you can add your own by copying a file to the SD card. See the [app guide](apps/README.md).
-- **Lock screen:** shows the current book's cover or your own pictures.
+- **Lock screen:** shows the current book's cover, your own pictures, or a calendar with the weather. The forecast comes from [Open-Meteo](https://open-meteo.com), which receives the town you pick.
 - **Interface:** less text on each screen.
 
 CrossPoint's other features are still included: EPUB, TXT and XTC books, highlights, dictionaries, custom fonts, plugins, progress sync and Wi-Fi transfer.
@@ -57,7 +60,7 @@ To run Quindle on your computer, install SDL2 and add `-e simulator` to the `pio
 ### Tests
 
 ```sh
-cmake -S test -B build/test && cmake --build build/test -j && ctest --test-dir build/test -j
+cmake -S test -B build/test && cmake --build build/test -j 4 && ctest --test-dir build/test -j 4
 sh apps/verify.sh
 for t in test/test_*.py; do uv run --no-project --with pillow --with freetype-py --with fonttools python "$t"; done
 node test/test_webui_plugin_navigation.cjs
