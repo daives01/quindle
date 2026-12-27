@@ -102,7 +102,12 @@ void ReaderActivity::onGoHome() {
 // Turning past the last page of an article is how one goes back to the list.
 bool ReaderActivity::leaveFinishedArticle() {
   if (!isArticle() || !isAtEndOfBook()) return false;
-  onReturnFromEndOfBook();
+  {
+    RenderLock lock(*this);
+    // Articles skip the end screen, so the final turn never gets a render callback.
+    readerSession.onRenderComplete(millis(), 0, false, 10000);
+    onReturnFromEndOfBook();
+  }
   onGoHome();
   return true;
 }

@@ -244,6 +244,8 @@ struct ReaderActivity {
   std::atomic<bool> pageRendered{true};
   bool menu = false;
   int pages = 0, chapters = 0;
+  bool reading = false;
+  void notePageTurn(bool forward, bool succeeded) { reading = forward && succeeded; }
   bool inputOverPage() const { return menu; }
   bool pageTurn(bool forward) { pages += forward ? 1 : -1; return true; }
   bool skipPages(int step) { chapters += step; return true; }
@@ -264,6 +266,9 @@ void checkRouting(MappedInputManager& input) {
   input.update();
   assert(manager.remoteTurn(true, false));
   assert(manager.currentActivity->pages == 1 && !input.hasRemoteClick());
+  assert(manager.currentActivity->reading);
+  assert(manager.remoteTurn(true, true) && !manager.currentActivity->reading);
+  assert(manager.remoteTurn(false, true) && !manager.currentActivity->reading);
   for (bool reader : {true, false}) {
     manager.foregroundReader = reader;
     manager.currentActivity->menu = true;

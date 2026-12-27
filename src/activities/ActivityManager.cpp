@@ -532,7 +532,10 @@ bool ActivityManager::remoteTurn(const bool forward, const bool chapter) {
     return false;
   }
   const bool turned = chapter ? reader->skipPages(forward ? 1 : -1) : reader->pageTurn(forward);
-  if (turned) requestUpdate();
+  if (turned) {
+    reader->notePageTurn(forward && !chapter, true);
+    requestUpdate();
+  }
   return turned;
 }
 

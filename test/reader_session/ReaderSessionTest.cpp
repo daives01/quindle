@@ -24,6 +24,16 @@ TEST(ReaderSession, IgnoresDwellsUnderTwoSeconds) {
   EXPECT_FALSE(session.isEmitWorthy());
 }
 
+TEST(ReaderSession, RoundsOnlyAfterAddingPageTimes) {
+  ReaderSession session;
+  anchor(session, 0, 100, 1000);
+  for (int page = 1; page <= 4; ++page) {
+    turnAndRender(session, true, true, page * 2500, 100 + page * 5 / 2, 1000 + page * 10);
+  }
+  EXPECT_EQ(session.durationSeconds(), 10u);
+  EXPECT_TRUE(session.isEmitWorthy());
+}
+
 TEST(ReaderSession, AccumulatesSuccessfulForwardDwellsAndCompactsEndTime) {
   ReaderSession session;
   anchor(session, 1000, 100, 1000);

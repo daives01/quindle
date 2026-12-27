@@ -3,8 +3,8 @@
 #include <algorithm>
 
 namespace {
-constexpr uint32_t MIN_DWELL_SECONDS = 2;
-constexpr uint32_t MAX_DWELL_SECONDS = 1800;
+constexpr uint32_t MIN_DWELL_MS = 2000;
+constexpr uint32_t MAX_DWELL_MS = 30 * 60 * 1000;
 }  // namespace
 
 uint16_t ReaderSession::clampProgress(const int progressBp) {
@@ -17,16 +17,15 @@ void ReaderSession::onRenderComplete(const uint32_t monotonicMs, const int64_t s
                                      const int progressBp) {
   const uint16_t progress = clampProgress(progressBp);
   if (pendingForward && hasAnchor && anchorEpoch > 0) {
-    const uint32_t elapsedSeconds = (monotonicMs - anchorMs) / 1000;
-    if (elapsedSeconds >= MIN_DWELL_SECONDS) {
-      const uint32_t contribution = std::min(elapsedSeconds, MAX_DWELL_SECONDS);
-      if (duration == 0) {
+    const uint32_t elapsedMs = monotonicMs - anchorMs;
+    if (elapsedMs >= MIN_DWELL_MS) {
+      if (durationMs == 0) {
         startEpoch = anchorEpoch;
         startChip = anchorChip;
         startProgress = anchorProgress;
         endProgress = anchorProgress;
       }
-      duration += contribution;
+      durationMs += std::min(elapsedMs, MAX_DWELL_MS);
       endProgress = std::max(endProgress, progress);
     }
   }
@@ -39,16 +38,4 @@ void ReaderSession::onRenderComplete(const uint32_t monotonicMs, const int64_t s
   pendingForward = false;
 }
 
-void ReaderSession::reset() {
-  anchorMs = 0;
-  anchorEpoch = 0;
-  startEpoch = 0;
-  anchorChip = false;
-  startChip = false;
-  duration = 0;
-  anchorProgress = 0;
-  startProgress = 0;
-  endProgress = 0;
-  hasAnchor = false;
-  pendingForward = false;
-}
+void ReaderSession::reset() { *this = ReaderSession{}; }
