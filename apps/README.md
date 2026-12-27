@@ -7,6 +7,7 @@ An app is one Lua file in `/Apps` on the card. The name is 1-32 letters, digits,
 ```lua
 -- icon
 -- ..##..      a square of 8 to 32 rows, optional
+-- app         lists it with the apps; without this line it is a game
 return function(key, saved, data, seconds)
   return message, tools, cells, save, extra, levels
 end, {columns=8, rows=8}

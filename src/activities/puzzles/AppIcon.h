@@ -1,6 +1,20 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
+
+// Whether the comments an app starts with have the line "-- app". Other apps are games.
+inline bool isMarkedAsApp(std::string_view source) {
+  while (source.substr(0, 2) == "--") {
+    const size_t end = source.find('\n');
+    std::string_view line = source.substr(0, end);
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (line == "-- app") return true;
+    if (end == std::string_view::npos) break;
+    source.remove_prefix(end + 1);
+  }
+  return false;
+}
 
 // An app's icon: a square of 8 to 32 pixels, one bit each.
 //
@@ -10,8 +24,8 @@
 struct AppIcon {
   static constexpr int MIN_SIZE = 8;
   static constexpr int MAX_SIZE = 32;
-  // The marker line and MAX_SIZE rows, with room for Windows line ends.
-  static constexpr size_t MAX_SOURCE = 9 + MAX_SIZE * (3 + MAX_SIZE + 2);
+  // The marker line, MAX_SIZE rows and "-- app", with room for Windows line ends.
+  static constexpr size_t MAX_SOURCE = 9 + 8 + MAX_SIZE * (3 + MAX_SIZE + 2);
 
   uint32_t rows[MAX_SIZE]{};  // bit x is column x
   uint8_t size = 0;           // 0 = no icon
