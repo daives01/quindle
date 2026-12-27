@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "CrossPointState.h"
 #include "PuzzleActivity.h"
 #include "StarterApps.generated.h"
 #include "activities/ActivityManager.h"
@@ -18,10 +19,10 @@ namespace fui = freeink::ui;
 
 namespace {
 constexpr fui::ActionId TILE = 1;
+constexpr fui::ActionId TAB = 2;
+constexpr int16_t TAB_BAR_HEIGHT = 50;
 constexpr int16_t TILE_SIZE = 88;
 constexpr int16_t NAME_GAP = 6;
-constexpr int16_t HEADING_ABOVE = 20;
-constexpr int16_t HEADING_BELOW = 14;
 
 void installStarterApps() {
   if (!Storage.mkdir(AppsActivity::DIRECTORY)) {
@@ -64,8 +65,10 @@ void AppsActivity::onEnter() {
   ensureFolder();
   resetUi();
   grid = layout();
+  filter = APP_STATE.appsFilter < FILTERS ? static_cast<Filter>(APP_STATE.appsFilter) : Filter::All;
   loadApps();
   loadIcons();
+  app.on(TAB, &AppsActivity::onTab, this);
   app.on(TILE, &AppsActivity::onTile, this);
   app.setScreen(&AppsActivity::screenFn, this);
   // Without this first draw the app replaces the sleep screen directly.
@@ -113,7 +116,7 @@ AppsActivity::Layout AppsActivity::layout() const {
   const Rect area = UITheme::getContentArea(renderer);
   const int nameHeight = renderer.getLineHeight(SMALL_FONT_ID);
   const int side = std::max(metrics.headerSidePadding, area.x);
-  const int top = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+  const int top = metrics.topPadding + metrics.headerHeight + TAB_BAR_HEIGHT + metrics.verticalSpacing;
   // The page number has a line of its own.
   const int bottom =
       renderer.getScreenHeight() - metrics.buttonHintsHeight - navbar::height() - nameHeight - 2 * NAME_GAP;
@@ -121,48 +124,49 @@ AppsActivity::Layout AppsActivity::layout() const {
   result.body =
       fui::Rect{static_cast<int16_t>(side), static_cast<int16_t>(top),
                 static_cast<int16_t>(renderer.getScreenWidth() - 2 * side), static_cast<int16_t>(bottom - top)};
-  result.headingHeight = static_cast<int16_t>(HEADING_ABOVE + renderer.getLineHeight(UI_12_FONT_ID) + HEADING_BELOW);
-  const int height = result.body.height - result.headingHeight;
+  const int height = result.body.height;
   result.columns = result.body.width / (TILE_SIZE + 48);
   result.rows = std::clamp(height / (TILE_SIZE + NAME_GAP + nameHeight + 4), 1, MAX_PAGE_TILES / result.columns);
   result.rowHeight = static_cast<int16_t>(height / result.rows);
   return result;
 }
 
-int AppsActivity::rowOf(const int index) const {
-  if (index < firstGame()) return index / grid.columns;
-  return (firstGame() + grid.columns - 1) / grid.columns + (index - firstGame()) / grid.columns;
-}
-
-int AppsActivity::columnOf(const int index) const {
-  return (index < firstGame() ? index : index - firstGame()) % grid.columns;
-}
-
-int AppsActivity::firstOnPage(const int page) const {
-  int index = 0;
-  while (index < tileCount() - 1 && pageOf(index) < page) ++index;
-  return index;
+void AppsActivity::setFilter(const Filter next) {
+  {
+    RenderLock lock(*this);
+    filter = next;
+    page = 0;
+    if (selected != TABS) selected = 0;
+    loadIcons();
+  }
+  APP_STATE.appsFilter = static_cast<uint8_t>(next);
+  APP_STATE.saveToFile();
+  requestUpdate();
 }
 
 void AppsActivity::loadIcons() {
   icons.fill(AppIcon{});
-  const int first = firstOnPage(page);
-  int end = first;
-  while (end < tileCount() - 1 && pageOf(end) == page) ++end;
-  for (int i = first; i < end && isBuiltin(i); ++i) icons[slotOf(i)].fromBitmap(builtinApps()[i].icon);
+  const int first = page * pageSize();
+  const int end = std::min(first + pageSize(), shownCount() - 1);
   // One buffer for the page; too large for the task stack.
   auto source = makeUniqueNoThrow<char[]>(AppIcon::MAX_SOURCE);
   if (!source) {
     LOG_ERR("Apps", "OOM: icon buffer (%u bytes)", static_cast<unsigned>(AppIcon::MAX_SOURCE));
     return;
   }
-  for (int i = std::max(first, fileIndex(0)); i < end; ++i) {
+  for (int place = first; place < end; ++place) {
+    AppIcon& icon = icons[place - first];
+    const int i = indexAt(place);
+    if (isBuiltin(i)) {
+      icon.fromBitmap(builtinApps()[i].icon);
+      continue;
+    }
     char path[sizeof("/Apps/.lua") + PuzzleActivity::MAX_STEM];
     snprintf(path, sizeof(path), "%s/%s", DIRECTORY, fileAt(i).c_str());
     HalFile file;
     if (!Storage.openFileForRead("Apps", path, file)) continue;
     const int read = file.read(source.get(), AppIcon::MAX_SOURCE);
-    if (read > 0) icons[slotOf(i)].parse(source.get(), static_cast<size_t>(read));
+    if (read > 0) icon.parse(source.get(), static_cast<size_t>(read));
   }
 }
 
@@ -175,16 +179,22 @@ std::string AppsActivity::label(const int index) const {
   return text;
 }
 
-void AppsActivity::select(const int index) {
+void AppsActivity::select(const int place) {
   {
     RenderLock lock(*this);
-    selected = std::clamp(index, 0, tileCount() - 1);
-    if (pageOf(selected) != page) {
-      page = pageOf(selected);
+    selected = std::clamp(place, TABS, shownCount() - 1);
+    if (const int target = std::max(selected, 0) / pageSize(); target != page) {
+      page = target;
       loadIcons();
     }
   }
   requestUpdate();
+}
+
+void AppsActivity::onTab(const fui::ActionEvent& event, void* user) {
+  auto& self = *static_cast<AppsActivity*>(user);
+  self.tappedTab = event.value;
+  self.app.clearTapFlash();
 }
 
 void AppsActivity::onTile(const fui::ActionEvent& event, void* user) {
@@ -206,16 +216,28 @@ void AppsActivity::loop() {
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    open(selected);
+    if (selected == TABS) {
+      setFilter(static_cast<Filter>((static_cast<int>(filter) + 1) % FILTERS));
+    } else {
+      open(indexAt(selected));
+    }
     return;
   }
-  tapped = -1;
+  tapped = tappedTab = -1;
   routeTouch(mappedInput, /*withLongPress=*/true);
-  if (tapped >= 0 && tapped < tileCount()) {
+  if (tappedTab >= 0) {
+    showCursor = false;
+    selected = 0;
+    setFilter(static_cast<Filter>(tappedTab));
+    return;
+  }
+  if (tapped >= 0 && tapped < shownCount()) {
+    const int index = indexAt(tapped);
     if (!tapHeld) {
-      open(tapped);
-    } else if (!isAddTile(tapped) && !isBuiltin(tapped)) {
-      confirmDelete(tapped);
+      selected = tapped;
+      open(index);
+    } else if (!isAddTile(index) && !isBuiltin(index)) {
+      confirmDelete(index);
     }
     return;
   }
@@ -225,18 +247,18 @@ void AppsActivity::loop() {
     const int target = page + (forward ? 1 : -1);
     if (target >= 0 && target < pageCount()) {
       showCursor = false;
-      select(firstOnPage(target));
+      select(target * pageSize());
     }
     return;
   }
-  // The first press only shows where the selection is.
-  const auto step = [this](const int index) {
+  // The first press only shows where the selection is. The tabs come before the first tile.
+  const auto step = [this](const int place) {
     const bool visible = showCursor;
     showCursor = true;
-    select(visible ? index : selected);
+    select(visible ? place : selected);
   };
-  buttonNavigator.onNext([&] { step(ButtonNavigator::nextIndex(selected, tileCount())); });
-  buttonNavigator.onPrevious([&] { step(ButtonNavigator::previousIndex(selected, tileCount())); });
+  buttonNavigator.onNext([&] { step(ButtonNavigator::nextIndex(selected + 1, shownCount() + 1) - 1); });
+  buttonNavigator.onPrevious([&] { step(ButtonNavigator::previousIndex(selected + 1, shownCount() + 1) - 1); });
 }
 
 void AppsActivity::open(const int index, const bool resume) {
@@ -254,7 +276,6 @@ void AppsActivity::open(const int index, const bool resume) {
     LOG_ERR("Apps", "OOM: %s", label(index).c_str());
     return;
   }
-  selected = index;
   startActivityForResult(std::move(opened), [](const ActivityResult&) {});
 }
 
@@ -272,7 +293,7 @@ void AppsActivity::confirmDelete(const int index) {
     if (!Storage.remove(path.c_str())) LOG_ERR("Apps", "Cannot delete %s", path.c_str());
     RenderLock lock(*this);
     loadApps();
-    selected = std::min(selected, tileCount() - 1);
+    selected = std::min(selected, shownCount() - 1);
     page = std::min(page, pageCount() - 1);
     loadIcons();
   });
@@ -283,7 +304,8 @@ void AppsActivity::render(RenderLock&&) {
   renderer.clearScreen();
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight}, tr(STR_APPS));
   renderUi();
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), selected == TABS ? tr(STR_TOGGLE) : tr(STR_SELECT),
+                                            tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   if (navbar::height() > 0) navbar::draw(renderer, navbar::top(renderer), navTab());
   renderer.displayBuffer();
@@ -300,26 +322,55 @@ void AppsActivity::draw(UiScreen& screen) {
     const int16_t height = screen.target().lineHeight(small.font);
     screen.target().text(fui::Rect{grid.body.x, grid.body.bottom(), grid.body.width, height}, text, small);
   }
+  drawTabs(screen);
   const int width = grid.body.width / grid.columns;
-  int16_t top = grid.body.y;
-  for (int i = firstOnPage(page); i < tileCount() && pageOf(i) == page; ++i) {
-    if (i == firstGame()) {
-      auto heading = screen.theme().bodyText;
-      heading.bold = true;
-      const int16_t y = top + rowOf(i) % grid.rows * grid.rowHeight + HEADING_ABOVE;
-      screen.target().text(fui::Rect{grid.body.x, y, grid.body.width, screen.target().lineHeight(heading.font)},
-                           tr(STR_GAMES), heading);
-      top += grid.headingHeight;
-    }
+  const int first = page * pageSize();
+  for (int place = first; place < std::min(first + pageSize(), shownCount()); ++place) {
+    const int slot = place - first;
     drawTile(screen,
-             fui::Rect{static_cast<int16_t>(grid.body.x + columnOf(i) * width),
-                       static_cast<int16_t>(top + rowOf(i) % grid.rows * grid.rowHeight), static_cast<int16_t>(width),
-                       grid.rowHeight},
-             i);
+             fui::Rect{static_cast<int16_t>(grid.body.x + slot % grid.columns * width),
+                       static_cast<int16_t>(grid.body.y + slot / grid.columns * grid.rowHeight),
+                       static_cast<int16_t>(width), grid.rowHeight},
+             place);
   }
 }
 
-void AppsActivity::drawTile(UiScreen& screen, const fui::Rect cell, const int index) {
+// The same tabs as the Library.
+void AppsActivity::drawTabs(UiScreen& screen) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const char* const labels[] = {tr(STR_ALL), tr(STR_APPS), tr(STR_GAMES)};
+  fui::TabItem tabs[FILTERS];
+  for (int i = 0; i < FILTERS; ++i) {
+    tabs[i].label = labels[i];
+    tabs[i].value = static_cast<int16_t>(i);
+    tabs[i].selected = static_cast<int>(filter) == i;
+  }
+  fui::TabBarProps props;
+  props.tabs = tabs;
+  props.count = FILTERS;
+  props.action = TAB;
+  props.inputMask = fui::InputTouch;
+  props.text = screen.theme().smallText;
+  props.gap = static_cast<int16_t>(metrics.tabSpacing);
+  props.tabInset = fui::Insets{2, 4, 4, 4};
+  props.contentInset = fui::Insets{2, 0, 2, 0};
+  props.tabStyles.explicitlySet = true;
+  props.tabStyles.normal.foreground = fui::Paint::solid(fui::Color::Black);
+  props.tabStyles.selected.background = fui::Paint::solid(fui::Color::Black);
+  props.tabStyles.selected.foreground = fui::Paint::solid(fui::Color::White);
+  props.tabStyles.selected.radius = screen.theme().listRowRadius;
+  props.tabStyles.focused = props.tabStyles.active = props.tabStyles.selected;
+  const auto top = static_cast<int16_t>(metrics.topPadding + metrics.headerHeight);
+  if (showCursor && selected == TABS) {
+    screen.target().fill(fui::Rect{0, top, static_cast<int16_t>(renderer.getScreenWidth()), TAB_BAR_HEIGHT},
+                         fui::Paint::dither(fui::Color::LightGray));
+  }
+  fui::tabBar(screen.frame(), fui::Rect{grid.body.x, top, grid.body.width, TAB_BAR_HEIGHT}, props);
+  renderer.fillRect(0, top + TAB_BAR_HEIGHT - 1, renderer.getScreenWidth(), 1);
+}
+
+void AppsActivity::drawTile(UiScreen& screen, const fui::Rect cell, const int place) {
+  const int index = indexAt(place);
   constexpr int ICON_SIZE = 72;
   constexpr uint8_t RADIUS = 18;
   auto& target = screen.target();
@@ -332,7 +383,7 @@ void AppsActivity::drawTile(UiScreen& screen, const fui::Rect cell, const int in
   const fui::Rect tile{static_cast<int16_t>(cell.x + (cell.width - TILE_SIZE) / 2),
                        static_cast<int16_t>(cell.y + std::max(0, (cell.height - TILE_SIZE - gap - nameHeight) / 2)),
                        TILE_SIZE, TILE_SIZE};
-  if (showCursor && index == selected) {
+  if (showCursor && place == selected) {
     target.fill(tile.inset(fui::Insets{-8, -8, -8, -8}), fui::Paint::dither(fui::Color::LightGray), RADIUS + 8);
     target.fill(tile, fui::Paint::solid(fui::Color::White), RADIUS);
   }
@@ -345,7 +396,7 @@ void AppsActivity::drawTile(UiScreen& screen, const fui::Rect cell, const int in
     constexpr int ARM = 18;
     renderer.fillRect(centerX - ARM, centerY - 2, 2 * ARM, 4);
     renderer.fillRect(centerX - 2, centerY - ARM, 4, 2 * ARM);
-  } else if (const AppIcon& icon = icons[slotOf(index)]; icon.size > 0) {
+  } else if (const AppIcon& icon = icons[place % pageSize()]; icon.size > 0) {
     const int scale = ICON_SIZE / icon.size;
     const int left = centerX - icon.size * scale / 2;
     const int top = centerY - icon.size * scale / 2;
@@ -369,6 +420,6 @@ void AppsActivity::drawTile(UiScreen& screen, const fui::Rect cell, const int in
   target.text(fui::Rect{static_cast<int16_t>(cell.x + 4), static_cast<int16_t>(tile.bottom() + gap),
                         static_cast<int16_t>(cell.width - 8), nameHeight},
               text.c_str(), name);
-  screen.frame().hit(cell, TILE, static_cast<int16_t>(index), fui::InputTouch | fui::InputLongPress);
+  screen.frame().hit(cell, TILE, static_cast<int16_t>(place), fui::InputTouch | fui::InputLongPress);
 }
 #endif

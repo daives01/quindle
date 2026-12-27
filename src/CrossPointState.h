@@ -14,7 +14,8 @@ class CrossPointState : public PersistableStore<CrossPointState> {
   static constexpr uint8_t SLEEP_AVOID_REPEAT_LOOKBACK = 5;
 
   std::string openEpubPath;
-  std::string openApp;  // the app that was open when the reader went to sleep
+  std::string openApp;     // the app that was open when the reader went to sleep
+  uint8_t appsFilter = 0;  // the tab last shown in Apps: all, apps or games
   uint32_t sleepLcgCount = 0;
   uint32_t sleepLcgState = 0;
   uint32_t sleepOverlayLcgCount = 0;

@@ -46,6 +46,7 @@ void CrossPointState::toJson(JsonDocument& doc) const {
   doc["lastSleepFromReader"] = lastSleepFromReader;
   if (!openApp.empty()) doc["openApp"] = openApp;
   doc["showBootScreen"] = showBootScreen;
+  doc["appsFilter"] = appsFilter;
 }
 
 bool CrossPointState::fromJson(JsonVariantConst doc) {
@@ -61,5 +62,6 @@ bool CrossPointState::fromJson(JsonVariantConst doc) {
   lastSleepFromReader = doc["lastSleepFromReader"] | false;
   openApp = doc["openApp"] | "";
   showBootScreen = doc["showBootScreen"] | true;
+  appsFilter = doc["appsFilter"] | static_cast<uint8_t>(0);
   return true;
 }
