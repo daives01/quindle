@@ -1,9 +1,11 @@
 #pragma once
 
+#include <BufferedFile.h>
 #include <HalStorage.h>
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -175,6 +177,8 @@ class Dictionary {
     HalFile qidx;
     HalFile syn;
     HalFile sidx;
+    std::optional<serialization::BufferedFileReader> idxReader;
+    std::optional<serialization::BufferedFileReader> synReader;
     uint32_t idxSize = 0;
     uint32_t sampleCount = 0;  // 0 when the sidecar is absent, stale or empty
     uint32_t entryCount = 0;   // .idx entries the sidecar was built over; 0 = unknown
@@ -204,7 +208,8 @@ class Dictionary {
   // headword can be listed several times, and that run may start before the
   // last sample that is <= target. Returns 0 — scan source from the start —
   // when sampleCount is 0 or a sample is unreadable. Clobbers wordBuf.
-  uint32_t bisectSamples(HalFile& sidecar, HalFile& source, uint32_t sampleCount, const char* target);
+  uint32_t bisectSamples(HalFile& sidecar, serialization::BufferedFileReader& source, uint32_t sampleCount,
+                         const char* target);
 
   // Every .idx entry whose headword matches target exactly. The .idx is
   // sorted, so the entries of one headword are adjacent and one scan collects
@@ -240,7 +245,7 @@ class Dictionary {
   // Read a null-terminated word from an open file into buf (max bufSize-1
   // chars). Returns the number of characters read (excluding null), or -1 on
   // EOF/error. Over-long words are truncated but the stream stays in sync.
-  static int readWordInto(HalFile& file, char* buf, size_t bufSize);
+  static int readWordInto(serialization::BufferedFileReader& file, char* buf, size_t bufSize);
 
   std::string basePath;  // "/dictionaries/<folder>/<stem>", empty when not open
   bool hasPlainDict = false;

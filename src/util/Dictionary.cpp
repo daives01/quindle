@@ -35,6 +35,7 @@ constexpr uint32_t QIDX_MAGIC = 0x58444951;  // "QIDX" little-endian
 constexpr uint32_t SIDX_MAGIC = 0x58444953;  // "SIDX" little-endian
 constexpr uint32_t SIDECAR_VERSION = 2;      // bumped from 1: added entryCount
 constexpr size_t SIDECAR_HEADER_BYTES = 6 * sizeof(uint32_t);
+constexpr size_t INDEX_BUFFER_BYTES = 512;
 
 struct SidecarHeader {
   uint32_t sampleCount = 0;
@@ -48,6 +49,9 @@ SidecarHeader readSidecarHeader(HalFile& file, uint32_t magic, uint32_t sampleIn
   uint32_t raw[6];
   if (!file.seekSet(0) || file.read(raw, sizeof(raw)) != static_cast<int>(sizeof(raw))) return header;
   if (raw[0] != magic || raw[1] != SIDECAR_VERSION || raw[2] != sampleInterval) return header;
+  if (raw[3] == 0 || raw[3] > raw[4] / sampleInterval + 1 ||
+      file.fileSize64() != SIDECAR_HEADER_BYTES + uint64_t{raw[3]} * sizeof(uint32_t))
+    return header;
   header.sampleCount = raw[3];
   header.sourceFileSize = raw[4];
   header.entryCount = raw[5];
@@ -375,55 +379,55 @@ bool Dictionary::buildSidecar(const std::string& sourcePath, const std::string& 
   // readSidecarHeader rejects (magic mismatch) and needsIndex() triggers a rebuild.
   HalFile out;
   if (!Storage.openFileForWrite("DICT", sidecarPath, out)) return fail(IndexResult::ReadError);
-  const auto writeU32 = [&out](uint32_t v) { return out.write(&v, sizeof(v)) == static_cast<int>(sizeof(v)); };
-  const uint32_t placeholder[6] = {};
-  bool ok = out.write(placeholder, sizeof(placeholder)) == sizeof(placeholder);
-  uint32_t sampleCount = 0;
-  if (ok) {
-    ok = writeU32(0);  // entry 0 always starts at byte 0
-    sampleCount = 1;
-  }
-
-  const unsigned long startMs = millis();
+  bool ok = true;
+  uint32_t sampleCount = 1;
   uint32_t entryCount = 0;
-  uint32_t pos = 0;
-  uint32_t suffixLeft = 0;  // 0 while scanning a word, else suffix bytes remaining
-  uint32_t sinceYield = 0;
-  while (ok && pos < srcSize) {
-    const int n = src.read(buf.get(), CHUNK_BYTES);
-    if (n <= 0) {
-      LOG_ERR("DICT", "Index scan read failed at %lu", static_cast<unsigned long>(pos));
-      ok = false;
-      break;
-    }
-    for (int i = 0; ok && i < n; i++) {
-      if (suffixLeft == 0) {
-        if (buf[i] == 0) suffixLeft = suffixBytes;
-      } else if (--suffixLeft == 0) {
-        entryCount++;
-        const uint32_t nextEntryStart = pos + i + 1;
-        if (entryCount % SAMPLE_INTERVAL == 0 && nextEntryStart < srcSize) {
-          ok = writeU32(nextEntryStart);
-          sampleCount++;
+  const unsigned long startMs = millis();
+  {
+    serialization::BufferedFileWriter samples(out, INDEX_BUFFER_BYTES);
+    const uint32_t placeholder[6] = {};
+    samples.write(placeholder, sizeof(placeholder));
+    serialization::writePod(samples, uint32_t{0});  // entry 0 always starts at byte 0
+
+    uint32_t pos = 0;
+    uint32_t suffixLeft = 0;  // 0 while scanning a word, else suffix bytes remaining
+    uint32_t sinceYield = 0;
+    while (pos < srcSize) {
+      const int n = src.read(buf.get(), CHUNK_BYTES);
+      if (n <= 0) {
+        LOG_ERR("DICT", "Index scan read failed at %lu", static_cast<unsigned long>(pos));
+        ok = false;
+        break;
+      }
+      for (int i = 0; i < n; i++) {
+        if (suffixLeft == 0) {
+          if (buf[i] == 0) suffixLeft = suffixBytes;
+        } else if (--suffixLeft == 0) {
+          entryCount++;
+          const uint32_t nextEntryStart = pos + i + 1;
+          if (entryCount % SAMPLE_INTERVAL == 0 && nextEntryStart < srcSize) {
+            serialization::writePod(samples, nextEntryStart);
+            sampleCount++;
+          }
         }
       }
+      pos += n;
+      sinceYield += n;
+      if (yieldFn && sinceYield >= 64 * 1024) {
+        sinceYield = 0;
+        yieldFn(ctx);
+      }
     }
-    pos += n;
-    sinceYield += n;
-    if (yieldFn && sinceYield >= 64 * 1024) {
-      sinceYield = 0;
-      yieldFn(ctx);
-    }
-  }
 
+    ok = samples.flush() && ok;
+  }
   if (ok) {
     // Backpatch the now-valid header over the placeholder.
     const uint32_t header[6] = {magic, SIDECAR_VERSION, SAMPLE_INTERVAL, sampleCount, srcSize, entryCount};
     ok = out.seekSet(0) && out.write(header, sizeof(header)) == sizeof(header);
   }
-  if (!ok) {
+  if (!out.close() || !ok) {
     LOG_ERR("DICT", "Index build failed, removing %s", sidecarPath.c_str());
-    out.close();  // close before remove of the same path
     Storage.remove(sidecarPath.c_str());
     return fail(IndexResult::ReadError);
   }
@@ -433,24 +437,16 @@ bool Dictionary::buildSidecar(const std::string& sourcePath, const std::string& 
   return true;
 }
 
-int Dictionary::readWordInto(HalFile& file, char* buf, size_t bufSize) {
+int Dictionary::readWordInto(serialization::BufferedFileReader& file, char* buf, const size_t bufSize) {
   size_t i = 0;
-  while (i < bufSize - 1) {
-    const int ch = file.read();
-    if (ch < 0) return -1;  // EOF or I/O error
+  for (int ch = file.read(); ch >= 0; ch = file.read()) {
     if (ch == 0) {
       buf[i] = '\0';
       return static_cast<int>(i);
     }
-    buf[i++] = static_cast<char>(ch);
+    if (i + 1 < bufSize) buf[i++] = static_cast<char>(ch);
   }
-  // Word too long for buffer — consume remaining bytes to stay in sync
-  buf[bufSize - 1] = '\0';
-  int ch;
-  do {
-    ch = file.read();
-  } while (ch > 0);
-  return static_cast<int>(bufSize - 1);
+  return -1;
 }
 
 bool Dictionary::openSession(LookupSession& session) {
@@ -461,6 +457,7 @@ bool Dictionary::openSession(LookupSession& session) {
   if (!buildPath(path, sizeof(path), ".idx")) return false;
   if (!Storage.openFileForRead("DICT", path, session.idx)) return false;
   session.idxSize = static_cast<uint32_t>(session.idx.fileSize());
+  session.idxReader.emplace(session.idx, INDEX_BUFFER_BYTES);
 
   // The sidecar is optional and its header only has to be validated once per
   // lookup; without a usable one locate() scans from byte 0.
@@ -495,11 +492,7 @@ bool Dictionary::openSynonyms(LookupSession& session) {
     if (header.valid && header.sourceFileSize == session.synSize) session.synSampleCount = header.sampleCount;
   }
 
-  // Unlike .qidx, whose absence only costs locate() a bounded-cost scan of an
-  // already-open file, an unusable .sidx would make every miss read the whole
-  // .syn a byte at a time under the storage mutex. Decline the synonym path
-  // instead and release both handles; needsIndex() still reports .sidx stale, so
-  // the next index pass rebuilds it.
+  // Avoid a full synonym scan on every miss. The next index pass rebuilds a stale .sidx.
   if (session.synSampleCount == 0) {
     LOG_ERR("DICT", "Synonym index unusable for %s; synonyms skipped", basePath.c_str());
     session.synFailed = true;
@@ -508,6 +501,7 @@ bool Dictionary::openSynonyms(LookupSession& session) {
     session.syn.close();
     return false;
   }
+  session.synReader.emplace(session.syn, INDEX_BUFFER_BYTES);
   return true;
 }
 
@@ -516,7 +510,8 @@ bool Dictionary::openSynonyms(LookupSession& session) {
 // the descent is identical and only the file pair differs. The descent lands on
 // the last sample strictly below the target, so a run of entries sharing the
 // word starts after it and the caller's scan sees all of them.
-uint32_t Dictionary::bisectSamples(HalFile& sidecar, HalFile& source, uint32_t sampleCount, const char* target) {
+uint32_t Dictionary::bisectSamples(HalFile& sidecar, serialization::BufferedFileReader& source, uint32_t sampleCount,
+                                   const char* target) {
   uint32_t startByte = 0;
   if (sampleCount == 0) return startByte;  // no usable sidecar: scan from the start
 
@@ -525,10 +520,9 @@ uint32_t Dictionary::bisectSamples(HalFile& sidecar, HalFile& source, uint32_t s
   while (lo < hi) {
     const uint32_t mid = (lo + hi + 1) / 2;
     uint32_t offset = 0;
-    if (!readSampleOffset(sidecar, mid, &offset) || !source.seekSet(offset) ||
+    if (!readSampleOffset(sidecar, mid, &offset) || !source.seek(offset) ||
         readWordInto(source, wordBuf, sizeof(wordBuf)) < 0) {
-      lo = 0;  // unreadable sample: abandon the descent and scan from the start
-      break;
+      return 0;  // unreadable sample: scan from the start
     }
     // Strictly less than the target: a headword can be listed several times
     // (one entry per part of speech) and that run of equal words may start
@@ -537,11 +531,11 @@ uint32_t Dictionary::bisectSamples(HalFile& sidecar, HalFile& source, uint32_t s
     // earlier entries, so the descent stops at the last sample below it.
     if (StringUtils::asciiCaseCmp(wordBuf, target) < 0) {
       lo = mid;
+      startByte = offset;
     } else {
       hi = mid - 1;
     }
   }
-  readSampleOffset(sidecar, lo, &startByte);
   return startByte;
 }
 
@@ -552,25 +546,26 @@ void Dictionary::locateAll(LookupSession& session, const char* target, DictEntry
 
   // Bisect the sampled offsets to the last sample whose headword is below the
   // target, so the scan starts before the run of entries sharing the headword.
-  const uint32_t startByte = bisectSamples(session.qidx, session.idx, session.sampleCount, target);
+  auto& input = *session.idxReader;
+  const uint32_t startByte = bisectSamples(session.qidx, input, session.sampleCount, target);
 
   // Linear scan of at most SAMPLE_INTERVAL entries: headword NUL, BE32 offset,
   // BE32 size. The index is sorted, so the entries of one headword are
   // adjacent: keep taking them while the headword still matches, and stop at
   // the first headword > target.
-  if (!session.idx.seekSet(startByte)) {
+  if (!input.seek(startByte)) {
     LOG_ERR("DICT", "Index seek to %lu failed", static_cast<unsigned long>(startByte));
     if (readError) *readError = true;
     return;
   }
-  while (static_cast<uint32_t>(session.idx.position()) < session.idxSize) {
+  while (input.position() < session.idxSize) {
     // Not flagged as readError: readWordInto returns -1 for EOF and IO error
     // alike, so a short tail can't be told from a truncated .idx. Treat it as
     // the end of the index rather than risk reporting a read failure for what
     // is really a miss.
-    if (readWordInto(session.idx, wordBuf, sizeof(wordBuf)) < 0) break;
+    if (readWordInto(input, wordBuf, sizeof(wordBuf)) < 0) break;
     uint8_t suffix[8];
-    if (session.idx.read(suffix, 8) != 8) break;
+    if (input.read(suffix, 8) != 8) break;
 
     const int cmp = StringUtils::asciiCaseCmp(wordBuf, target);
     if (cmp == 0) {
@@ -589,6 +584,7 @@ void Dictionary::locateAll(LookupSession& session, const char* target, DictEntry
 
 DictLocation Dictionary::locateByOrdinal(LookupSession& session, uint32_t ordinal) {
   DictLocation result;
+  auto& input = *session.idxReader;
 
   // The .qidx samples are taken at fixed entry-count boundaries (every
   // SAMPLE_INTERVAL entries), so sample (ordinal / SAMPLE_INTERVAL) lands on
@@ -609,18 +605,18 @@ DictLocation Dictionary::locateByOrdinal(LookupSession& session, uint32_t ordina
 
   // Each entry is headword NUL + BE32 offset + BE32 size. Skip to the target,
   // guarding against EOF for a malformed .syn ordinal past the last entry.
-  if (!session.idx.seekSet(startByte)) {
+  if (!input.seek(startByte)) {
     LOG_ERR("DICT", "Index seek to %lu failed", static_cast<unsigned long>(startByte));
     result.readError = true;
     return result;
   }
   uint8_t suffix[8];
   for (uint32_t e = startOrdinal; e < ordinal; e++) {
-    if (readWordInto(session.idx, wordBuf, sizeof(wordBuf)) < 0 || session.idx.read(suffix, 8) != 8) return result;
-    if (static_cast<uint32_t>(session.idx.position()) >= session.idxSize) return result;  // ordinal past last entry
+    if (readWordInto(input, wordBuf, sizeof(wordBuf)) < 0 || input.read(suffix, 8) != 8) return result;
+    if (input.position() >= session.idxSize) return result;  // ordinal past last entry
   }
-  if (static_cast<uint32_t>(session.idx.position()) >= session.idxSize) return result;
-  if (readWordInto(session.idx, wordBuf, sizeof(wordBuf)) < 0 || session.idx.read(suffix, 8) != 8) return result;
+  if (input.position() >= session.idxSize) return result;
+  if (readWordInto(input, wordBuf, sizeof(wordBuf)) < 0 || input.read(suffix, 8) != 8) return result;
   result.offset = readBe32(suffix);
   result.size = readBe32(suffix + 4);
   result.found = true;
@@ -636,20 +632,21 @@ bool Dictionary::locateSynonyms(LookupSession& session, const char* target, Dict
 
   // Bisect the sampled offsets to the last synonym below target, same descent
   // locateAll() runs over .qidx/.idx.
-  const uint32_t startByte = bisectSamples(session.sidx, session.syn, session.synSampleCount, target);
+  auto& input = *session.synReader;
+  const uint32_t startByte = bisectSamples(session.sidx, input, session.synSampleCount, target);
 
   // Linear scan of at most SAMPLE_INTERVAL entries: synonym NUL, BE32 ordinal.
   // Sorted, so stop at the first synonym > target. Reading the ordinal before
   // calling locateByOrdinal() (which reuses wordBuf) avoids any aliasing.
-  if (!session.syn.seekSet(startByte)) {
+  if (!input.seek(startByte)) {
     LOG_ERR("DICT", "Synonym seek to %lu failed", static_cast<unsigned long>(startByte));
     if (readError) *readError = true;
     return false;
   }
-  while (static_cast<uint32_t>(session.syn.position()) < session.synSize) {
-    if (readWordInto(session.syn, wordBuf, sizeof(wordBuf)) < 0) break;
+  while (input.position() < session.synSize) {
+    if (readWordInto(input, wordBuf, sizeof(wordBuf)) < 0) break;
     uint8_t ordBytes[4];
-    if (session.syn.read(ordBytes, 4) != 4) break;
+    if (input.read(ordBytes, 4) != 4) break;
 
     const int cmp = StringUtils::asciiCaseCmp(wordBuf, target);
     if (cmp == 0) {
