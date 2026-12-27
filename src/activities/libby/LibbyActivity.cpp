@@ -166,7 +166,7 @@ void LibbyActivity::startWork(std::function<Status()> work) {
 Status LibbyActivity::refresh() {
   std::vector<libby::Loan> loans;
   if (const Status status = device->libby.sync(loans); !status.ok()) return status;
-  if (!shelf->update(std::move(loans), device->libby.holds())) return Error::Card;
+  if (!shelf->update(std::move(loans), device->libby.holds(), device->libby.coverage())) return Error::Card;
   shelf->adopt(accountReady ? &device->store.account() : nullptr, device->adept);
   return {};
 }
@@ -193,7 +193,7 @@ Status LibbyActivity::link() {
       claiming = true;
       std::vector<libby::Loan> loans;
       if (const Status linked = device->libby.finishLink(loans); !linked.ok()) return linked;
-      if (!shelf->update(std::move(loans), device->libby.holds())) return Error::Card;
+      if (!shelf->update(std::move(loans), device->libby.holds(), device->libby.coverage())) return Error::Card;
       shelf->adopt(accountReady ? &device->store.account() : nullptr, device->adept);
       return {};
     }

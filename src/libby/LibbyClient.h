@@ -20,6 +20,16 @@ struct Loan {
   bool isOpenFormat() const { return format == "ebook-epub-open"; }
 };
 
+// Which loans a sync reply covers, readable here or not.
+struct Coverage {
+  std::vector<std::string> cards;
+  std::vector<std::pair<std::string, std::string>> loans;  // card, id
+
+  // True only when the reply covers the loan's card: a card removed from Libby
+  // says nothing about its loans.
+  bool ended(const Loan& loan) const;
+};
+
 struct Hold {
   std::string title;
   std::string author;
@@ -44,16 +54,17 @@ class LibbyClient {
   Status pollLink(const std::string& code, bool& entered);
   Status finishLink(std::vector<Loan>& loans);
 
-  // Also updates holds().
+  // Also updates holds() and coverage().
   Status sync(std::vector<Loan>& loans);
   const std::vector<Hold>& holds() const { return holds_; }
+  const Coverage& coverage() const { return coverage_; }
   // The short-lived address of the book or its ACSM file.
   Status fulfillmentUrl(const Loan& loan, std::string& url);
   Status fetchAcsm(const Loan& loan, std::string& acsm);
 
   // Reads a sync reply. For tests.
   static Status parseSync(const std::string& json, std::vector<Loan>& loans, std::vector<Hold>& holds,
-                          std::vector<std::pair<std::string, std::string>>& cards);
+                          std::vector<std::pair<std::string, std::string>>& cards, Coverage& coverage);
   static std::string acceptLanguage(const std::string& identity, const std::string& chipId);
 
  private:
@@ -69,6 +80,7 @@ class LibbyClient {
   std::string blessing_;
   std::vector<std::pair<std::string, std::string>> cards_;  // name, library
   std::vector<Hold> holds_;
+  Coverage coverage_;
   bool persist_ = true;  // false while linking, until the new session is good
 };
 

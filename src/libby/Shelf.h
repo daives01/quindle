@@ -23,8 +23,9 @@ class Shelf {
 
   // The list from the last refresh. False when there is none.
   bool load();
-  // Takes fresh lists, keeping the known files. False if it could not be saved.
-  bool update(std::vector<Loan> loans, std::vector<Hold> holds = {});
+  // Takes fresh lists, keeping the known files, and locks the books of loans
+  // that ended. False if the card failed; the next refresh then tries again.
+  bool update(std::vector<Loan> loans, std::vector<Hold> holds = {}, const Coverage& coverage = {});
 
   // True when the loan's book is on the card and opens until about its due date.
   bool onReader(const Loan& loan) const;
@@ -37,6 +38,7 @@ class Shelf {
   Status download(size_t index, LibbyClient& client, AdeptClient& adept, Account* account);
 
  private:
+  bool lock(const std::string& path);
   bool save() const;
   std::string newPath(const std::string& title) const;
 

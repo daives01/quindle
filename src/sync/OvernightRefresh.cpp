@@ -31,7 +31,9 @@ void refreshLibby(const std::function<bool()>& cancelled) {
   std::vector<libby::Loan> loans;
   libby::Status status = device->prepareClock();
   if (status.ok()) status = device->libby.sync(loans);
-  if (status.ok() && !shelf.update(std::move(loans), device->libby.holds())) status = libby::Error::Card;
+  if (status.ok() && !shelf.update(std::move(loans), device->libby.holds(), device->libby.coverage())) {
+    status = libby::Error::Card;
+  }
   LOG_INF("NIGHT", "Libby: %d", static_cast<int>(status.error));
 }
 

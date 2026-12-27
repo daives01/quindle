@@ -448,6 +448,26 @@ TEST_F(ShelfTest, RenewedLoanIsDownloadedToTheSameFile) {
   EXPECT_EQ(shelf.loans()[0].path, path);
 }
 
+TEST_F(ShelfTest, ReturnedLoanLocksItsBook) {
+  http.on("/Fulfill", 200, fulfillment());
+  ASSERT_TRUE(download().ok());
+  const std::string path = shelf.loans()[0].path;
+  Coverage coverage;
+  ASSERT_TRUE(Shelf(shelf).update({}, {}, coverage));
+  EXPECT_EQ(files.keys[path], 1893553445);  // not known to have ended
+
+  coverage.cards = {"9"};
+  files.unwritable.insert(path + ".key");
+  EXPECT_FALSE(shelf.update({}, {}, coverage));
+  ASSERT_EQ(shelf.loans().size(), 1u);  // so the next refresh tries again
+  files.unwritable.clear();
+  ASSERT_TRUE(shelf.update({}, {}, coverage));
+  EXPECT_EQ(files.keys[path], 1);
+  EXPECT_EQ(files.lastKey, "AAAAAAAAAAAAAAAAAAAAAA==");
+  EXPECT_FALSE(files.exists(path + ".rights"));
+  EXPECT_TRUE(files.exists(path));
+}
+
 TEST_F(ShelfTest, NeverOverwritesAnotherBook) {
   files.files["/Books/A_ Book.epub"] = "mine";
   http.on("/Fulfill", 200, fulfillment());

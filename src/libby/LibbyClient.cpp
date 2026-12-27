@@ -88,6 +88,11 @@ std::string hostOf(const std::string& url) {
 
 }  // namespace
 
+bool Coverage::ended(const Loan& loan) const {
+  return std::find(cards.begin(), cards.end(), loan.card) != cards.end() &&
+         std::find(loans.begin(), loans.end(), std::make_pair(loan.card, loan.id)) == loans.end();
+}
+
 LibbyClient::LibbyClient(Platform& platform, std::string base) : platform_(platform), base_(std::move(base)) {}
 
 Status LibbyClient::load() {
@@ -257,9 +262,10 @@ Status LibbyClient::finishLink(std::vector<Loan>& loans) {
 }
 
 Status LibbyClient::parseSync(const std::string& json, std::vector<Loan>& loans, std::vector<Hold>& holds,
-                              std::vector<std::pair<std::string, std::string>>& cards) {
+                              std::vector<std::pair<std::string, std::string>>& cards, Coverage& coverage) {
   JsonDocument filter;
   JsonObject card = filter["cards"].add<JsonObject>();
+  card["cardId"] = true;
   card["advantageKey"] = true;
   card["library"]["name"] = true;
   card["libraryName"] = true;
@@ -279,16 +285,23 @@ Status LibbyClient::parseSync(const std::string& json, std::vector<Loan>& loans,
   if (first == std::string::npos || json[first] != '{') return Error::Reply;
   JsonDocument doc;
   if (deserializeJson(doc, json, DeserializationOption::Filter(filter))) return Error::Reply;
+  coverage = {};
+  // Without a list of loans, none can be said to have ended.
+  const bool listed = doc["loans"].is<JsonArrayConst>();
   cards.clear();
   for (const JsonVariantConst item : doc["cards"].as<JsonArrayConst>()) {
     if (cards.size() == MAX_CARDS) break;
     std::string library = text(item["library"]["name"]);
     if (library.empty()) library = text(item["libraryName"]);
     cards.emplace_back(clip(text(item["advantageKey"])), clip(library));
+    if (listed) coverage.cards.push_back(text(item["cardId"]));
   }
   if (cards.empty()) return Error::NotLinked;
 
   loans.clear();
+  for (const JsonVariantConst item : doc["loans"].as<JsonArrayConst>()) {
+    coverage.loans.emplace_back(text(item["cardId"]), text(item["id"]));
+  }
   for (const JsonVariantConst item : doc["loans"].as<JsonArrayConst>()) {
     if (loans.size() == MAX_LOANS) break;
     if (!item["type"].isNull() && text(item["type"]["id"]) != "ebook") continue;
@@ -323,7 +336,7 @@ Status LibbyClient::sync(std::vector<Loan>& loans) {
   if (const Status status = call("GET", base_ + "/chip/sync", "", "application/json", reply); !status.ok()) {
     return status;
   }
-  return parseSync(reply.body, loans, holds_, cards_);
+  return parseSync(reply.body, loans, holds_, cards_, coverage_);
 }
 
 Status LibbyClient::fulfillmentUrl(const Loan& loan, std::string& url) {

@@ -77,6 +77,13 @@ bool removeBookFile(const std::string& path) {
   const std::string cachePath = getBookCachePath(path);
   if (!Storage.remove(path.c_str())) return false;
   sleepImageChanged(path.c_str());
+  // A leftover licence would keep the name taken when the book is borrowed again.
+  for (const char* suffix : {".key", ".rights", ".meta.json"}) {
+    const std::string sidecar = path + suffix;
+    if (Storage.exists(sidecar.c_str()) && !Storage.remove(sidecar.c_str())) {
+      LOG_ERR("BookCache", "Failed to remove %s", sidecar.c_str());
+    }
+  }
   if (!cachePath.empty() && Storage.exists(cachePath.c_str()) && !Storage.removeDir(cachePath.c_str())) {
     LOG_ERR("BookCache", "Failed to clear cache after deleting book: %s", cachePath.c_str());
   }

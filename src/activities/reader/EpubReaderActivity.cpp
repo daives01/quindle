@@ -14,6 +14,7 @@
 #include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <LibraryBuilder.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <TrustedTime.h>
@@ -1669,7 +1670,8 @@ bool EpubReaderActivity::handleLoadFailure() {
   StrId msg = StrId::STR_DRM_PROTECTED_FILE;
   bool offerSync = false;
   if (perr == "access expired") {
-    msg = StrId::STR_LOAN_EXPIRED;
+    showEndedLoan();
+    return true;
   } else if (perr == "loan date unverified") {
     msg = StrId::STR_LOAN_TIME_UNVERIFIED;
     offerSync = true;
@@ -1685,6 +1687,28 @@ bool EpubReaderActivity::handleLoadFailure() {
   });
   requestUpdate();
   return true;  // stay alive; the popup's Back dismiss lands in loop()'s !epub finish
+}
+
+// The book stays until the reader is told to delete it.
+void EpubReaderActivity::showEndedLoan() {
+  const char* options[2] = {tr(STR_OK_BUTTON), tr(STR_DELETE)};
+  loadFailurePopup.showMessage("", tr(STR_LOAN_EXPIRED), options, 2, 0, [this](const int index) {
+    if (index == 0) return finish();
+    const std::string name = bookPath.substr(bookPath.rfind('/') + 1);
+    loadFailurePopup.showConfirm(tr(STR_DELETE_ITEM_CONFIRM), name.c_str(), "", tr(STR_DELETE), tr(STR_CANCEL), false,
+                                 [this](const bool confirmed) {
+                                   if (!confirmed) return finish();
+                                   {
+                                     RenderLock lock(*this);
+                                     if (!removeBookFile(bookPath)) LOG_ERR("ERS", "Cannot delete the book");
+                                     RECENT_BOOKS.removeByPath(bookPath);
+                                     library::markLibraryIndexDirty();
+                                   }
+                                   finish();
+                                 });
+    requestUpdate();
+  });
+  requestUpdate();
 }
 
 void EpubReaderActivity::beginLoanTimeSync() {

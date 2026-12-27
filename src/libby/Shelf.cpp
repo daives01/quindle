@@ -77,7 +77,22 @@ bool Shelf::save() const {
   return platform_.files.write(CACHE_PATH, json);
 }
 
-bool Shelf::update(std::vector<Loan> loans, std::vector<Hold> holds) {
+// Replaces the key with an expired blank one, so the reader says that the loan
+// is over. The book itself stays, like any other expired loan.
+bool Shelf::lock(const std::string& path) {
+  Files& files = platform_.files;
+  if (!files.exists(path)) return true;
+  constexpr uint8_t BLANK[16] = {};
+  if (!files.writeKey(path, BLANK, 1)) return false;
+  const std::string rights = path + ".rights";
+  return !files.exists(rights) || files.remove(rights);
+}
+
+bool Shelf::update(std::vector<Loan> loans, std::vector<Hold> holds, const Coverage& coverage) {
+  for (const Loan& known : loans_) {
+    if (known.path.empty() || known.isOpenFormat() || !coverage.ended(known)) continue;
+    if (!lock(known.path)) return false;
+  }
   for (Loan& loan : loans) {
     for (const Loan& known : loans_) {
       if (known.id == loan.id && known.card == loan.card) loan.path = known.path;
