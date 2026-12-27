@@ -19,15 +19,13 @@ class CoverGridHomeUi final : public UiAppHost {
   // The tabs the button cursor visits: all but Home.
   static constexpr int TAB_COUNT = HAS_APPS ? 3 : 2;
   static_assert(MAX_BOOKS <= HomeCoverCache::MAX_COVERS);
-  // The menu row between Browse Files and Settings; NONE hides it.
-  enum class SlotRow : uint8_t { NONE, PLUGINS, OPDS };
   // selectedAction() results from this value up are menu rows. Below it they are books, tabs, then the menu button.
   static constexpr int MENU_ROW_BASE = 100;
   static constexpr int NO_ACTION = -1;
   static constexpr int DISMISS_MENU = -2;
 
   explicit CoverGridHomeUi(GfxRenderer& renderer);
-  void begin(const std::vector<RecentBook>& books, SlotRow slotRow, bool hasContinueReading);
+  void begin(const std::vector<RecentBook>& books, bool showOpds, bool hasContinueReading);
   void refreshCoverPaths();
   void refreshCoverPath(size_t index);
   void setSelection(int selection) { selected = selection; }
@@ -74,7 +72,7 @@ class CoverGridHomeUi final : public UiAppHost {
   int progress = -1;
   int menuRow = -1;
   bool menuCursor = false;
-  SlotRow slotRow = SlotRow::NONE;
+  bool showOpds = false;  // the menu row between Browse Files and Settings
   bool hasContinueReading = false;
   char progressText[12]{};
   // Component styles and interaction tables stay off the render task's stack.

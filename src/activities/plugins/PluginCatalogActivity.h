@@ -24,10 +24,10 @@ struct PluginRef {
   std::string dir;           // exact discovered installation directory
   std::string title;         // from device.json or manifest.json (falls back to name)
   std::string description;   // one-line summary, if provided
-  std::string pickerValue;   // installed version (if valid) and optional chevron
   std::string manifestPath;  // device.json path, "" for a web-only plugin
   std::string readmePath;    // README.md path when present
   PluginLocations::DeviceKind deviceKind = PluginLocations::DeviceKind::None;
+  bool usedInBrowser = false;
 };
 
 // Build the picker list from an existing plugin scan; metadata is owned by the
@@ -39,15 +39,12 @@ std::vector<PluginRef> discoverPlugins(const std::vector<PluginLocations::Entry>
 // See docs/sd-plugins.md for the device.json schema.
 class PluginCatalogActivity final : public CatalogActivity {
  public:
-  // rootMode returns Home instead of popping to Settings.
   // Out-of-line construction/destruction needs the complete SecureHttpClient type.
-  explicit PluginCatalogActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool rootMode = false);
+  explicit PluginCatalogActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
   ~PluginCatalogActivity() override;
 
   void onEnter() override;
   void onExit() override;
-  // Only the list of plugins opened from Home; Settings pushes the same screen.
-  NavTab navTab() const override { return rootMode && state == State::PLUGIN_PICKER ? NavTab::Other : NavTab::None; }
   bool popupOpen() const override { return pluginHubPopup.isActive(); }
 
  private:
@@ -150,7 +147,6 @@ class PluginCatalogActivity final : public CatalogActivity {
   bool showPluginHubInstallRow = false;
   bool ignoreHubInstallerBackRelease = false;
   OptionPopup pluginHubPopup;
-  bool rootMode = false;
   std::string pickerReturnName;  // plugin identity to reselect after leaving a catalog
   std::string downloadFailure;   // shown after "Download failed", e.g. "HTTP 404"
   std::vector<Item> items;
@@ -182,6 +178,9 @@ class PluginCatalogActivity final : public CatalogActivity {
   freeink::ui::Rect authQrRect{};
 
   void enterPluginPicker();
+  // Picker rows before the plugins: the on/off switch, then the Plugin Hub offer.
+  int leadingRows() const { return showPluginHubInstallRow ? 2 : 1; }
+  void togglePlugins();
   void enterCatalog();
   void exitCatalog();
   // Clear items, paging, list and search state, and the row buffer.

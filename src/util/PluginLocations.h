@@ -40,6 +40,11 @@ constexpr DeviceKind classifyDeviceManifest(const bool hasBrowseUrl, const bool 
   return DeviceKind::None;
 }
 
+// Whether a plugin belongs to the web page rather than the reader. A catalog opens on the reader even with a web part.
+constexpr bool usedInBrowser(const DeviceKind kind, const bool hasPluginJs) {
+  return kind != DeviceKind::Catalog && (hasPluginJs || kind == DeviceKind::None);
+}
+
 // A catalog opens; any other plugin with a README shows it (web-only plugins
 // included, so their setup notes are readable on the device).
 constexpr PickerAction pickerAction(const DeviceKind kind, const bool hasReadme) {

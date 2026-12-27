@@ -18,14 +18,9 @@ class HomeActivity final : public Activity {
   bool recentsLoaded = false;
   bool firstRenderDone = false;
   bool hasOpdsServers = false;
-  bool hasPlugins = false;
-  // The home slot after Library and Apps shows Plugins while the plugin system is
-  // enabled, otherwise OPDS when a server is configured. NONE hides the slot.
-  // NetworkModeSelectionActivity lists OPDS in exactly the other cases.
-  HomeMenuItem slotItem() const {
-    if (hasPlugins) return HomeMenuItem::PLUGINS;
-    return hasOpdsServers ? HomeMenuItem::OPDS_BROWSER : HomeMenuItem::NONE;
-  }
+  // The home slot after Library and Apps shows OPDS when a server is configured. NONE hides the slot.
+  // NetworkModeSelectionActivity lists OPDS in exactly the other case.
+  HomeMenuItem slotItem() const { return hasOpdsServers ? HomeMenuItem::OPDS_BROWSER : HomeMenuItem::NONE; }
   bool hasContinueReading = false;
   int continueReadingProgress = -1;
   bool coverRendered = false;      // Track if cover has been rendered once
@@ -57,7 +52,6 @@ class HomeActivity final : public Activity {
       ++i;
     }
     if (slot != HomeMenuItem::NONE && item == slot) return i;
-    if (item == HomeMenuItem::PLUGINS) return 0;
     if (slot != HomeMenuItem::NONE) ++i;
     // File Transfer also opens the OPDS browser, so it returns there without its slot.
     if (item == HomeMenuItem::FILE_TRANSFER || item == HomeMenuItem::OPDS_BROWSER) return i;
@@ -101,7 +95,6 @@ class HomeActivity final : public Activity {
   void onSettingsOpen();
   void onFileTransferOpen();
   void onOpdsBrowserOpen();
-  void onPluginsOpen();
   void onAppsOpen();
 
   int getMenuItemCount() const;

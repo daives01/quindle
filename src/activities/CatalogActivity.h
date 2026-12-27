@@ -37,6 +37,7 @@ class CatalogActivity : public UiListActivity {
   std::string errorMessage, statusMessage;
   size_t downloadProgress = 0, downloadTotal = 0;
   bool cancelDownload = false;
+  bool restartToSettings = false;
   // Error status the server sent to the last downloadFile() GET; 0 when it
   // sent none (success, no answer, or a local failure). Read it right after the call.
   int lastDownloadStatus = 0;
@@ -58,6 +59,11 @@ class CatalogActivity : public UiListActivity {
   bool preventAutoSleep() override {
     return state == State::CHECK_WIFI || state == State::WIFI_SELECTION || state == State::SEARCH_INPUT ||
            state == State::LOADING || state == State::DOWNLOADING || state == State::AUTH;
+  }
+  // Goes back to Settings, also when the used Wi-Fi forces a restart. Without this it ends on Home.
+  void leaveForSettings() {
+    restartToSettings = true;
+    finish();
   }
   static bool wifiConnected();
   // `detail` (e.g. "HTTP 404") follows the message when not empty.

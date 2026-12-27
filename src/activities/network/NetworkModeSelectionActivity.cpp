@@ -46,9 +46,8 @@ void NetworkModeSelectionActivity::buildRows() {
     snprintf(text, sizeof(text), tr(STR_TRANSFER_WIFI_NAMED), network.c_str());
     wifiText_ = text;
   }
-  // Home shows OPDS in its Plugins slot while plugins are off and a server
-  // exists, so the row is listed here only in the other cases.
-  const bool opdsOnHome = !SETTINGS.pluginsEnabled && OPDS_STORE.hasServers();
+  // Home shows OPDS once a server exists.
+  const bool opdsOnHome = OPDS_STORE.hasServers();
   for (const ModeRow& row : MODE_ROWS) {
     if (row.mode == NetworkMode::OPDS_BROWSER && opdsOnHome) continue;
     fui::ListItem item;

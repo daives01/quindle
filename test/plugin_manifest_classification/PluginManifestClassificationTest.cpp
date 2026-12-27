@@ -55,6 +55,16 @@ TEST(PluginManifestClassification, CatalogOpensEvenWithReadme) {
             PluginLocations::PickerAction::Catalog);
 }
 
+TEST(PluginManifestClassification, OnlyPluginsWithoutAReaderScreenAreUsedInTheBrowser) {
+  using PluginLocations::DeviceKind;
+  EXPECT_FALSE(PluginLocations::usedInBrowser(DeviceKind::Catalog, false));
+  EXPECT_FALSE(PluginLocations::usedInBrowser(DeviceKind::Catalog, true));
+  EXPECT_FALSE(PluginLocations::usedInBrowser(DeviceKind::Background, false));
+  EXPECT_TRUE(PluginLocations::usedInBrowser(DeviceKind::Background, true));
+  EXPECT_TRUE(PluginLocations::usedInBrowser(DeviceKind::None, true));
+  EXPECT_TRUE(PluginLocations::usedInBrowser(DeviceKind::None, false));
+}
+
 TEST(PluginManifestClassification, OnlyANewerCatalogVersionIsAnUpdate) {
   EXPECT_TRUE(PluginLocations::isNewerVersion("1.1.0", "1.0.0"));
   EXPECT_TRUE(PluginLocations::isNewerVersion("0.1.10", "0.1.9"));

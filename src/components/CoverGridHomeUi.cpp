@@ -12,7 +12,6 @@
 #include "NavBar.h"
 #include "UITheme.h"
 #include "activities/ActivityManager.h"
-#include "icons/blocks.h"
 #include "icons/book.h"
 #include "icons/folder.h"
 #include "icons/menu.h"
@@ -35,9 +34,9 @@ std::array<int, 2> rememberedThumbHeights{};
 CoverGridHomeUi::CoverGridHomeUi(GfxRenderer& renderer)
     : UiAppHost(renderer), coverCache(renderer), renderer(renderer) {}
 
-void CoverGridHomeUi::begin(const std::vector<RecentBook>& recent, const SlotRow slot, bool continuing) {
+void CoverGridHomeUi::begin(const std::vector<RecentBook>& recent, const bool opds, bool continuing) {
   books = &recent;
-  slotRow = slot;
+  showOpds = opds;
   hasContinueReading = continuing;
   if (!recent.empty()) coverCache.begin();
   resetUi();
@@ -176,8 +175,7 @@ void CoverGridHomeUi::drawMenu(UiScreen& screen) {
   int count = 0;
   // Same order as HomeActivity::menuRowItem().
   rows[count++] = {FolderIcon, tr(STR_BROWSE_FILES)};
-  if (slotRow == SlotRow::PLUGINS) rows[count++] = {BlocksIcon, tr(STR_PLUGINS)};
-  if (slotRow == SlotRow::OPDS) rows[count++] = {BookIcon, tr(STR_OPDS_BROWSER)};
+  if (showOpds) rows[count++] = {BookIcon, tr(STR_OPDS_BROWSER)};
   rows[count++] = {Settings2Icon, tr(STR_SETTINGS_TITLE)};
 
   constexpr uint8_t RADIUS = 12;

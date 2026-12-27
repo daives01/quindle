@@ -254,7 +254,6 @@ void readPluginMetadata(const std::string& path, PluginRef& ref, const bool clas
   JsonDocument filter;
   filter["title"] = true;
   filter["description"] = true;
-  filter["version"] = true;
   if (classifyDevice) {
     filter["browse"]["url"] = true;
     filter["events"] = true;
@@ -263,14 +262,6 @@ void readPluginMetadata(const std::string& path, PluginRef& ref, const bool clas
   if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return;
   if (doc["title"].is<const char*>()) ref.title = doc["title"].as<const char*>();
   if (doc["description"].is<const char*>()) ref.description = doc["description"].as<const char*>();
-  if (ref.pickerValue.empty()) {
-    const char* version = doc["version"] | "";
-    const std::string_view value(version);
-    const auto numeric = value.starts_with('v') || value.starts_with('V') ? value.substr(1) : value;
-    uint32_t parts[3];
-    if (numeric.size() <= 32 && PluginLocations::parseVersion(std::string(numeric), parts))
-      ref.pickerValue = "v" + std::string(numeric);
-  }
   if (classifyDevice) {
     const char* browseUrl = doc["browse"]["url"] | "";
     const bool hasEvents = !doc["events"].as<JsonObjectConst>().isNull() && doc["events"].size() > 0;
@@ -310,13 +301,11 @@ std::vector<PluginRef> discoverPlugins(const std::vector<PluginLocations::Entry>
     // manifest.json first, then device.json overrides (on-device authority).
     if (e.hasManifest) readPluginMetadata(e.dir + "/manifest.json", ref);
     if (e.hasDevice) readPluginMetadata(ref.manifestPath, ref, true);
-    // Reserve the chevron for device-launchable catalogs, not README-only rows.
-    if (ref.deviceKind == PluginLocations::DeviceKind::Catalog) {
-      ref.pickerValue += ref.pickerValue.empty() ? ">" : " >";
-    }
+    ref.usedInBrowser = PluginLocations::usedInBrowser(ref.deviceKind, e.hasPluginJs);
     plugins.push_back(std::move(ref));
   }
   std::sort(plugins.begin(), plugins.end(), [](const PluginRef& lhs, const PluginRef& rhs) {
+    if (lhs.usedInBrowser != rhs.usedInBrowser) return rhs.usedInBrowser;
     const bool lhsHub = lhs.name == "pluginhub";
     const bool rhsHub = rhs.name == "pluginhub";
     if (lhsHub != rhsHub) return lhsHub;
@@ -581,9 +570,8 @@ std::string PluginCatalogActivity::downloadDir() const {
   return manifest.destDir;
 }
 
-PluginCatalogActivity::PluginCatalogActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                             const bool rootMode)
-    : CatalogActivity("PluginCatalog", renderer, mappedInput, /*wantsTouchLongPress=*/true), rootMode(rootMode) {}
+PluginCatalogActivity::PluginCatalogActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
+    : CatalogActivity("PluginCatalog", renderer, mappedInput, /*wantsTouchLongPress=*/true) {}
 
 PluginCatalogActivity::~PluginCatalogActivity() = default;
 
@@ -602,7 +590,7 @@ void PluginCatalogActivity::enterPluginPicker() {
   const std::vector<PluginLocations::Entry> entries = PluginLocations::scanPlugins();
   installedPlugins = discoverPlugins(entries);
   pluginHubAvailable = PluginHubInstallActivity::isAvailable();
-  showPluginHubInstallRow = !pluginHubAvailable && !SETTINGS.pluginHubPromptHidden;
+  showPluginHubInstallRow = SETTINGS.pluginsEnabled && !pluginHubAvailable && !SETTINGS.pluginHubPromptHidden;
   // Discovery just re-read the plugin folders; keep the event subscription
   // table in step so a plugin installed since boot starts receiving events
   // (and a removed one stops) without a restart.
@@ -640,17 +628,26 @@ void PluginCatalogActivity::enterPluginPicker() {
   state = State::PLUGIN_PICKER;
   for (size_t i = 0; i < installedPlugins.size(); ++i) {
     if (installedPlugins[i].name != pickerReturnName) continue;
-    const int prefixRows = showPluginHubInstallRow ? 1 : 0;
-    moveSelectionTo(prefixRows + static_cast<int>(i));
+    moveSelectionTo(leadingRows() + static_cast<int>(i));
     break;
   }
   requestUpdate();
 }
 
+void PluginCatalogActivity::togglePlugins() {
+  SETTINGS.pluginsEnabled = SETTINGS.pluginsEnabled ? 0 : 1;
+  // Turning plugins on brings back a dismissed Plugin Hub offer.
+  if (SETTINGS.pluginsEnabled) SETTINGS.pluginHubPromptHidden = 0;
+  SETTINGS.saveToFile();
+  app.clearTapFlash();
+  pickerReturnName.clear();
+  RenderLock lock(*this);  // a render may still read the old rows
+  enterPluginPicker();
+}
+
 void PluginCatalogActivity::confirmUninstallPlugin(const int pickerIndex) {
   if (state != State::PLUGIN_PICKER) return;
-  const int offset = showPluginHubInstallRow ? 1 : 0;
-  const int pluginIndex = pickerIndex - offset;
+  const int pluginIndex = pickerIndex - leadingRows();
   if (pluginIndex < 0 || pluginIndex >= static_cast<int>(installedPlugins.size())) return;
 
   const PluginRef plugin = installedPlugins[pluginIndex];
@@ -949,8 +946,7 @@ bool PluginCatalogActivity::nextRowVisible() const {
 }
 
 int PluginCatalogActivity::rowCount() const {
-  if (state == State::PLUGIN_PICKER)
-    return static_cast<int>(installedPlugins.size()) + (showPluginHubInstallRow ? 1 : 0);
+  if (state == State::PLUGIN_PICKER) return leadingRows() + static_cast<int>(installedPlugins.size());
   if (state == State::LIST_PICKER) return static_cast<int>(manifest.browseLists.size());
   if (state != State::BROWSING) return 0;
   return static_cast<int>(items.size()) + (prevRowVisible() ? 1 : 0) + (nextRowVisible() ? 1 : 0);
@@ -1613,11 +1609,7 @@ void PluginCatalogActivity::onBackButton() {
     return;
   }
   if (state == State::PLUGIN_PICKER) {
-    if (rootMode) {
-      onGoHome();  // home launch replaced the home screen (root)
-    } else {
-      finish();  // Settings launch pushed us
-    }
+    leaveForSettings();
     return;
   }
   if (searchActive) {
@@ -1645,7 +1637,11 @@ void PluginCatalogActivity::onBackButton() {
 void PluginCatalogActivity::activateIndex(const int index) {
   if (state == State::PLUGIN_PICKER) {
     if (index < 0 || index >= rowCount()) return;
-    if (showPluginHubInstallRow && index == 0) {
+    if (index == 0) {
+      togglePlugins();
+      return;
+    }
+    if (index < leadingRows()) {
       static constexpr StrId OPTIONS[] = {StrId::STR_INSTALL, StrId::STR_HIDE, StrId::STR_CANCEL};
       pluginHubPopup.show(StrId::STR_PLUGIN_HUB, OPTIONS, 3, 0, [this](const int selected) {
         if (selected == 0) {
@@ -1668,8 +1664,7 @@ void PluginCatalogActivity::activateIndex(const int index) {
       requestUpdate();
       return;
     }
-    const int syntheticHubRows = showPluginHubInstallRow ? 1 : 0;
-    const PluginRef& plugin = installedPlugins[index - syntheticHubRows];
+    const PluginRef& plugin = installedPlugins[index - leadingRows()];
     const auto action = PluginLocations::pickerAction(plugin.deviceKind, !plugin.readmePath.empty());
     if (action == PluginLocations::PickerAction::Readme) {
       // A plain paged text view, not the book reader: viewing instructions must
@@ -1855,7 +1850,9 @@ void PluginCatalogActivity::drawFooter() {
       const int prevOff = prevRowVisible() ? 1 : 0;
       const int itemSel = nav.selected - prevOff;
       const char* confirmLabel;
-      if (state != State::BROWSING) {
+      if (state == State::PLUGIN_PICKER && nav.selected == 0) {
+        confirmLabel = tr(STR_TOGGLE);
+      } else if (state != State::BROWSING) {
         confirmLabel = count > 0 ? tr(STR_OPEN) : "";
       } else {
         const bool onItem = itemSel >= 0 && itemSel < static_cast<int>(items.size());
@@ -1896,7 +1893,6 @@ void PluginCatalogActivity::buildScreen(UiScreen& screen) {
   const bool listState = state == State::BROWSING || state == State::LIST_PICKER;
   const std::string title = listState ? browsingHeaderLabel() : catalogTitle;
   screenHeader(screen, title.c_str());
-  if (navTab() != NavTab::None) screen.takeBottom(static_cast<int16_t>(navbar::height()), 0);
   if (buildStatusScreen(screen)) return;
 
   switch (state) {
@@ -1964,8 +1960,7 @@ void PluginCatalogActivity::buildBrowsingScreen(UiScreen& screen) {
   }
 
   if (rowItems.empty()) {
-    screen.centeredText(state == State::PLUGIN_PICKER ? tr(STR_NO_PLUGINS_INSTALLED) : tr(STR_NO_ENTRIES),
-                        screen.theme().bodyText);
+    screen.centeredText(tr(STR_NO_ENTRIES), screen.theme().bodyText);
     return;
   }
 
@@ -1987,7 +1982,12 @@ void PluginCatalogActivity::buildBrowsingScreen(UiScreen& screen) {
   }
   syncListViewport(screen, props);
   if (state == State::PLUGIN_PICKER) {
-    fitPluginSubtitleToViewport(screen.target(), screen.body().height, props);
+    // The heading shares the height of the row below it.
+    props.headerText = screen.theme().bodyText;
+    props.headerText.bold = true;
+    props.headerUnderline = false;
+    const int headingHeight = props.sectionGap + screen.target().lineHeight(props.headerText.font) + 4 + props.rowGap;
+    fitPluginSubtitleToViewport(screen.target(), screen.body().height - headingHeight, props);
   }
   screen.list(props);
 }
@@ -2007,11 +2007,18 @@ void PluginCatalogActivity::rebuildRowItems() {
     rowItems.push_back(row);
   };
   if (state == State::PLUGIN_PICKER) {
-    if (showPluginHubInstallRow) addRow(tr(STR_PLUGIN_HUB), tr(STR_PLUGIN_HUB_DESCRIPTION), ">");
+    addRow(tr(STR_ENABLED));
+    GUI.setCheckboxRow(rowItems.back(), SETTINGS.pluginsEnabled);
+    if (showPluginHubInstallRow) addRow(tr(STR_PLUGIN_HUB), tr(STR_PLUGIN_HUB_DESCRIPTION), tr(STR_INSTALL));
+    // Plugins used in a browser come last, under one heading.
+    bool inBrowser = false;
     for (const auto& plugin : installedPlugins) {
-      const char* subtitle =
-          plugin.deviceKind == PluginLocations::DeviceKind::None ? tr(STR_PLUGIN_WEB_ONLY) : plugin.description.c_str();
-      addRow(plugin.title.c_str(), subtitle, plugin.pickerValue.c_str());
+      const bool opens = plugin.deviceKind == PluginLocations::DeviceKind::Catalog;
+      addRow(plugin.title.c_str(), plugin.description.c_str(), opens ? ">" : nullptr);
+      if (plugin.usedInBrowser && !inBrowser) {
+        rowItems.back().sectionHeading = tr(STR_PLUGIN_WEB_ONLY);
+        inBrowser = true;
+      }
     }
   } else if (state == State::LIST_PICKER) {
     for (const auto& list : manifest.browseLists) addRow(list.title.c_str());

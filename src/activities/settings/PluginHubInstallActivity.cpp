@@ -134,7 +134,7 @@ void PluginHubInstallActivity::wifiSelectionCancelled() {
 
 void PluginHubInstallActivity::downloadFinished(const bool cancelled) {
   if (cancelled) {
-    finish();
+    leaveForSettings();
     return;
   }
   state = State::DONE;
@@ -148,12 +148,12 @@ bool PluginHubInstallActivity::handleCustomInput() {
   int x = 0, y = 0;
   if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
       mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y)) {
-    finish();
+    leaveForSettings();
   }
   return true;
 }
 
-void PluginHubInstallActivity::onBackButton() { finish(); }
+void PluginHubInstallActivity::onBackButton() { leaveForSettings(); }
 
 void PluginHubInstallActivity::buildScreen(UiScreen& screen) {
   screenHeader(screen, tr(STR_INSTALL_PLUGIN_HUB));
