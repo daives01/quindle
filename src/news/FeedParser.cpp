@@ -444,7 +444,10 @@ void FeedParser::finishItem() {
     else {
       item.id = item.title + std::to_string(item.date);
       // The generated title may show only the first few words of an undated post.
-      if (!item.date && !item.html.empty()) item.id += ":" + std::to_string(hashOf(item.html));
+      if (!item.date && !item.html.empty()) {
+        item.bodyId = true;
+        item.id += ":" + std::to_string(hashOf(item.html));
+      }
     }
   }
   if (!onItem(std::move(item))) {

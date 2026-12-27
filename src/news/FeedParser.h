@@ -9,13 +9,14 @@
 namespace news {
 
 struct FeedItem {
-  std::string id;     // what the feed calls it, or its link
+  std::string id;     // feed ID, link, or fallback key
   std::string title;  // plain text
   std::string link;
   std::string author;
   std::string html;
   std::string epubUrl;  // a book attached to the item
   int64_t date = 0;     // UTC seconds, 0 when missing
+  bool bodyId = false;  // older versions keyed these posts by title alone
 };
 
 // Seconds since 1970 for the date formats of RSS and Atom, or 0.

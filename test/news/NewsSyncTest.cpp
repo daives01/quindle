@@ -66,6 +66,30 @@ TEST_F(NewsSync, FailedAddLeavesNoFeedOrFiles) {
   EXPECT_EQ(articleFiles(fake::files), 0u);
 }
 
+TEST_F(NewsSync, KeepsAnOlderAnonymousPostWhenAnotherHasTheSameTitle) {
+  // "Daily0" was the fallback key for an undated post named Daily.
+  feedXml = R"(<rss><channel><item><guid>Daily0</guid><title>Daily</title>
+    <description>Original</description></item></channel></rss>)";
+  ASSERT_EQ(sync.refresh(), news::Sync::Result::Ok);
+  ASSERT_EQ(store.articles.size(), 1u);
+  const auto original = store.articles.front().id;
+  store.articles.front().read = store.articles.front().starred = true;
+  ASSERT_TRUE(store.save());
+
+  fake::writesByPath.clear();
+  feedXml = R"(<rss><channel>
+    <item><title>Daily</title><description>Different</description></item>
+    <item><title>Daily</title><description>Original</description></item>
+    </channel></rss>)";
+  ASSERT_EQ(sync.refresh(), news::Sync::Result::Ok);
+  store.load();
+  ASSERT_EQ(store.articles.size(), 2u);
+  ASSERT_NE(store.article(original), nullptr);
+  EXPECT_TRUE(store.article(original)->read && store.article(original)->starred);
+  EXPECT_EQ(store.unread(1), 1);
+  EXPECT_EQ(articleFiles(fake::writesByPath), 1u);
+}
+
 TEST_F(NewsSync, OldestFirstWritesOnlyTheNewestArticles) {
   feedXml = "<rss><channel>";
   for (int i = 0; i < 300; ++i) {

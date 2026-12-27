@@ -37,10 +37,9 @@ struct Candidate {
   bool written = false;
 };
 
-std::string byline(const FeedItem& item) {
-  std::string line = item.author;
-  if (item.date > 0) {
-    const time_t at = static_cast<time_t>(item.date);
+std::string byline(std::string line, const int64_t date) {
+  if (date > 0) {
+    const time_t at = static_cast<time_t>(date);
     struct tm utc{};
     gmtime_r(&at, &utc);
     char day[32];
@@ -49,6 +48,34 @@ std::string byline(const FeedItem& item) {
     line += day[0] == '0' ? day + 1 : day;
   }
   return line;
+}
+
+// Match the old EPUB exactly before treating a body-based ID as already saved.
+// Older versions used the display title plus "0", or just "0" for untitled posts.
+bool alreadySaved(Store& store, const Feed& feed, const FeedItem& item) {
+  for (const uint32_t id : {hashOf(item.title + "0", feed.id), hashOf("0", feed.id)}) {
+    const auto* saved = store.article(id);
+    if (!saved || saved->feed != feed.id || saved->title != item.title || !saved->epubUrl.empty()) continue;
+    HalFile file;
+    if (!Storage.openFileForRead("NEWS", saved->path(), file)) continue;
+    serialization::BufferedFileReader in(file, 1024);
+    const auto matches = [&](const void* data, size_t length) {
+      const auto* bytes = static_cast<const uint8_t*>(data);
+      uint8_t block[256];
+      while (length) {
+        const size_t n = std::min(length, sizeof(block));
+        if (in.read(block, n) != n || memcmp(block, bytes, n) != 0) return false;
+        bytes += n;
+        length -= n;
+      }
+      return true;
+    };
+    if (writeArticleEpub({item.title, feed.title, byline(item.author, saved->date), articleBody(item.html)}, id,
+                         matches) &&
+        in.remaining() == 0)
+      return true;
+  }
+  return false;
 }
 
 bool stageBody(Candidate& item, const std::string& html, size_t& retained, HalFile& spill) {
@@ -130,6 +157,7 @@ Sync::Result Sync::load(Feed& feed, std::string* page) {
     if (std::find(listed.begin(), listed.end(), id) != listed.end()) return more;
     listed.push_back(id);
     if (std::find(feed.seen.begin(), feed.seen.end(), id) != feed.seen.end() || store.article(id)) return more;
+    if (item.bodyId && alreadySaved(store, feed, item)) return more;
 
     // Without a date the order of the feed counts.
     if (item.date <= 0 || item.date > fetchedAt) item.date = fetchedAt - items;
@@ -154,7 +182,7 @@ Sync::Result Sync::load(Feed& feed, std::string* page) {
       return more;
     }
     // Do not create EPUBs for articles a later item in the feed may displace.
-    pending.byline = byline(item);
+    pending.byline = byline(std::move(item.author), item.date);
     cardFailed = !stageBody(pending, item.html, retained, spill);
     return !cardFailed && more;
   });
