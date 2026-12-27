@@ -257,6 +257,17 @@ TEST(ClippingStore, MovesFolderWithClipsAndDeletionJournalAndRollsBackFailure) {
   }
 }
 
+TEST(ClippingStore, MoveTakesTheKeyWithTheBook) {
+  fake::reset();
+  fake::add("/one.epub");
+  fake::add("/one.epub.key", "k");
+  fake::add("/one.epub.rights", "r");
+  ASSERT_TRUE(ClippingStore::moveBook("/one.epub", "/Books/one.epub"));
+  EXPECT_FALSE(Storage.exists("/one.epub.key"));
+  EXPECT_TRUE(Storage.exists("/Books/one.epub.key"));
+  EXPECT_TRUE(Storage.exists("/Books/one.epub.rights"));
+}
+
 TEST(ClippingStore, MoveRefusesExistingDestinationHistoryAndDeleteCleansSidecars) {
   fake::reset();
   fake::add("/one.epub");

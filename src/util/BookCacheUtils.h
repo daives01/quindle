@@ -16,3 +16,7 @@ bool isBookCacheDirectoryName(const char* name);
 
 // Delete a local book and its local clipping state after the file is removed.
 bool removeBookFile(const std::string& path);
+
+// Moves or renames a book with its key, clippings, bookmarks and reading position.
+// The book must be closed.
+bool moveBookFile(const std::string& from, const std::string& to);

@@ -28,6 +28,7 @@
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
 #include "util/BookCovers.h"
+#include "util/BooksFolder.h"
 
 namespace fui = freeink::ui;
 
@@ -125,7 +126,7 @@ void LibraryListActivity::onExit() {
 
 bool LibraryListActivity::rebuildIndex() {
   library::BuildStats stats;
-  const bool ok = library::buildLibraryIndex("/", stats, SETTINGS.libraryUseMetadata != 0);
+  const bool ok = booksfolder::buildIndex(stats);
   if (!ok) {
     LOG_ERR("LIB", "index build failed");
     return false;

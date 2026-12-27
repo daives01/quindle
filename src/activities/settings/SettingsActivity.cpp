@@ -36,10 +36,12 @@
 #include "TextSettingsActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/IntervalSelectionActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
 #include "components/UiAppHelpers.h"
 #include "fontIds.h"
+#include "util/BooksFolder.h"
 #include "util/PluginEvents.h"
 
 namespace fui = freeink::ui;
@@ -69,7 +71,10 @@ bool showOnDevice(const SettingInfo& setting) {
 }
 // End = not a row here: other categories (KOReader Sync, Status Bar, ...)
 // only group the web UI; their rows live on their own sub-screens.
+bool isBooksFolder(const SettingInfo& setting) { return setting.nameId == StrId::STR_BOOKS_FOLDER; }
+
 SettingsSection sectionFor(const SettingInfo& setting) {
+  if (isBooksFolder(setting)) return SettingsSection::Library;
   if (setting.valuePtr == &CrossPointSettings::libraryUseMetadata ||
       setting.valuePtr == &CrossPointSettings::libraryRecentOpenedOnly ||
       setting.valuePtr == &CrossPointSettings::libraryGridView ||
@@ -315,6 +320,11 @@ void SettingsActivity::toggleSelectedSetting() {
     return;
   }
 
+  if (isBooksFolder(setting)) {
+    openBooksFolderPicker();
+    return;
+  }
+
   if (setting.type == SettingType::TOGGLE && setting.valuePtr != nullptr) {
     // Toggle the boolean value using the member pointer
     const bool currentValue = SETTINGS.*(setting.valuePtr);
@@ -464,19 +474,9 @@ void SettingsActivity::toggleSelectedSetting() {
       case SettingAction::ClearCache:
         startActivityForResult(std::make_unique<ClearCacheActivity>(renderer, mappedInput), resultHandler);
         break;
-      case SettingAction::RefreshLibrary: {
-        // Blocking, like the Library screen's own rebuild: the walk needs the
-        // card to itself, so the render task stays locked out.
-        RenderLock lock;
-        GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
-        library::BuildStats stats;
-        const bool ok = library::buildLibraryIndex("/", stats, SETTINGS.libraryUseMetadata != 0);
-        if (!ok) LOG_ERR("SET", "library index build failed");
-        GUI.drawPopup(renderer, ok ? tr(STR_LIBRARY_REBUILD_DONE) : tr(STR_LIBRARY_REBUILD_FAILED));
-        delay(1000);
-        requestUpdate();
+      case SettingAction::RefreshLibrary:
+        refreshLibrary();
         break;
-      }
       case SettingAction::CheckForUpdates:
         startActivityForResult(std::make_unique<OtaUpdateActivity>(renderer, mappedInput), resultHandler);
         break;
@@ -658,11 +658,58 @@ void SettingsActivity::openSleepTimeoutPicker() {
       });
 }
 
+void SettingsActivity::openBooksFolderPicker() {
+  const std::string current = SETTINGS.booksFolder;
+  std::vector<std::string> options = {tr(STR_BOOKS_ANYWHERE), "/Books"};
+  if (!current.empty() && current != options[1]) options.push_back(current);
+  const int other = static_cast<int>(options.size());
+  const int selected = current.empty() ? 0 : current == options[1] ? 1 : 2;
+  options.push_back(tr(STR_OTHER));
+  optionPopup.show(StrId::STR_BOOKS_FOLDER, std::move(options), selected, [this, current, other](const int idx) {
+    if (idx == 0) return setBooksFolder("");
+    if (idx == 1) return setBooksFolder("/Books");
+    if (idx != other) return;
+    startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_BOOKS_FOLDER), current,
+                                                                   sizeof(SETTINGS.booksFolder) - 1, InputType::Text),
+                           [this](const ActivityResult& result) {
+                             if (!result.isCancelled) setBooksFolder(std::get<KeyboardResult>(result.data).text);
+                             requestUpdate();
+                           });
+  });
+  requestUpdate();
+}
+
+void SettingsActivity::setBooksFolder(const std::string& folder) {
+  const std::string before = SETTINGS.booksFolder;
+  if (!booksfolder::set(folder)) {
+    RenderLock lock;
+    GUI.drawPopup(renderer, tr(STR_FOLDER_NOT_USABLE));
+    delay(1000);
+  } else if (before != SETTINGS.booksFolder) {
+    refreshLibrary();
+  }
+  requestUpdate();
+}
+
+void SettingsActivity::refreshLibrary() {
+  // Blocking, like the Library screen's own rebuild: the walk needs the
+  // card to itself, so the render task stays locked out.
+  RenderLock lock;
+  GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
+  library::BuildStats stats;
+  const bool ok = booksfolder::buildIndex(stats);
+  if (!ok) LOG_ERR("SET", "library index build failed");
+  GUI.drawPopup(renderer, ok ? tr(STR_LIBRARY_REBUILD_DONE) : tr(STR_LIBRARY_REBUILD_FAILED));
+  delay(1000);
+  requestUpdate();
+}
+
 std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
   if (setting.action == SettingAction::UiFont) {
     const char* name = sdFontSystem.activeUiFontName();
     return name[0] == '\0' ? tr(STR_DEFAULT_VALUE) : name;
   }
+  if (isBooksFolder(setting)) return SETTINGS.booksFolder[0] ? SETTINGS.booksFolder : tr(STR_BOOKS_ANYWHERE);
   if (setting.action == SettingAction::Plugins) return SETTINGS.pluginsEnabled ? tr(STR_ENABLED) : tr(STR_DISABLED);
   if (setting.type == SettingType::ENUM && setting.valuePtr != nullptr) {
     // Guard like the valueGetter branch below: a corrupt/migrated settings

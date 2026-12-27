@@ -12,6 +12,7 @@
 #include <cstring>
 #include <ctime>
 #include <functional>
+#include <iterator>
 
 #include "clippings/ClippingPreview.h"
 
@@ -663,6 +664,21 @@ bool ClippingStore::deleteForFilePath(const std::string& filePath, const std::st
   return ok;
 }
 
+namespace {
+// A protected book separated from its key no longer opens, and sync reads the plugin metadata next to the book.
+bool moveSidecars(const std::string& from, const std::string& to) {
+  static constexpr const char* SIDECARS[] = {".key", ".rights", ".meta.json"};
+  for (size_t i = 0; i < std::size(SIDECARS); i++) {
+    const std::string source = from + SIDECARS[i];
+    if (!Storage.exists(source.c_str()) || Storage.rename(source.c_str(), (to + SIDECARS[i]).c_str())) continue;
+    LOG_ERR("CLIP", "Failed to move %s", source.c_str());
+    for (size_t j = 0; j < i; j++) Storage.rename((to + SIDECARS[j]).c_str(), (from + SIDECARS[j]).c_str());
+    return false;
+  }
+  return true;
+}
+}  // namespace
+
 bool ClippingStore::moveBook(const std::string& from, const std::string& to) {
   if (from == to) return true;
   if (Storage.exists(to.c_str())) return false;
@@ -683,7 +699,13 @@ bool ClippingStore::moveBook(const std::string& from, const std::string& to) {
     return directory ? moveTreeStores(from, to, phase, stack.get(), name.get()) : moveStoreFiles(from, to, phase);
   };
   if (!move(MovePhase::Check)) return false;
-  if (move(MovePhase::Move) && Storage.rename(from.c_str(), to.c_str())) return true;
+  if (move(MovePhase::Move) && Storage.rename(from.c_str(), to.c_str())) {
+    if (directory || moveSidecars(from, to)) return true;
+    if (!Storage.rename(to.c_str(), from.c_str())) {
+      LOG_ERR("CLIP", "Book move rollback failed: %s -> %s", from.c_str(), to.c_str());
+      return false;
+    }
+  }
   if (!move(MovePhase::Rollback)) {
     LOG_ERR("CLIP", "Book move rollback failed: %s -> %s", from.c_str(), to.c_str());
   }

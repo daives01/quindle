@@ -63,6 +63,7 @@
 #include "html/js/jszip_minJs.generated.h"
 #include "html/js/plugin_hostJs.generated.h"
 #include "util/BookCacheUtils.h"
+#include "util/BooksFolder.h"
 #include "util/DictionaryRegistry.h"
 #include "util/FirmwareIdentity.h"
 #include "util/PluginHttp.h"
@@ -731,6 +732,7 @@ void CrossPointWebServer::handleStatus() const {
   doc["firmwareFamily"] = firmwareidentity::FAMILY;
   doc["pluginApi"] = firmwareidentity::PLUGIN_API_VERSION;
   doc["pluginCapabilities"] = firmwareidentity::PLUGIN_CAPABILITIES;
+  doc["booksFolder"] = SETTINGS.booksFolder[0] ? SETTINGS.booksFolder : "/Books";
   doc["ip"] = ipAddr;
   doc["mode"] = apMode ? "AP" : "STA";
   doc["rssi"] = apMode ? 0 : WiFi.RSSI();
@@ -1347,9 +1349,8 @@ void CrossPointWebServer::handleRename() const {
     return;
   }
 
-  clearBookCache(itemPath.c_str());
   file.close();
-  const bool success = ClippingStore::moveBook(itemPath.c_str(), newPath.c_str());
+  const bool success = moveBookFile(itemPath.c_str(), newPath.c_str());
 
   if (success) {
     sleepImageChanged(newPath.c_str());
@@ -1446,9 +1447,8 @@ void CrossPointWebServer::handleMove() const {
     return;
   }
 
-  clearBookCache(itemPath.c_str());
   file.close();
-  const bool success = ClippingStore::moveBook(itemPath.c_str(), newPath.c_str());
+  const bool success = moveBookFile(itemPath.c_str(), newPath.c_str());
 
   if (success) {
     sleepImageChanged(newPath.c_str());
@@ -1720,6 +1720,15 @@ void CrossPointWebServer::handlePostSettings() {
   }
 
   int applied = 0;
+  if (doc["booksFolder"].is<const char*>()) {
+    if (!booksfolder::set(doc["booksFolder"].as<const char*>())) {
+      server->send(400, "text/plain", String(tr(STR_BOOKS_FOLDER)) + ": " + tr(STR_FOLDER_NOT_USABLE));
+      return;
+    }
+    doc.remove("booksFolder");
+    applied++;
+  }
+
   for (const auto& s : settings) {
     if (!s.key || s.webHidden) continue;
     if (!doc[s.key].is<JsonVariant>()) continue;

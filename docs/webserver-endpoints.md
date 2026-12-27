@@ -44,6 +44,7 @@ Response:
   "firmwareFamily": "crosspoint",
   "pluginApi": 1,
   "pluginCapabilities": "catalog.lists,catalog.notices,catalog.bundle_install,catalog.version_tracking,catalog.compatibility,catalog.item_details,catalog.encoded_item_fields,catalog.list_index_mapping",
+  "booksFolder": "/Books",
   "ip": "192.168.1.100",
   "mode": "STA",
   "rssi": -45,
@@ -57,6 +58,7 @@ Response:
 | Field | Type | Description |
 |-------|------|-------------|
 | `version` | string | Firmware version |
+| `booksFolder` | string | Folder for new books |
 | `firmwareFamily` | string | Stable compatibility family; stock CrossPoint uses `crosspoint` |
 | `pluginApi` | number | Numeric plugin API level used for catalog compatibility |
 | `pluginCapabilities` | string | Comma-separated firmware capabilities used for catalog compatibility |

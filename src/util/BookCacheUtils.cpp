@@ -3,13 +3,18 @@
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
+#include <LibraryBuilder.h>
 #include <Logging.h>
 #include <Xtc.h>
 #include <strings.h>
 
 #include <cstring>
 
+#include "BookmarkUtil.h"
 #include "ClippingStore.h"
+#include "CrossPointState.h"
+#include "RecentBooksStore.h"
+#include "sync/SyncEngine.h"
 
 namespace {
 std::string getBookCachePath(const std::string& path) {
@@ -76,4 +81,40 @@ bool removeBookFile(const std::string& path) {
     LOG_ERR("BookCache", "Failed to clear cache after deleting book: %s", cachePath.c_str());
   }
   return ClippingStore::deleteForFilePath(path, "epub");
+}
+
+bool moveBookFile(const std::string& from, const std::string& to) {
+  const std::string oldCachePath = getBookCachePath(from);
+  if (!ClippingStore::moveBook(from, to)) return false;
+
+  // The book is in place now, so a failure below only loses what it names.
+  std::string cachePath = oldCachePath;
+  if (!oldCachePath.empty() && Storage.exists(oldCachePath.c_str())) {
+    // Sections store image paths inside the old folder. Rebuilt ones restore the position.
+    const std::string sections = oldCachePath + "/sections";
+    if (Storage.exists(sections.c_str())) Storage.removeDir(sections.c_str());
+    const std::string newCachePath = getBookCachePath(to);
+    if (Storage.exists(newCachePath.c_str())) Storage.removeDir(newCachePath.c_str());
+    if (Storage.rename(oldCachePath.c_str(), newCachePath.c_str())) {
+      cachePath = newCachePath;
+    } else {
+      LOG_ERR("BookCache", "Failed to move %s -> %s", oldCachePath.c_str(), newCachePath.c_str());
+    }
+  }
+
+  const std::string oldBookmarks = BookmarkUtil::getBookmarkPath(from);
+  const std::string newBookmarks = BookmarkUtil::getBookmarkPath(to);
+  if (oldBookmarks != newBookmarks && Storage.exists(oldBookmarks.c_str()) &&
+      (Storage.exists(newBookmarks.c_str()) || !Storage.rename(oldBookmarks.c_str(), newBookmarks.c_str()))) {
+    LOG_ERR("BookCache", "Failed to move %s -> %s", oldBookmarks.c_str(), newBookmarks.c_str());
+  }
+
+  RECENT_BOOKS.updatePath(from, to, oldCachePath, cachePath);
+  syncEngine::sleepBookMoved(from, to);
+  if (APP_STATE.openEpubPath == from) {
+    APP_STATE.openEpubPath = to;
+    APP_STATE.saveToFile();
+  }
+  library::markLibraryIndexDirty();
+  return true;
 }

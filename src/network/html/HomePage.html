@@ -79,8 +79,8 @@
     <!--#include file="shared/Footer.html.inc" -->
     <script>
       const KINDS = {
-        books: { folder: 'Books', types: /\.(epub|txt|md|xtc|xtch)$/i, wrong: 'Not a supported book' },
-        apps: { folder: 'Apps', types: /\.lua$/i, wrong: 'Not an app' },
+        books: { folder: '/Books', types: /\.(epub|txt|md|xtc|xtch)$/i, wrong: 'Not a supported book' },
+        apps: { folder: '/Apps', types: /\.lua$/i, wrong: 'Not an app' },
       };
       const SHOWN = 5;
 
@@ -107,7 +107,7 @@
       }
 
       async function list(kind) {
-        const response = await fetch('/api/files?path=/' + KINDS[kind].folder);
+        const response = await fetch('/api/files?path=' + encodeURIComponent(KINDS[kind].folder));
         if (!response.ok) return;
         const files = (await response.json()).filter((f) => !f.isDirectory && KINDS[kind].types.test(f.name) && !f.name.startsWith('.'));
         const ul = document.getElementById(kind);
@@ -127,7 +127,7 @@
           const body = new FormData();
           body.append('file', file);
           const xhr = new XMLHttpRequest();
-          xhr.open('POST', '/upload?path=' + encodeURIComponent('/' + folder) + (overwrite ? '&overwrite=1' : ''));
+          xhr.open('POST', '/upload?path=' + encodeURIComponent(folder) + (overwrite ? '&overwrite=1' : ''));
           xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.floor((e.loaded / e.total) * 100)); };
           xhr.onload = () => resolve(xhr.status === 200 ? '' : xhr.responseText || 'Could not save this file');
           xhr.onerror = () => resolve('Lost the connection to the reader');
@@ -136,8 +136,10 @@
       }
 
       // The reader answers 400 when the folder is already there; the upload reports any real problem.
-      function makeFolder(name) {
-        return fetch('/mkdir', { method: 'POST', body: new URLSearchParams({ name, path: '/' }) }).catch(() => {});
+      function makeFolder(folder) {
+        const slash = folder.lastIndexOf('/');
+        const body = new URLSearchParams({ name: folder.slice(slash + 1), path: folder.slice(0, slash) || '/' });
+        return fetch('/mkdir', { method: 'POST', body }).catch(() => {});
       }
 
       // One transfer at a time: the reader handles a single upload.
@@ -279,11 +281,13 @@
         if (!response.ok) return;
         const d = await response.json();
         document.getElementById('device').textContent = 'Quindle ' + d.displayVersion;
+        KINDS.books.folder = d.booksFolder;
+        document.getElementById('all-books').href = '/files?path=' + encodeURIComponent(d.booksFolder);
       }
 
       // One request after another: the reader answers a single client at a time.
       (async () => {
-        for (const load of [() => list('books'), () => list('apps'), loadPlugins, loadDevice]) {
+        for (const load of [loadDevice, () => list('books'), () => list('apps'), loadPlugins]) {
           try { await load(); } catch (error) { console.error(error); }
         }
       })();

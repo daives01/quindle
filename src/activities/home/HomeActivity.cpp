@@ -27,6 +27,7 @@
 #include "fontIds.h"
 #include "util/BookCovers.h"
 #include "util/BookProgress.h"
+#include "util/BooksFolder.h"
 
 int HomeActivity::getMenuItemCount() const {
   if (coverGridUi) return static_cast<int>(recentBooks.size()) + COVER_TAB_COUNT + 1;  // the tabs, then the menu button
@@ -78,8 +79,7 @@ void HomeActivity::fillCoverGridFromLibrary() {
     index.close();
     GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
     library::BuildStats stats;
-    if (!library::buildLibraryIndex("/", stats, SETTINGS.libraryUseMetadata != 0) ||
-        !index.open(library::libraryIndexPath())) {
+    if (!booksfolder::buildIndex(stats) || !index.open(library::libraryIndexPath())) {
       LOG_ERR("HOME", "Cannot populate cover grid from library");
       return;
     }

@@ -1448,7 +1448,8 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
     return HttpDownloader::FILE_ERROR;
   }
 
-  const std::string folderDir = downloadDir();
+  std::string folderDir = downloadDir();
+  if (folderDir.empty()) folderDir = SETTINGS.booksFolder;
   const char* folder = folderDir.c_str();
   bool haveFolder = folder[0] != '\0';
   if (haveFolder && !Storage.exists(folder) && !Storage.mkdir(folder)) {
