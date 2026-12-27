@@ -1,6 +1,7 @@
 #include "ReadingSessionLog.h"
 
 #include <ArduinoJson.h>
+#include <BufferedFile.h>
 #include <HalClock.h>
 #include <HalStorage.h>
 #include <KOReaderCredentialStore.h>
@@ -28,6 +29,7 @@ constexpr size_t BATCH_SIZE = 20;  // server limit per request
 // Bounds one manual sync to 200 sessions when a long history is first uploaded.
 constexpr size_t MAX_BATCHES = 10;
 constexpr size_t MAX_LINE = 512;
+constexpr size_t READ_BUFFER = 2048;
 constexpr int MAX_TITLE_BYTES = 80;
 
 // Server limits; a session outside them would make the server reject its whole batch.
@@ -52,21 +54,16 @@ int utcOffsetMinutes(const time_t at) {
 // Reads the line that starts at offset, without its newline, and moves offset past it.
 // An overlong line comes back empty. Returns false, leaving offset alone, when no
 // complete line is left: the end of the log, an unfinished last line, or a read error.
-bool readLine(HalFile& file, size_t& offset, char* line, const size_t size) {
-  size_t next = offset;
-  bool overlong = false;
-  while (file.seek(next)) {
-    const int got = file.read(line, size - 1);
-    if (got <= 0) return false;
-    if (const void* newline = memchr(line, '\n', got)) {
-      const size_t length = static_cast<const char*>(newline) - line;
-      line[overlong ? 0 : length] = '\0';
-      offset = next + length + 1;
+bool readLine(serialization::BufferedFileReader& input, size_t& offset, char* line) {
+  if (input.position() != offset && !input.seek(offset)) return false;
+  size_t length = 0;
+  for (int c = input.read(); c >= 0; c = input.read()) {
+    if (c == '\n') {
+      line[length < MAX_LINE ? length : 0] = '\0';
+      offset = input.position();
       return true;
     }
-    if (static_cast<size_t>(got) < size - 1) return false;
-    overlong = true;
-    next += got;
+    if (length < MAX_LINE) line[length++] = static_cast<char>(c);
   }
   return false;
 }
@@ -142,7 +139,7 @@ bool readingSessionLog::append(const std::string& document, const std::string& b
   const size_t sizeBefore = file.size();
   // A power cut can leave an unfinished line, which would swallow this record.
   char last = '\n';
-  if (sizeBefore > 0 && file.seek(sizeBefore - 1)) file.read(&last, 1);
+  if (sizeBefore > 0 && (!file.seek(sizeBefore - 1) || file.read(&last, 1) != 1)) return false;
   if (last != '\n') {
     *--line = '\n';
     ++length;
@@ -150,9 +147,11 @@ bool readingSessionLog::append(const std::string& document, const std::string& b
   const bool written = file.write(line, length) == length;
   // A partial line would swallow the next session appended after it.
   if (!written) file.truncate(sizeBefore);
-  file.close();
-  if (!written) LOG_ERR("RSL", "Failed to append a reading session");
-  return written;
+  if (!file.close() || !written) {
+    LOG_ERR("RSL", "Failed to append a reading session");
+    return false;
+  }
+  return true;
 }
 
 int readingSessionLog::zoneMinutes(const int64_t at) { return utcOffsetMinutes(static_cast<time_t>(at)); }
@@ -160,11 +159,12 @@ int readingSessionLog::zoneMinutes(const int64_t at) { return utcOffsetMinutes(s
 void readingSessionLog::forEach(const std::function<void(const Entry&)>& visit) {
   if (!Storage.exists(LOG_PATH)) return;
   HalFile file = Storage.open(LOG_PATH);
-  const auto line = makeUniqueNoThrow<char[]>(MAX_LINE + 1);
+  const auto line = makeUniqueNoThrow<char[]>(MAX_LINE);
   if (!file || !line) return;
+  serialization::BufferedFileReader input(file, READ_BUFFER);
   JsonDocument doc;
   size_t offset = 0;
-  while (readLine(file, offset, line.get(), MAX_LINE + 1)) {
+  while (readLine(input, offset, line.get())) {
     if (line[0] == '\0' || deserializeJson(doc, line.get())) continue;
     visit({doc["start"] | int64_t{0}, doc["tz"] | 0, doc["secs"] | 0u, doc["from"] | uint16_t{0},
            doc["to"] | uint16_t{0}, doc["path"] | "", doc["title"] | ""});
@@ -199,8 +199,9 @@ bool readingSessionLog::upload(SyncRequest& sync) {
   size_t consumed = offset;  // end of the last complete line read
   JsonDocument doc;
   // On the heap: the loop task's stack is small and TLS runs below this frame.
-  const auto lineBuffer = makeUniqueNoThrow<char[]>(MAX_LINE + 1);
+  const auto lineBuffer = makeUniqueNoThrow<char[]>(MAX_LINE);
   if (!lineBuffer) return false;
+  serialization::BufferedFileReader input(file, READ_BUFFER);
   char* const line = lineBuffer.get();
   char sessionId[40];
 
@@ -215,7 +216,7 @@ bool readingSessionLog::upload(SyncRequest& sync) {
     bool endOfLog = false;
     while (count < BATCH_SIZE) {
       const size_t lineStart = consumed;
-      if (!readLine(file, consumed, line, MAX_LINE + 1)) {
+      if (!readLine(input, consumed, line)) {
         endOfLog = true;
         break;
       }
@@ -225,6 +226,10 @@ bool readingSessionLog::upload(SyncRequest& sync) {
       const int64_t start = entry["start"] | static_cast<int64_t>(0);
       const uint32_t seconds = entry["secs"] | static_cast<uint32_t>(0);
       const bool chipLine = (entry["clk"] | 0) == 1;
+      if (!isDocumentId(document) || start < MIN_START || seconds < MIN_SECONDS || seconds > MAX_SECONDS ||
+          start > INT64_MAX - seconds) {
+        continue;
+      }
       if (chipLine && !chipReadable && now > 0 && start + seconds > now + MAX_FUTURE_SECONDS) {
         // Ahead of the trusted clock only because the chip that stamped it can't be read now:
         // wait for the chip instead of dropping the session. Later sessions wait behind it.
@@ -233,8 +238,7 @@ bool readingSessionLog::upload(SyncRequest& sync) {
         break;
       }
       // A session dated in the future was measured with a wrong clock; it stays in the log only.
-      if (!isDocumentId(document) || start < MIN_START || seconds < MIN_SECONDS || seconds > MAX_SECONDS ||
-          (now > 0 && start + seconds > now + MAX_FUTURE_SECONDS) ||
+      if ((now > 0 && start + seconds > now + MAX_FUTURE_SECONDS) ||
           std::find(starts, starts + count, start) != starts + count) {
         continue;
       }

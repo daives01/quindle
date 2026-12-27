@@ -210,6 +210,25 @@ void engineGatesEveryUpload() {
   syncCredentials.enabled = true;
 }
 
+void scanSessionLog() {
+  fake::reset();
+  const std::string row = R"({"start":1700000000,"secs":60,"title":"A title","path":"/book.epub"})";
+  std::string log;
+  for (int i = 0; i < 200; ++i) log += row + "\n";
+  log += row + std::string(511 - row.size(), ' ') + "\n";  // longest valid line
+  log += row + std::string(3000, ' ') + "\n";              // overlong, even across buffers
+  log += "bad json\n" + row + "\n" + row;                  // ignore the unfinished last record
+  fake::add("/.crosspoint/reading_sessions.jsonl", log);
+  fake::resetIoCounters();
+  int count = 0;
+  readingSessionLog::forEach([&](const readingSessionLog::Entry& entry) {
+    assert(entry.seconds == 60 && entry.path == std::string(book) && entry.title == std::string("A title"));
+    ++count;
+  });
+  assert(count == 202);
+  assert(fake::seeks == 0 && fake::reads <= log.size() / 512 + 2);
+}
+
 void sessionsUploadOnce() {
   fake::reset();
   uploads.clear();
@@ -281,6 +300,10 @@ void sessionsUploadOnce() {
   auto& bytes = fake::files["/.crosspoint/reading_sessions.jsonl"]->bytes;
   const char cut[] = "{\"doc\":\"";
   bytes.insert(bytes.end(), cut, cut + sizeof(cut) - 1);
+  const auto before = bytes.size();
+  fake::failRead = 0;
+  assert(!readingSessionLog::append(document, book, "Failed tail read", 1700200000, false, 45, 0, 0));
+  assert(bytes.size() == before);
   assert(readingSessionLog::append(document, book, "After the cut", 1700200000, false, 45, 0, 0));
   uploads.clear();
   assert(readingSessionLog::upload(sync));
@@ -389,6 +412,7 @@ int main() {
   localDeletionIsRemembered();
   bookmarksMerge();
   engineGatesEveryUpload();
+  scanSessionLog();
   sessionsUploadOnce();
   summaryIsCutOnCharacterBoundary();
   puts("Sync extension tests passed");
