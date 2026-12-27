@@ -10,6 +10,7 @@
 #include <Xtc.h>
 
 #include <algorithm>
+#include <mutex>
 #include <vector>
 
 #include "components/UITheme.h"
@@ -18,9 +19,19 @@ namespace book_covers {
 namespace {
 constexpr const char* CACHE_ROOT = "/.crosspoint";
 
+// The Library makes covers in the background while it draws.
+std::mutex failuresMutex;
 std::vector<std::string> failures;
 
-bool failed(const std::string& path) { return std::find(failures.begin(), failures.end(), path) != failures.end(); }
+bool failed(const std::string& path) {
+  std::lock_guard<std::mutex> lock(failuresMutex);
+  return std::find(failures.begin(), failures.end(), path) != failures.end();
+}
+
+void rememberFailure(const std::string& path) {
+  std::lock_guard<std::mutex> lock(failuresMutex);
+  failures.push_back(path);
+}
 }  // namespace
 
 // EPUB and XTC objects are too large for the task stack. Their constructors only derive cache paths.
@@ -41,7 +52,7 @@ State thumbState(const std::string& bookPath, const int height) {
   if (path.empty()) return State::None;
   if (Storage.exists(UITheme::getCoverThumbPath(path, height).c_str())) return State::Ready;
   if (Txt::isTxtOrMd(bookPath) && Txt::findCompanionCoverImage(bookPath).empty()) {
-    failures.push_back(bookPath);
+    rememberFailure(bookPath);
     return State::None;
   }
   return State::Missing;
@@ -70,7 +81,7 @@ bool makeThumb(const std::string& bookPath, const int height) {
     }
     made = xtc->load() && xtc->generateThumbBmp(height);
   }
-  if (!made) failures.push_back(bookPath);
+  if (!made) rememberFailure(bookPath);
   return made;
 }
 

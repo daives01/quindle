@@ -20,6 +20,7 @@
 //     index untouched rather than a half-written one.
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -66,7 +67,9 @@ struct BuildStats {
 // book over its filename. It reads an existing cache when available; otherwise
 // it stops the normal EPUB parser at the end of <metadata>, before the manifest,
 // without building the reader's spine, TOC, CSS, or section caches.
-bool buildLibraryIndex(const char* rootPath, BuildStats& stats, bool readMetadata = false);
+// `onBook` is called with the number of books found so far.
+bool buildLibraryIndex(const char* rootPath, BuildStats& stats, bool readMetadata = false,
+                       const std::function<void(uint16_t)>& onBook = {});
 
 // Live index path, shared by the builder and activity.
 const char* libraryIndexPath();

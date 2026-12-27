@@ -77,9 +77,8 @@ void HomeActivity::fillCoverGridFromLibrary() {
   auto& record = reader->record;
   if (!index.open(library::libraryIndexPath())) {
     index.close();
-    GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
     library::BuildStats stats;
-    if (!booksfolder::buildIndex(stats) || !index.open(library::libraryIndexPath())) {
+    if (!booksfolder::buildIndex(renderer, stats) || !index.open(library::libraryIndexPath())) {
       LOG_ERR("HOME", "Cannot populate cover grid from library");
       return;
     }

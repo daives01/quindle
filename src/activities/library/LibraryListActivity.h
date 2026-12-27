@@ -3,6 +3,7 @@
 #include <LibraryIndexFile.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -12,6 +13,7 @@
 #include "activities/UiTabListActivity.h"
 #include "components/HomeCoverCache.h"
 #include "components/OptionPopup.h"
+#include "util/BackgroundTask.h"
 
 // One Library screen: every indexed book on the card shown by recency, title,
 // author, or series. The Recent shelf orders by file modification time (when a book
@@ -75,9 +77,8 @@ class LibraryListActivity final : public UiTabListActivity {
   static constexpr freeink::ui::ActionId ACTION_BACK = ACTION_SEARCH + 1;
   static constexpr freeink::ui::ActionId ACTION_VIEW = ACTION_BACK + 1;
 
-  // Walk the card and write a fresh index. Blocking, with a popup: at ~70 books
-  // it is well under a second, and it only runs when the index is missing or the
-  // user asks.
+  // Walk the card and write a fresh index. Blocking, with a popup that counts the
+  // books. Only new and changed books are read.
   bool rebuildIndex();
 
   // Input
@@ -116,7 +117,7 @@ class LibraryListActivity final : public UiTabListActivity {
   void toggleView();
   void buildGrid(UiScreen& screen);
   bool turnGridPage(int direction);
-  // Makes one missing cover of the page on screen, so input is handled between covers.
+  // Makes the missing covers of the page on screen, then of the next page, in the background.
   void makeNextCover();
 
   // Data
@@ -228,4 +229,8 @@ class LibraryListActivity final : public UiTabListActivity {
   // The next cell to check for a missing cover, and covers made since the last repaint.
   int gridNextCell = 0;
   int gridNewCovers = 0;
+  bool gridLoading = false;  // covers of this page are still to come
+  std::string coverBook;     // the book coverTask works on; empty when idle
+  std::atomic<bool> coverMade{false};
+  BackgroundTask coverTask;  // last: it stops before anything it uses goes away
 };

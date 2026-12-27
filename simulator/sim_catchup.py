@@ -117,6 +117,30 @@ def main(env):
         / "src"
     )
 
+    # Cover thumbnails are decoded from memory, and the clock asks two time servers.
+    patch(
+        src / "JPEGDEC.h",
+        "  void close() { image_ = simulator_image::DecodedImage{}; }",
+        "  int openRAM(uint8_t *data, int size, JPEG_DRAW_CALLBACK drawCb) {\n"
+        "    image_ = simulator_image::DecodedImage{};\n"
+        "    drawCb_ = drawCb;\n"
+        "    lastError_ = 0;\n"
+        "    if (simulator_image::decodeImageBytes(data, static_cast<size_t>(size), 1, image_)) return 1;\n"
+        "    lastError_ = -1;\n"
+        "    return 0;\n"
+        "  }\n"
+        "  void close() { image_ = simulator_image::DecodedImage{}; }",
+        "JPEGDEC::openRAM",
+        marker="openRAM",
+    )
+    patch(
+        src / "Arduino.h",
+        "inline void configTzTime(const char *, const char *) {}",
+        "inline void configTzTime(const char *, const char *, const char * = nullptr) {}",
+        "configTzTime with a second server",
+        marker="configTzTime(const char *, const char *, const char *",
+    )
+
     # HalStorage has no way to add to an existing file: openFileForWrite carries
     # O_TRUNC on both the device and here. lib/hal gained openFileForAppend for the
     # xkcd pack, which grows by a few records when the device fetches the comics

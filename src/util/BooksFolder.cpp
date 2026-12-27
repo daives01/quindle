@@ -1,12 +1,15 @@
 #include "BooksFolder.h"
 
+#include <Arduino.h>
 #include <HalStorage.h>
+#include <I18n.h>
 #include <LibraryBuilder.h>
 #include <Logging.h>
 
 #include <cstring>
 
 #include "CrossPointSettings.h"
+#include "components/UITheme.h"
 
 namespace booksfolder {
 namespace {
@@ -40,9 +43,20 @@ std::string forNewBooks() {
   return ensure(folder) ? folder : "";
 }
 
-bool buildIndex(library::BuildStats& stats) {
+bool buildIndex(GfxRenderer& renderer, library::BuildStats& stats) {
+  constexpr unsigned long COUNT_INTERVAL_MS = 2000;  // each count is a screen refresh
+  GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
+  unsigned long shownAt = millis();
+  const auto showCount = [&](const uint16_t books) {
+    if (millis() - shownAt < COUNT_INTERVAL_MS) return;
+    char text[64];
+    snprintf(text, sizeof(text), "%s %u", tr(STR_LIBRARY_REBUILDING), static_cast<unsigned>(books));
+    GUI.drawPopup(renderer, text);
+    shownAt = millis();
+  };
   const bool chosen = SETTINGS.booksFolder[0] && ensure(SETTINGS.booksFolder);
-  return library::buildLibraryIndex(chosen ? SETTINGS.booksFolder : "/", stats, SETTINGS.libraryUseMetadata != 0);
+  return library::buildLibraryIndex(chosen ? SETTINGS.booksFolder : "/", stats, SETTINGS.libraryUseMetadata != 0,
+                                    showCount);
 }
 
 }  // namespace booksfolder

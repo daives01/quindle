@@ -123,7 +123,6 @@ void LibraryListActivity::onEnter() {
                              index.header().metadataEnabled != readMetadata;
   if (rebuildNeeded) {
     index.close();
-    GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
     rebuildIndex();
     if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot open library index");
   }
@@ -140,13 +139,15 @@ void LibraryListActivity::onEnter() {
 }
 
 void LibraryListActivity::onExit() {
+  coverTask.stop();
   index.close();
   Activity::onExit();
 }
 
 bool LibraryListActivity::rebuildIndex() {
+  coverTask.stop();
   library::BuildStats stats;
-  const bool ok = booksfolder::buildIndex(stats);
+  const bool ok = booksfolder::buildIndex(renderer, stats);
   if (!ok) {
     LOG_ERR("LIB", "index build failed");
     return false;
@@ -371,7 +372,6 @@ void LibraryListActivity::swipeDelete(const int entry) {
 // the filter) around it.
 void LibraryListActivity::promptRebuildIndex() {
   RenderLock lock(*this);
-  GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
   index.close();
   rebuildIndex();
   if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot open library index");
@@ -463,10 +463,10 @@ void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const 
       // rebuild.
       RenderLock lock(*this);
       if (!result.isCancelled) {
+        coverTask.stop();  // it may be reading this book
         LOG_DBG("LIB", "deleting %s", path.c_str());
         if (!removeBookFile(path)) LOG_ERR("LIB", "cannot delete %s", path.c_str());
         RECENT_BOOKS.removeByPath(path);  // saves on removal
-        GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
         rebuildIndex();
       }
       if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
@@ -947,28 +947,40 @@ void LibraryListActivity::loop() {
 }
 
 void LibraryListActivity::makeNextCover() {
-  if (!gridView() || optionPopup.isActive() || gridNextCell >= gridCells) return;
-  RenderLock lock(*this);
-  while (gridNextCell < gridCells) {
-    const int cell = gridNextCell++;
-    const std::string& book = gridBooks[cell];
-    if (book.empty() || book_covers::thumbState(book, gridThumbHeight) != book_covers::State::Missing) continue;
-    // The index and the book reader do not share the card.
-    index.close();
-    const bool made = book_covers::makeThumb(book, gridThumbHeight);
-    if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
-    if (made) {
+  if (coverTask.running()) return;
+  if (!coverBook.empty()) {
+    RenderLock lock(*this);
+    for (int cell = 0; coverMade && cell < gridCells; ++cell) {
+      if (gridBooks[cell] != coverBook) continue;
       gridHasThumb[cell] = true;
       gridCovers.invalidate(cell);
       ++gridNewCovers;
     }
-    break;
+    coverBook.clear();
   }
-  // One refresh for each row of covers, not for each cover.
-  if (gridNewCovers >= gridColumns || (gridNewCovers > 0 && gridNextCell >= gridCells)) {
+  if (!gridView() || optionPopup.isActive() || gridNextCell >= 2 * gridCells) return;
+  RenderLock lock(*this);
+  std::string book;
+  while (gridNextCell < 2 * gridCells && book.empty()) {
+    const int cell = gridNextCell++;
+    if (cell < gridCells) {
+      book = gridBooks[cell];
+    } else if (const int entry = activeNav().top + cell; entry >= listCount() || !pathFor(entry, book)) {
+      book.clear();
+    }
+    if (!book.empty() && book_covers::thumbState(book, gridThumbHeight) != book_covers::State::Missing) book.clear();
+  }
+  // One refresh for each row of covers, not for each cover. The last one also removes the loading text.
+  const bool pageDone = book.empty() || gridNextCell > gridCells;
+  if (gridNewCovers >= gridColumns || (pageDone && (gridLoading || gridNewCovers > 0))) {
     gridNewCovers = 0;
     requestUpdate();
   }
+  if (book.empty()) return;
+  coverBook = std::move(book);
+  coverMade = false;
+  const auto work = [this, height = gridThumbHeight] { coverMade = book_covers::makeThumb(coverBook, height); };
+  if (!coverTask.start(work)) coverBook.clear();
 }
 
 void LibraryListActivity::buildGrid(UiScreen& screen) {
@@ -1016,7 +1028,14 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
     }
     const std::string thumb = path.empty() ? std::string() : book_covers::thumbTemplate(path);
     gridThumbs[cell] = thumb.empty() ? thumb : UITheme::getCoverThumbPath(thumb, thumbHeight);
-    if (changed) gridHasThumb[cell] = !gridThumbs[cell].empty() && Storage.exists(gridThumbs[cell].c_str());
+    // The cover being made now may already exist as an unfinished file.
+    const bool making = !path.empty() && path == coverBook;
+    if (changed) {
+      gridHasThumb[cell] = !making && !gridThumbs[cell].empty() && Storage.exists(gridThumbs[cell].c_str());
+    }
+    if (!path.empty() && !gridHasThumb[cell]) {
+      gridLoading |= making || book_covers::thumbState(path, thumbHeight) == book_covers::State::Missing;
+    }
   }
 
   fui::CoverGridProps grid;
@@ -1240,6 +1259,7 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
 }
 
 void LibraryListActivity::buildScreen(UiScreen& screen) {
+  gridLoading = false;
   const auto& metrics = UITheme::getInstance().getMetrics();
   // The position readout owns the line above the hints; rows must not overlap
   // it.
@@ -1303,9 +1323,11 @@ const char* LibraryListActivity::headerTitle() const {
 }
 
 void LibraryListActivity::drawHoldHelp() const {
-  if (mappedInput.hasTouch() || groupsCollapsed) return;
+  if (!gridLoading && (mappedInput.hasTouch() || groupsCollapsed)) return;
   const char* help = nullptr;
-  if (tabsFocused() && !degraded)
+  if (gridLoading)
+    help = tr(STR_LIBRARY_LOADING_COVERS);
+  else if (tabsFocused() && !degraded)
     help = tr(STR_LIBRARY_HOLD_SORT);
   else if (!tabsFocused() && isRecentSort(sortOrder) && listCount() > 0)
     help = tr(STR_LIBRARY_HOLD_OPTIONS);  // recent rows: hold opens the row menu

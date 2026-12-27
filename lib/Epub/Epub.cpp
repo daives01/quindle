@@ -5,6 +5,7 @@
 #include <GifImageLayout.h>
 #include <GifLimitedWriter.h>
 #include <GifToBmpConverter.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <JpegToBmpConverter.h>
 #include <Logging.h>
@@ -1107,11 +1108,17 @@ bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHre
 
   if (FsHelpers::hasJpgExtension(coverImageHref)) {
     LOG_DBG("EBP", "Generating thumb BMP from JPG cover image");
+    // Unpacking in PSRAM saves writing the image to the card and reading it back.
+    // The room is for the packed image, the image and what others use meanwhile.
+    std::unique_ptr<uint8_t, decltype(&free)> jpeg(nullptr, &free);
+    size_t jpegSize = 0;
+    if (getItemSize(coverImageHref, &jpegSize) && HalMemory::getPsramHeap().largestBlockBytes / 3 > jpegSize) {
+      jpeg.reset(readItemContentsToBytes(coverImageHref, &jpegSize));
+    }
     const auto coverJpgTempPath = getCachePath() + "/.cover.jpg";
-    if (!extractItemToFile(coverImageHref, coverJpgTempPath)) return false;
-
     HalFile coverJpg;
-    if (!Storage.openFileForRead("EBP", coverJpgTempPath, coverJpg)) {
+    if (!jpeg && (!extractItemToFile(coverImageHref, coverJpgTempPath) ||
+                  !Storage.openFileForRead("EBP", coverJpgTempPath, coverJpg))) {
       return false;
     }
 
@@ -1123,12 +1130,16 @@ bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHre
     // Generate 1-bit BMP for fast home screen rendering (no gray passes needed)
     int THUMB_TARGET_WIDTH = height * 0.6;
     int THUMB_TARGET_HEIGHT = height;
-    const bool success = JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(coverJpg, thumbBmp, THUMB_TARGET_WIDTH,
-                                                                             THUMB_TARGET_HEIGHT);
+    const bool success = jpeg ? JpegToBmpConverter::jpegDataTo1BitBmpStreamWithSize(
+                                    jpeg.get(), jpegSize, thumbBmp, THUMB_TARGET_WIDTH, THUMB_TARGET_HEIGHT)
+                              : JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(
+                                    coverJpg, thumbBmp, THUMB_TARGET_WIDTH, THUMB_TARGET_HEIGHT);
     // Explicitly close() files before calling Storage.remove()
-    coverJpg.close();
     thumbBmp.close();
-    Storage.remove(coverJpgTempPath.c_str());
+    if (!jpeg) {
+      coverJpg.close();
+      Storage.remove(coverJpgTempPath.c_str());
+    }
 
     if (!success) {
       LOG_ERR("EBP", "Failed to generate thumb BMP from JPG cover image");

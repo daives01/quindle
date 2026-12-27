@@ -2,6 +2,8 @@
 
 #include <string>
 
+class GfxRenderer;
+
 namespace library {
 struct BuildStats;
 }
@@ -18,7 +20,7 @@ bool set(const std::string& folder);
 // Folder for a new book, without a trailing slash; created when missing.
 std::string forNewBooks();
 
-// Rebuilds the Library index from the folder.
-bool buildIndex(library::BuildStats& stats);
+// Rebuilds the Library index from the folder. A popup counts the books. Call it with the RenderLock held.
+bool buildIndex(GfxRenderer& renderer, library::BuildStats& stats);
 
 }  // namespace booksfolder

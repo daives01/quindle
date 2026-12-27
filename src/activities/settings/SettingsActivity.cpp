@@ -701,9 +701,8 @@ void SettingsActivity::refreshLibrary() {
   // Blocking, like the Library screen's own rebuild: the walk needs the
   // card to itself, so the render task stays locked out.
   RenderLock lock;
-  GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
   library::BuildStats stats;
-  const bool ok = booksfolder::buildIndex(stats);
+  const bool ok = booksfolder::buildIndex(renderer, stats);
   if (!ok) LOG_ERR("SET", "library index build failed");
   GUI.drawPopup(renderer, ok ? tr(STR_LIBRARY_REBUILD_DONE) : tr(STR_LIBRARY_REBUILD_FAILED));
   delay(1000);

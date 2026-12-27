@@ -237,6 +237,21 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
 
 }  // namespace
 
+bool JpegToBmpConverter::jpegDataTo1BitBmpStreamWithSize(uint8_t* jpegData, const size_t size, Print& bmpOut,
+                                                         const int targetMaxWidth, const int targetMaxHeight) {
+  const auto jpeg = makeUniqueNoThrow<JPEGDEC>();
+  if (!jpeg) {
+    LOG_ERR("JPG", "OOM: JPEG decoder");
+    return false;
+  }
+  if (jpeg->openRAM(jpegData, static_cast<int>(size), bmpDrawCallback) != 1) {
+    LOG_ERR("JPG", "JPEG open failed (err=%d)", jpeg->getLastError());
+    return false;
+  }
+  return convert(*jpeg, bmpOut, targetMaxWidth, targetMaxHeight, /*oneBit=*/true, /*crop=*/true,
+                 /*originalThresholds=*/false);
+}
+
 // Internal implementation with configurable target size and bit depth
 bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& bmpOut, int targetWidth,
                                                      int targetHeight, bool oneBit, bool crop,
@@ -256,26 +271,22 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
     return false;
   }
 
-  int rc = jpeg->open("", bmpJpegOpen, bmpJpegClose, bmpJpegRead, bmpJpegSeek, bmpDrawCallback);
+  const int rc = jpeg->open("", bmpJpegOpen, bmpJpegClose, bmpJpegRead, bmpJpegSeek, bmpDrawCallback);
   if (rc != 1) {
     LOG_ERR("JPG", "JPEG open failed (err=%d)", jpeg->getLastError());
     return false;
   }
+  return convert(*jpeg, bmpOut, targetWidth, targetHeight, oneBit, crop, originalThresholds);
+}
 
-  const ScopedCleanup cleanup{[&jpeg]() { jpeg->close(); }};
+bool JpegToBmpConverter::convert(JPEGDEC& jpeg, Print& bmpOut, const int targetWidth, const int targetHeight,
+                                 const bool oneBit, const bool crop, const bool originalThresholds) {
+  const ScopedCleanup cleanup{[&jpeg]() { jpeg.close(); }};
 
-  const int srcWidth = jpeg->getWidth();
-  const int srcHeight = jpeg->getHeight();
-  const bool progressiveDecode = (jpeg->getJPEGType() == JPEG_MODE_PROGRESSIVE);
-  // JPEGDEC forces progressive streams to JPEG_SCALE_EIGHTH in DecodeJPEG,
-  // so callback coordinates and MCU buffering must use the reduced decode grid.
-  const int decodedSrcWidth = progressiveDecode ? ((srcWidth + 7) >> 3) : srcWidth;
-  const int decodedSrcHeight = progressiveDecode ? ((srcHeight + 7) >> 3) : srcHeight;
-
+  const int srcWidth = jpeg.getWidth();
+  const int srcHeight = jpeg.getHeight();
+  const bool progressiveDecode = (jpeg.getJPEGType() == JPEG_MODE_PROGRESSIVE);
   LOG_DBG("JPG", "JPEG dimensions: %dx%d", srcWidth, srcHeight);
-  if (progressiveDecode) {
-    LOG_DBG("JPG", "Progressive JPEG decode uses 1/8 source: %dx%d", decodedSrcWidth, decodedSrcHeight);
-  }
 
   constexpr int MAX_IMAGE_WIDTH = 2048;
   constexpr int MAX_IMAGE_HEIGHT = 3072;
@@ -286,13 +297,26 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
     return false;
   }
 
-  int outWidth;
-  int outHeight;
-  if (targetWidth <= 0 || targetHeight <= 0) {
+  const bool keepSize = targetWidth <= 0 || targetHeight <= 0;
+  int outWidth = 0;
+  int outHeight = 0;
+  if (!keepSize && !calculateBmpOutputSize(srcWidth, srcHeight, targetWidth, targetHeight, crop, outWidth, outHeight)) {
+    return false;
+  }
+  // A small thumbnail loses nothing from a quarter-size decode, which skips most of the work.
+  const bool quarterDecode =
+      oneBit && !keepSize && !progressiveDecode && outWidth * 4 <= srcWidth && outHeight * 4 <= srcHeight;
+  // JPEGDEC forces progressive streams to JPEG_SCALE_EIGHTH in DecodeJPEG,
+  // so callback coordinates and MCU buffering must use the reduced decode grid.
+  const int decodeShift = progressiveDecode ? 3 : quarterDecode ? 2 : 0;
+  const int decodedSrcWidth = (srcWidth + (1 << decodeShift) - 1) >> decodeShift;
+  const int decodedSrcHeight = (srcHeight + (1 << decodeShift) - 1) >> decodeShift;
+  if (progressiveDecode) {
+    LOG_DBG("JPG", "Progressive JPEG decode uses 1/8 source: %dx%d", decodedSrcWidth, decodedSrcHeight);
+  }
+  if (keepSize) {
     outWidth = decodedSrcWidth;
     outHeight = decodedSrcHeight;
-  } else if (!calculateBmpOutputSize(srcWidth, srcHeight, targetWidth, targetHeight, crop, outWidth, outHeight)) {
-    return false;
   }
 
   const int scaleSrcWidth = decodedSrcWidth;
@@ -343,17 +367,17 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
             outHeight, static_cast<unsigned>(smoothRowsBytes));
   }
 
-  jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
-  jpeg->setUserPointer(&ctx);
+  jpeg.setPixelType(EIGHT_BIT_GRAYSCALE);
+  jpeg.setUserPointer(&ctx);
 
-  rc = jpeg->decode(0, 0, 0);
+  const int rc = jpeg.decode(0, 0, quarterDecode ? JPEG_SCALE_QUARTER : 0);
 
   if (rc == 1 && ctx.smoothUpscale && !ctx.error) {
     finishSmoothUpscale(&ctx);
   }
 
   if (rc != 1 || ctx.error) {
-    LOG_ERR("JPG", "JPEG decode failed (rc=%d, err=%d)", rc, jpeg->getLastError());
+    LOG_ERR("JPG", "JPEG decode failed (rc=%d, err=%d)", rc, jpeg.getLastError());
     return false;
   }
 
