@@ -275,7 +275,7 @@ int PuzzleActivity::keyAt(const Board& g, const Tap& tap) const {
 }
 
 void PuzzleActivity::syncShown() {
-  if (!painted) return;
+  if (!painted || display.passesPending()) return;
   memcpy(shownTools, game.frame.tools, sizeof(shownTools));
   newScreen = false;
 }
@@ -543,7 +543,11 @@ void PuzzleActivity::render(RenderLock&&) {
   }
   const bool clean = ready && !menu && drawsUntilClean == 0;
   if (ready && !menu) drawsUntilClean = clean ? CLEAN_EVERY : drawsUntilClean - 1;
-  renderer.displayBuffer(clean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+  if (clean || !ready || menu) {
+    renderer.displayBuffer(clean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+  } else {
+    renderer.displayInPasses();
+  }
   painted = true;
 }
 #endif

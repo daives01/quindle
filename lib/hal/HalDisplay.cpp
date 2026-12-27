@@ -13,6 +13,10 @@ HalDisplay::~HalDisplay() {}
 HalDisplay::Controller HalDisplay::getController() const { return BoardConfig::ACTIVE.displayController; }
 
 void HalDisplay::begin(bool seamless) {
+  endTyping();
+  graysPromised = textStaged = textPage = baselineStale = false;
+  // Both UltraChip controllers take 20 MHz; the SDK's profile is shared with slower parts.
+  if (BoardConfig::isX4Pro() && getController() != Controller::SSD1677) BoardConfig::ACTIVE.displaySpiHz = 20000000;
   // Set X3-specific panel mode before initializing.
   if (gpio.deviceIsX3()) {
     einkDisplay.setDisplayX3();
@@ -55,14 +59,42 @@ EInkDisplay::RefreshMode convertRefreshMode(HalDisplay::RefreshMode mode) {
 }
 
 void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen) {
+  endTyping();
+  restoreBaseline();
   if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
     einkDisplay.requestResync(1);
   }
 
   einkDisplay.displayBuffer(convertRefreshMode(mode), turnOffScreen);
+  plainFrame = !turnOffScreen;
+}
+
+bool HalDisplay::beginTyping() {
+  return plainFrame && typingRefresh.begin(einkDisplay.getFrameBuffer(), einkDisplay.isInverted());
+}
+
+bool HalDisplay::typingPass() { return typingRefresh.start(einkDisplay.getFrameBuffer()); }
+
+bool HalDisplay::displayInPasses() {
+  if (!typing()) return false;
+  pending = true;
+  continuePasses();
+  return true;
+}
+
+void HalDisplay::continuePasses() {
+  if (pending && !typingBusy()) pending = typingPass();
+}
+
+void HalDisplay::endTyping() {
+  pending = false;
+  plainFrame = false;
+  typingRefresh.end(einkDisplay.getFrameBuffer());
 }
 
 void HalDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen) {
+  endTyping();
+  restoreBaseline();
   // X4 UC8279 limits the scan. UC8179 Pro/Classic and A4 hold unchanged pixels.
   const auto controller = getController();
   if ((controller == Controller::UC8279 && !gpio.deviceIsX3()) ||
@@ -75,6 +107,8 @@ void HalDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, b
 }
 
 void HalDisplay::displayBufferAsync(HalDisplay::RefreshMode mode) {
+  endTyping();
+  restoreBaseline();
   if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
     einkDisplay.requestResync(1);
   }
@@ -90,26 +124,44 @@ HalDisplay::GrayscaleCapabilities HalDisplay::grayscaleCapabilities(GrayscaleMod
   return einkDisplay.grayscaleCapabilities(mode);
 }
 
-void HalDisplay::setInverted(bool inverted) { einkDisplay.setInverted(inverted); }
+void HalDisplay::setInverted(bool inverted) {
+  if (inverted != einkDisplay.isInverted()) {
+    endTyping();
+    restoreBaseline();
+  }
+  einkDisplay.setInverted(inverted);
+}
 
 bool HalDisplay::isInverted() const { return einkDisplay.isInverted(); }
 
-void HalDisplay::deepSleep() { einkDisplay.deepSleep(); }
+void HalDisplay::deepSleep() {
+  endTyping();
+  restoreBaseline();
+  einkDisplay.deepSleep();
+}
 
 void HalDisplay::controllerIdle() { einkDisplay.controllerIdle(); }
 
 uint8_t* HalDisplay::getFrameBuffer() const { return einkDisplay.getFrameBuffer(); }
 
-uint8_t* HalDisplay::lendFrameBufferStorage(uint32_t* sizeOut) { return einkDisplay.lendBuildStorage(sizeOut); }
+uint8_t* HalDisplay::lendFrameBufferStorage(uint32_t* sizeOut) {
+  endTyping();
+  restoreBaseline();
+  return einkDisplay.lendBuildStorage(sizeOut);
+}
 
 void HalDisplay::returnFrameBufferStorage() { einkDisplay.returnBuildStorage(); }
 
 bool HalDisplay::displayGrayscaleBase(GrayscaleMode mode, RefreshMode fallback, bool turnOffScreen) {
+  endTyping();
+  stageTextPage(mode);
   if (gpio.deviceIsX3() && fallback == HALF_REFRESH) einkDisplay.requestResync();
   return einkDisplay.displayGrayscaleBase(mode, static_cast<EInkDisplay::RefreshMode>(fallback), turnOffScreen);
 }
 
 void HalDisplay::displayGrayscaleBase(RefreshMode fallback, bool turnOffScreen) {
+  endTyping();
+  stageTextPage(GrayscaleMode::Overlay);
   // X3: a HALF fallback means the caller wants a clean base (e.g. the sleep
   // cover, a full-screen swap from arbitrary prior content). Without this, the
   // X3 grayscale base takes its gentle differential happy path and the prior
@@ -134,9 +186,41 @@ void HalDisplay::copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer) { einkDisplay
 
 void HalDisplay::copyGrayscaleMsbBuffers(const uint8_t* msbBuffer) { einkDisplay.copyGrayscaleMsbBuffers(msbBuffer); }
 
-void HalDisplay::cleanupGrayscaleBuffers(const uint8_t* bwBuffer) { einkDisplay.cleanupGrayscaleBuffers(bwBuffer); }
+void HalDisplay::cleanupGrayscaleBuffers(const uint8_t* bwBuffer) {
+  if (textPage) {
+    baselineStale = true;
+    return;
+  }
+  einkDisplay.cleanupGrayscaleBuffers(bwBuffer);
+}
 
-void HalDisplay::displayGrayBuffer(bool turnOffScreen) { einkDisplay.displayGrayBuffer(turnOffScreen); }
+void HalDisplay::restoreBaseline() {
+  graysPromised = textStaged = textPage = false;
+  if (!baselineStale) return;
+  baselineStale = false;
+  // The driver restores the page from its own copy, whatever the framebuffer holds by now.
+  einkDisplay.cleanupGrayscaleBuffers(einkDisplay.getFrameBuffer());
+}
+
+// Only the X4 Pro's UC8279 driver is known to need nothing of the page before when it shows text.
+void HalDisplay::stageTextPage(const GrayscaleMode mode) {
+  const bool complete = graysPromised;
+  graysPromised = false;
+  // After a polarity change the driver shows one page another way; supportsAsyncRefresh() tells.
+  if (complete && supportsAsyncRefresh() && mode == GrayscaleMode::Overlay && BoardConfig::isX4Pro() &&
+      getController() == Controller::UC8279 && grayscaleCapabilities().base == GrayscaleBase::Combined) {
+    textStaged = true;
+    textPage = false;
+  } else {
+    restoreBaseline();
+  }
+}
+
+void HalDisplay::displayGrayBuffer(bool turnOffScreen) {
+  einkDisplay.displayGrayBuffer(turnOffScreen);
+  textPage = textStaged;
+  if (textPage) baselineStale = false;
+}
 
 void HalDisplay::writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* rows, uint16_t yStart, uint16_t numRows) {
   einkDisplay.writeGrayscalePlaneStrip(lsbPlane ? EInkDisplay::GRAY_PLANE_LSB : EInkDisplay::GRAY_PLANE_MSB, rows,

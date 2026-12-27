@@ -7,6 +7,7 @@
 #include <XteinkDetect.h>
 #include <esp_sleep.h>
 
+#include <algorithm>
 #include <atomic>
 
 #if FREEINK_DEVICE_LILYGO
@@ -282,6 +283,23 @@ bool HalGPIO::isTouchHeldAt(float& nx, float& ny) const {
   }
 #endif
   return inputMgr.isTouchHeldAt(nx, ny);
+}
+
+uint8_t HalGPIO::touchContacts(float (&nx)[4], float (&ny)[4]) const {
+#ifdef CROSSPOINT_SERIAL_TEST_HOOKS
+  if (tapPhase != 0) return isTouchHeldAt(nx[0], ny[0]) ? 1 : 0;
+#endif
+  if (!inputMgr.supportsMultiTouch()) return isTouchHeldAt(nx[0], ny[0]) ? 1 : 0;
+  const auto& touch = BoardConfig::ACTIVE.touch;
+  const float width = std::max(1, touch.rawMaxX - touch.rawMinX);
+  const float height = std::max(1, touch.rawMaxY - touch.rawMinY);
+  const auto snapshot = inputMgr.getTouchSnapshot();
+  const uint8_t count = std::min<uint8_t>(snapshot.count, 4);
+  for (uint8_t i = 0; i < count; i++) {
+    nx[i] = std::min(1.0f, snapshot.points[i].point.x / width);
+    ny[i] = std::min(1.0f, snapshot.points[i].point.y / height);
+  }
+  return count;
 }
 
 bool HalGPIO::wasTouchLongPress(float& nx, float& ny) const { return inputMgr.wasTouchLongPress(nx, ny); }

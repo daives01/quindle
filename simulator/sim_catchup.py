@@ -809,10 +809,29 @@ def main(env):
         src / "HalDisplay.h",
         "  const char* controllerName() const;",
         "  const char* controllerName() const;\n"
-        "  void setReaderRefresh(bool) {}\n"
+        "  void setReaderRefresh(bool reading) { readerRefresh = reading; }\n"
+        "  void restoreBaseline() {}\n"
+        "  void promiseGrays() {}\n"
+        "  bool readerRefresh = false;\n"
         "  bool displayRetainedGrayscaleOverlay(uint16_t, uint16_t, uint16_t, uint16_t, bool) { return false; }",
         "HalDisplay::setReaderRefresh + displayRetainedGrayscaleOverlay (no waveform on a host)",
         marker="setReaderRefresh",
+    )
+    # The X4 Pro's UltraChip panels show a book page and its grays in one refresh, and no grays when
+    # inverted.
+    patch(
+        src / "HalDisplay.cpp",
+        "  return BoardConfig::isPaperMono();\n",
+        "  return readerRefresh || BoardConfig::isPaperMono();\n",
+        "HalDisplay: book pages combine the gray base",
+        marker="return readerRefresh",
+    )
+    patch(
+        src / "HalDisplay.cpp",
+        "  return {GrayscaleEncoding::OverlayMasks,\n",
+        "  if (inverted) return {};\n  return {GrayscaleEncoding::OverlayMasks,\n",
+        "HalDisplay: no grays while inverted",
+        marker="if (inverted) return {};",
     )
     # main.cpp powers the panel controller down between inputs (EEGO A4, #4494);
     # a host window has no controller to rest.
@@ -822,6 +841,88 @@ def main(env):
         "  const char* controllerName() const;\n  void controllerIdle() {}",
         "HalDisplay::controllerIdle (no controller on a host)",
         marker="controllerIdle",
+    )
+    # The short refresh passes of the keyboard and puzzles (lib/hal/TypingRefresh). A pass takes as long as on the
+    # panel and leaves a changed pixel a third darker or lighter.
+    patch(
+        src / "HalDisplay.h",
+        "  const char* controllerName() const;",
+        "  const char* controllerName() const;\n"
+        "  bool beginTyping();\n"
+        "  bool typing() const;\n"
+        "  bool typingPass();\n"
+        "  bool typingBusy();\n"
+        "  bool displayInPasses();\n"
+        "  bool passesPending() const;\n"
+        "  void continuePasses();",
+        "HalDisplay::typingPass and friends",
+        marker="typingPass",
+    )
+    patch(
+        src / "HalDisplay.cpp",
+        "// Called from the render task (background thread): convert framebuffer to\n",
+        """static std::vector<uint8_t> typingInk;  // 0 white to 3 black; empty when not typing
+static std::atomic<unsigned long> typingPassEnd{0};
+static std::atomic<bool> passPending{false};
+
+bool HalDisplay::beginTyping() {
+  const uint8_t *fb = getFrameBuffer();
+  if (!fb) return false;
+  typingInk.resize(DISPLAY_WIDTH * DISPLAY_HEIGHT);
+  for (size_t i = 0; i < typingInk.size(); i++)
+    typingInk[i] = (fb[i / 8] >> (7 - i % 8) & 1) != inverted ? 0 : 3;
+  return true;
+}
+
+bool HalDisplay::typing() const { return !typingInk.empty(); }
+
+bool HalDisplay::typingBusy() { return millis() < typingPassEnd; }
+
+bool HalDisplay::typingPass() {
+  const uint8_t *fb = getFrameBuffer();
+  if (!fb || typingInk.empty()) return false;
+  bool driven = false;
+  {
+    const std::lock_guard<std::mutex> lock(pixelBufMutex);
+    for (size_t i = 0; i < typingInk.size(); i++) {
+      const uint8_t target = (fb[i / 8] >> (7 - i % 8) & 1) != inverted ? 0 : 3;
+      if (typingInk[i] == target) continue;
+      typingInk[i] += typingInk[i] < target ? 1 : -1;
+      pixelBuf[i] = argbGray(255 - typingInk[i] * 85);
+      driven = true;
+    }
+  }
+  if (!driven) return false;
+  typingPassEnd = millis() + 256;
+  pendingPresent.store(true);
+  sim_screen_text::flush();
+  return true;
+}
+
+bool HalDisplay::displayInPasses() {
+  if (!typing()) return false;
+  passPending = true;
+  continuePasses();
+  return true;
+}
+
+bool HalDisplay::passesPending() const { return passPending; }
+
+void HalDisplay::continuePasses() {
+  if (passPending && !typingBusy()) passPending = typingPass();
+}
+
+// Called from the render task (background thread): convert framebuffer to
+""",
+        "HalDisplay: typing passes",
+        marker="static std::vector<uint8_t> typingInk",
+    )
+    patch(
+        src / "HalDisplay.cpp",
+        "  const uint8_t *fb = getFrameBuffer();\n  snapshotBwBase(fb);",
+        "  typingInk.clear();\n  passPending = false;\n  const uint8_t *fb = getFrameBuffer();\n  snapshotBwBase(fb);",
+        "HalDisplay: any other refresh ends typing",
+        marker="typingInk.clear()",
     )
     # The EEGO A4 wake-hold check (#4407) reads the power key directly, past the
     # debounce. lib/hal answers isPressed(BTN_POWER) when emulated; so does this.
@@ -854,6 +955,47 @@ def main(env):
         "  bool isCapacitivePagePressed(uint8_t) const { return false; }",
         "HalGPIO capacitive page keys (none on a host)",
         marker="wasCapacitivePagePressed",
+    )
+    # The render task wakes between renders to carry on short passes.
+    patch(
+        src / "freertos" / "task.h",
+        "                                 uint32_t /*ticksToWait*/) {\n"
+        "  auto *h = xTaskGetCurrentTaskHandle();\n"
+        "  std::unique_lock<std::mutex> lk(h->mtx);\n"
+        "  h->cv.wait(lk, [h] { return h->notifyCount > 0; });\n",
+        "                                 uint32_t ticksToWait) {\n"
+        "  auto *h = xTaskGetCurrentTaskHandle();\n"
+        "  std::unique_lock<std::mutex> lk(h->mtx);\n"
+        "  const auto notified = [h] { return h->notifyCount > 0; };\n"
+        "  if (ticksToWait == portMAX_DELAY) {\n"
+        "    h->cv.wait(lk, notified);\n"
+        "  } else if (!h->cv.wait_for(lk, std::chrono::milliseconds(ticksToWait), notified)) {\n"
+        "    return 0;\n"
+        "  }\n",
+        "ulTaskNotifyTake honours its timeout",
+        marker="const auto notified",
+    )
+    # A mutex take with no timeout must not wait: the main loop tries the render lock on every pass,
+    # and waiting there loses every key pressed while the screen draws.
+    patch(
+        src / "freertos" / "semphr.h",
+        "  mtx->mtx.lock();\n",
+        "  if (ticksToWait != 0) {\n"
+        "  mtx->mtx.lock();\n"
+        "  } else if (!mtx->mtx.try_lock()) {\n"
+        "    return false;\n"
+        "  }\n",
+        "xSemaphoreTake: a zero timeout returns at once",
+        marker="else if (!mtx->mtx.try_lock())",
+    )
+    # The keyboard follows each finger. A mouse is one.
+    patch(
+        src / "HalGPIO.h",
+        "  bool hasTouch() const;",
+        "  bool hasTouch() const;\n"
+        "  uint8_t touchContacts(float (&nx)[4], float (&ny)[4]) const { return isTouchHeldAt(nx[0], ny[0]) ? 1 : 0; }",
+        "HalGPIO::touchContacts (one finger on a host)",
+        marker="touchContacts",
     )
 
     # -- the seam, checked rather than remembered -------------------------------

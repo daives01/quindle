@@ -10,13 +10,13 @@
 
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
+#include "util/FingerTracker.h"
 
 enum class InputType { Text, Password, Url };
 
 // Text entry on the FreeInkUI keyboard component: the SDK layout tables and
-// keyboard() do the key rendering and hit-rect registration, InteractionBuffer
-// routes taps/long-presses, and this activity owns the text field, cursor
-// editing, and the URL snippet layouts.
+// keyboard() place and draw the keys, and this activity owns touch, the text
+// field, cursor editing, and the URL snippet layouts.
 class KeyboardEntryActivity : public Activity {
  public:
   explicit KeyboardEntryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -59,12 +59,11 @@ class KeyboardEntryActivity : public Activity {
   bool symbols = false;
   bool urlPanel = false;  // URL snippet panel replaces the letter layer
 
-  // Key hit rects registered by the keyboard component during render(); loop()
-  // routes touch snapshots against them. The 5-row EN layout registers 41 keys,
-  // Cyrillic's wider rows (12/11/11 against 10/9/9) exactly 48, so 56 restores
-  // the headroom. Two generations of 16-byte entries: 256 bytes for the eight
-  // extra slots, no heap.
-  freeink::ui::InteractionBuffer<56> interactions;
+  // The widest layout registers 48 keys. render() only draws from its table. loop() lays out its own
+  // from the current layer, so a letter after Shift counts before the new layer is on screen.
+  freeink::ui::InteractionBuffer<56> drawnKeys;
+  freeink::ui::InteractionBuffer<56> touchKeys;
+  const freeink::ui::KeyboardLayout* touchLayout = nullptr;  // the layer touchKeys holds
 
   // GPIO selection over the current layout grid (row/col in layout terms;
   // the bottom action row is just the last row).
@@ -86,27 +85,29 @@ class KeyboardEntryActivity : public Activity {
   size_t savedCursorPos = 0;
   size_t rightStartCursorPos = 0;
 
-  // Tap/hold routing (threshold long-press, release swallow, slide re-arm)
-  // lives in the SDK; loop() feeds it the level-triggered touch state.
-  freeink::ui::TouchHoldRouter touchRouter;
+  FingerTracker fingers;
+  int pressedKey = -1;  // drawn dark; index in the layer
+  uint32_t pressedAt = 0;
+  FingerTracker::Finger* lastTypedFinger = nullptr;  // its hold swaps the letter for lastTypedAlt
+  size_t lastTypedLength = 0;
+  std::string lastTypedAlt;
+  bool typing = false;             // this touch began on a key: q then p can look like a swipe back
+  std::atomic<bool> drawn{false};  // touches count once the keys are on their way to the screen
 
-  // loop() runs on the main task while render() rebuilds the interaction
-  // table on the render task; render() opts `interactions` into the SDK's
-  // double-buffered publish cycle (beginPublishCycle()/publish()) so
-  // TouchHoldRouter's routePublished()-based reads in loop() always see a
-  // complete, previously-published table, never one mid-rebuild — no taps
-  // dropped for that reason anymore. interactionsReady itself gates only
-  // before the very first publish (nothing registered yet). Do not clear it
-  // for later renders: the point of retaining the published generation is
-  // that loop() can keep routing a release while the next frame is built.
-  // atomic (not volatile) so the flag also orders the first table publication
-  // on dual-core targets.
-  std::atomic<bool> interactionsReady{false};
+  std::atomic<bool> changed{false};      // render() has something new to draw
+  std::atomic<bool> leaving{false};      // the next screen is waiting for render() to return
+  std::atomic<bool> shortPasses{false};  // the panel takes typing refreshes, so a key can clear again
+  const freeink::ui::KeyboardLayout* shownLayout = nullptr;  // render() only: what the framebuffer holds
+  int shownKey = -1;
+  bool shownOverKeys = false;
 
   int delPressCount = 0;
   bool hintVisible = false;
   unsigned long hintShowTime = 0;
 
+  void repaint();
+  // The whole screen, or only what differs from the framebuffer.
+  void draw(bool whole);
   void onComplete(std::string text);
   void onCancel();
   bool cursorPositionFromPoint(int x, int y, size_t& position) const;
@@ -139,12 +140,23 @@ class KeyboardEntryActivity : public Activity {
   static size_t utf8Prev(const std::string& s, size_t pos);
   static size_t utf8Next(const std::string& s, size_t pos);
 
-  freeink::ui::Rect keyboardRect() const;
+  freeink::ui::Rect keyboardRect(const freeink::ui::KeyboardLayout& layout) const;
+  int inputTop(const freeink::ui::KeyboardLayout& layout) const;
+  int fieldLineOffset() const;  // from the top of a line of text to the rule under it
+  freeink::ui::Rect keysRect(const freeink::ui::KeyboardLayout& layout) const;
+  freeink::ui::KeyboardProps keyboardProps(const freeink::ui::KeyboardLayout& layout) const;
+  int keyIndexAt(int x, int y);
+  void pressKey(FingerTracker::Finger& finger);
+  void holdKey(FingerTracker::Finger& finger);
+  // True when the entry was submitted.
+  bool handleTouch();
 
   static constexpr uint16_t LONG_PRESS_MS = 500;
   static constexpr uint16_t DEL_LONG_PRESS_MS = 1500;
   static constexpr uint16_t TOUCH_LONG_PRESS_MS = 350;
   static constexpr uint16_t TOUCH_DEL_LONG_PRESS_MS = 900;
+  static constexpr uint32_t KEY_DARK_MS = 350;  // long enough that steady typing never clears a key on its own
+  static constexpr int KEY_REACH_PX = 24;
 
   // App-specific key id: toggles the URL snippet panel (URL fields only).
   static constexpr int16_t URL_PANEL_KEY = -3;

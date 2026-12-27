@@ -3,6 +3,10 @@
 #include <BoardConfig.h>
 #include <EInkDisplay.h>
 
+#include <atomic>
+
+#include "TypingRefresh.h"
+
 class HalDisplay {
  public:
   using Controller = BoardConfig::DisplayController;
@@ -24,6 +28,8 @@ class HalDisplay {
   // True asks text-overlay gray passes for every gray level (image pages).
   void setOverlayFullTone(bool fullTone) { einkDisplay.setOverlayFullTone(fullTone); }
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore) {
+    endTyping();
+    restoreBaseline();
     return einkDisplay.displayRetainedGrayscaleOverlay(x, y, w, h, restore);
   }
 
@@ -67,6 +73,19 @@ class HalDisplay {
   // baseline before the next differential update (the tiled grayscale cleanup
   // does). Panels without deferral fall back to a blocking refresh.
   void displayBufferAsync(RefreshMode mode = RefreshMode::FAST_REFRESH);
+  // Typing: after a displayBuffer() that left the panel on, beginTyping() lets typingPass() refresh in
+  // short passes. The framebuffer may change while one runs. Any other refresh ends it.
+  bool beginTyping();
+  bool typing() const { return typingRefresh.active(); }
+  // Starts the next pass towards the framebuffer. False when the panel already shows it.
+  bool typingPass();
+  bool typingBusy() { return typingRefresh.busy(); }
+  // The same for a screen that does not run its own passes: shows the framebuffer, joining a pass that
+  // is under way. The render task calls continuePasses() until passesPending() clears. False when
+  // beginTyping() has not succeeded.
+  bool displayInPasses();
+  bool passesPending() const { return pending; }
+  void continuePasses();
   // Block until a pending deferred refresh completes (no-op when none is).
   void waitRefreshComplete();
   // True when displayBufferAsync() genuinely overlaps (panel driver defers);
@@ -84,7 +103,11 @@ class HalDisplay {
   void imageGrayLevels(uint8_t levels[4]) const { einkDisplay.imageGrayLevels(levels); }
   // Measures and records VCOM_DC where the panel supports it (EEGO A4). Takes
   // several seconds and disturbs the image on screen: redraw afterwards.
-  void refreshVcom() { einkDisplay.refreshVcom(); }
+  void refreshVcom() {
+    endTyping();
+    restoreBaseline();
+    einkDisplay.refreshVcom();
+  }
 #if FREEINK_DEVICE_EEGO_A4
   uint8_t calibrateVcom() { return einkDisplay.calibrateVcom(); }
 #endif
@@ -118,7 +141,12 @@ class HalDisplay {
 
   void copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer);
   void copyGrayscaleMsbBuffers(const uint8_t* msbBuffer);
+  // Says that both gray planes will follow the next text page, so its cleanup may wait.
+  void promiseGrays() { graysPromised = true; }
+  // After such a text page this only marks the controller's copy of the shown page as stale: the next text
+  // page replaces it. Any other refresh, or restoreBaseline(), sends it first.
   void cleanupGrayscaleBuffers(const uint8_t* bwBuffer);
+  void restoreBaseline();
 
   void displayGrayBuffer(bool turnOffScreen = false);
 
@@ -134,7 +162,17 @@ class HalDisplay {
   uint32_t getBufferSize() const;
 
  private:
+  void endTyping();
+  void stageTextPage(GrayscaleMode mode);
+
   EInkDisplay einkDisplay;
+  TypingRefresh typingRefresh;
+  bool graysPromised = false;
+  bool textStaged = false;     // the refresh being prepared is a text page
+  bool textPage = false;       // the panel shows one
+  bool baselineStale = false;  // its cleanup is outstanding
+  std::atomic<bool> pending{false};
+  bool plainFrame = false;  // the last refresh was a displayBuffer() and the panel is still on
 };
 
 extern HalDisplay display;

@@ -81,7 +81,12 @@ void ActivityManager::renderTaskTrampoline(void* param) {
 
 void ActivityManager::renderTaskLoop() {
   while (true) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    // Between renders, carry on a refresh that runs in passes.
+    if (!ulTaskNotifyTake(pdTRUE, display.passesPending() ? pdMS_TO_TICKS(5) : portMAX_DELAY)) {
+      RenderLock lock;
+      display.continuePasses();
+      continue;
+    }
     // Acquire the lock before reading currentActivity to avoid a TOCTOU race
     // where the main task deletes the activity between the null-check and render().
     RenderLock lock;
@@ -101,6 +106,14 @@ void ActivityManager::renderTaskLoop() {
     waitingTaskHandle = nullptr;
     taskEXIT_CRITICAL(&activityManagerSpinlock);
     if (waiter) {
+      lock.unlock();
+      while (display.passesPending()) {
+        {
+          RenderLock passLock;
+          display.continuePasses();
+        }
+        delay(1);
+      }
       xTaskNotify(waiter, 1, eIncrement);
     }
   }

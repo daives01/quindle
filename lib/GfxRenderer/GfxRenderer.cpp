@@ -2013,6 +2013,12 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode) const {
   display.displayBuffer(refreshMode, fadingFix);
 }
 
+void GfxRenderer::displayInPasses() const {
+  if (!promotedRefreshPending_ && display.displayInPasses()) return;
+  displayBuffer();
+  display.beginTyping();
+}
+
 void GfxRenderer::displayWindow(int x, int y, int width, int height) const {
   if (promotedRefreshPending_) {
     displayBuffer();
