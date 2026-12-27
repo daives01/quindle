@@ -29,7 +29,10 @@
 #include <builtinFonts/all.h>
 #endif
 #include <esp_heap_caps.h>
+#include <esp_sleep.h>
 #include <esp_wifi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/timers.h>
 #include <time.h>
 
 #include <algorithm>
@@ -55,11 +58,13 @@
 #include "WifiCredentialStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
+#include "activities/boot_sleep/CalendarScreen.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
 #include "platform/UsbSerialJtagHandoff.h"
+#include "sync/ReadingSessionLog.h"
 #include "sync/SyncEngine.h"
 #include "util/ButtonNavigator.h"
 #include "util/PluginEvents.h"
@@ -67,6 +72,7 @@
 #include "util/SlideSwitch.h"
 #include "util/TaskWatchdog.h"
 #include "util/Timezones.h"
+#include "weather/Weather.h"
 
 #if CROSSPOINT_VECTOR_FONTS
 // Rendering (incl. FreeType TTF rasterization) runs on the Arduino loop task.
@@ -550,6 +556,29 @@ static void syncBookOnSleep(const bool allowNetwork) {
   syncEngine::syncOnSleep();
 }
 
+// Whether the panel shows the calendar while asleep. Kept through deep sleep, lost with power.
+RTC_DATA_ATTR static bool calendarShown = false;
+
+static void updateCalendarWeather() {
+  if (!calendarShown || !calendarscreen::weatherIsOld() || !joinWifiForSleep(false)) return;
+  if (!weather::refresh(readingSessionLog::clockNow())) return;
+  RenderLock lock;
+  if (calendarscreen::draw(renderer)) renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+}
+
+static void turnWifiOff() {
+  if (WiFi.getMode() == WIFI_MODE_NULL) return;
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+}
+
+// The calendar has to change with the day, so the reader wakes itself once each morning.
+static void wakeForCalendar() {
+  if (!calendarShown) return;
+  const uint32_t seconds = calendarscreen::secondsUntilUpdate();
+  if (seconds > 0) esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(seconds) * 1000000ULL);
+}
+
 #if FREEINK_DEVICE_PICCO
 // Charge strip along the bottom of the retained sleep screen.
 static void drawSleepChargeStrip(const bool charging, const uint16_t percent) {
@@ -631,13 +660,12 @@ void enterDeepSleep(bool fromTimeout = false) {
   }
 
   syncBookOnSleep(bluetoothStopped);
+  calendarShown = !isQuickResumeSleep && SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::CALENDAR;
+  if (bluetoothStopped) updateCalendarWeather();
 
   // Tear down WiFi so the modem power domain isn't held alive across deep sleep.
   // Wake from deep sleep is effectively a chip reset, so no state needs to survive.
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
-  }
+  turnWifiOff();
 
 #if FREEINK_DEVICE_PICCO
   const bool wakeOnHeldButton = holdSleepWhileUsbPowered();
@@ -650,6 +678,7 @@ void enterDeepSleep(bool fromTimeout = false) {
   Storage.prepareForDeepSleep();
   LOG_DBG("MAIN", "Entering deep sleep");
 
+  wakeForCalendar();
   powerManager.startDeepSleep(gpio, wakeOnHeldButton);
 }
 
@@ -696,6 +725,34 @@ void setupDisplayAndFonts(bool seamless = false) {
   sdFontSystem.begin(renderer, smallFontFamily, ui10FontFamily, ui12FontFamily);
 
   LOG_DBG("MAIN", "Fonts setup");
+}
+
+// Runs after the morning wake: draws the new day, then sleeps again. Nothing else starts, so the
+// saved place in a book or app stays as it was. Returns only when the power button is held.
+static void updateCalendarAndSleep() {
+  LOG_INF("SLP", "Morning calendar update");
+  // Work that hangs would drain the battery; a restart ends in the ordinary sleep timeout.
+  constexpr unsigned long LIMIT_MS = 120000;
+  TimerHandle_t limit =
+      xTimerCreate("calendar", pdMS_TO_TICKS(LIMIT_MS), pdFALSE, nullptr, [](TimerHandle_t) { ESP.restart(); });
+  if (limit) xTimerStart(limit, 0);
+
+  setupDisplayAndFonts(true);
+  {
+    RenderLock lock;
+    if (calendarscreen::draw(renderer)) renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+  }
+  updateCalendarWeather();
+  turnWifiOff();
+  trustedtime::note();
+
+  gpio.update();
+  if (mappedInputManager.isPowerHeld()) ESP.restart();
+  halTiltSensor.deepSleep();
+  display.deepSleep();
+  Storage.prepareForDeepSleep();
+  wakeForCalendar();
+  powerManager.startDeepSleep(gpio);
 }
 
 // A boot that cannot mount the card must not confirm a new firmware image.
@@ -829,6 +886,7 @@ void setup() {
   // Restore the monotonic clock floor before anything reads time() (event
   // timestamps, loan-expiry checks).
   trustedtime::init();
+  if (calendarShown && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) updateCalendarAndSleep();
   bleturner::begin(pageturner::host, SETTINGS.ble);
 
   switch (wakeupReason) {
@@ -840,6 +898,7 @@ void setup() {
           !(FREEINK_DEVICE_PICCO && gpio.isUsbConnected())) {
         LOG_DBG("MAIN", "Power-button wake not held for %lu ms, sleeping", WAKE_HOLD_MS);
         Storage.prepareForDeepSleep();
+        wakeForCalendar();
         powerManager.startDeepSleep(gpio);
       }
       break;

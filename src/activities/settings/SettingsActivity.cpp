@@ -35,6 +35,7 @@
 #include "SilentRestart.h"
 #include "StatusBarSettingsActivity.h"
 #include "TextSettingsActivity.h"
+#include "WeatherSettingsActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/plugins/PluginCatalogActivity.h"
 #include "activities/util/IntervalSelectionActivity.h"
@@ -188,8 +189,11 @@ void SettingsActivity::rebuildSettings() {
       setting.nameId = StrId::STR_PAGE_TURN_LONG_PRESS;
     }
     const bool isRefreshFrequency = setting.nameId == StrId::STR_REFRESH_FREQ;
+    const bool showsWeather = setting.valuePtr == &CrossPointSettings::sleepScreen &&
+                              SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::CALENDAR;
     settings.push_back(std::move(setting));
     if (isRefreshFrequency) addAction(SettingsSection::Display, StrId::STR_UI_FONT, SettingAction::UiFont);
+    if (showsWeather) addAction(SettingsSection::Display, StrId::STR_WEATHER, SettingAction::Weather);
   }
 
   if (section == SettingsSection::Controls && controlsGroup == ControlsGroup::Front) {
@@ -581,6 +585,13 @@ void SettingsActivity::toggleSelectedSetting() {
           startActivityForResult(std::move(activity), nullptr);
         } else {
           LOG_ERR("SETTINGS", "OOM: PluginCatalogActivity");
+        }
+        break;
+      case SettingAction::Weather:
+        if (auto activity = makeUniqueNoThrow<WeatherSettingsActivity>(renderer, mappedInput)) {
+          startActivityForResult(std::move(activity), nullptr);
+        } else {
+          LOG_ERR("SETTINGS", "OOM: WeatherSettingsActivity");
         }
         break;
       case SettingAction::KeyboardLayouts:
