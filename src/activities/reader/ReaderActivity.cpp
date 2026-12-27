@@ -19,6 +19,7 @@
 #include "SdCardFontSystem.h"
 #include "XtcReaderActivity.h"
 #include "activities/RenderLock.h"
+#include "news/NewsStore.h"
 #include "sync/ReadingSessionLog.h"
 #include "util/PluginEvents.h"
 
@@ -89,12 +90,29 @@ void ReaderActivity::onEnter() {
   requestUpdate();
 }
 
+bool ReaderActivity::isArticle() const { return news::isArticle(bookPath); }
+
+void ReaderActivity::onGoHome() {
+#ifdef READER_PUZZLES
+  if (isArticle()) return activityManager.goToNews();
+#endif
+  Activity::onGoHome();
+}
+
+// Turning past the last page of an article is how one goes back to the list.
+bool ReaderActivity::leaveFinishedArticle() {
+  if (!isArticle() || !isAtEndOfBook()) return false;
+  onReturnFromEndOfBook();
+  onGoHome();
+  return true;
+}
+
 void ReaderActivity::rememberBookOnceRendered() {
   if (bookRemembered || !pageRendered.load(std::memory_order_acquire)) return;
   bookRemembered = true;
   APP_STATE.openEpubPath = bookPath;
   APP_STATE.saveToFile();
-  RECENT_BOOKS.addBook(bookPath, getBookTitle(), getBookAuthor(), getBookThumbBmpPath());
+  if (!isArticle()) RECENT_BOOKS.addBook(bookPath, getBookTitle(), getBookAuthor(), getBookThumbBmpPath());
   const pluginevents::Var openVars[] = {{"book", bookPath.c_str()}};
   pluginevents::emit(pluginevents::Event::ReaderOpen, openVars, 1);
 }
@@ -237,6 +255,7 @@ bool ReaderActivity::handleEndOfBookPageTurn(const bool prevTriggered, const boo
 
 void ReaderActivity::loop() {
   rememberBookOnceRendered();
+  if (leaveFinishedArticle()) return;
   clearEndOfBookOptionsIfNeeded();
   if (handleEndOfBookMenu()) return;
   if (handleFormatInput()) return;
@@ -262,6 +281,7 @@ void ReaderActivity::loop() {
 
 void ReaderActivity::render(RenderLock&&) {
   if (isAtEndOfBook()) {
+    if (isArticle()) return;  // loop() leaves
     if (!endOfBookOptions) {
       endOfBookOptions = makeUniqueNoThrow<EndOfBookOptions>(renderer);
       if (!endOfBookOptions) LOG_ERR("READER", "OOM: EndOfBookOptions");

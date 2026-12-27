@@ -96,6 +96,7 @@ class ActivityManager {
   void goToFileTransfer(bool addingApps = false);
 #ifdef READER_PUZZLES
   void goToApps(std::string openFile = {});
+  void goToNews();  // back to the list an article was opened from
 #endif
   void goToJoinNetwork();  // File Transfer straight into Join Network (post heap-defrag reboot)
   void goToUsbDrive();

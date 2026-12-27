@@ -52,6 +52,10 @@ class ReaderActivity : public Activity {
   virtual bool skipPages(int amount) { return pageTurn(amount > 0); }
   // A Bluetooth remote asks for the reader menu (true) or a new clipping (false).
   virtual bool remoteShortcut(bool /*readerMenu*/) { return false; }
+  // News articles go back to News, and never reach the recent books.
+  bool isArticle() const;
+  void onGoHome();
+  bool leaveFinishedArticle();
   virtual bool isAtEndOfBook() const = 0;
   virtual void onReturnFromEndOfBook() {}
 

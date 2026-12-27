@@ -1,0 +1,31 @@
+add_executable(NewsTest
+  NewsTest.cpp
+  ${REPO_ROOT}/src/news/ArticleEpub.cpp
+  ${REPO_ROOT}/src/news/ArticleHtml.cpp
+  ${REPO_ROOT}/src/news/FeedFinder.cpp
+  ${REPO_ROOT}/src/news/FeedParser.cpp
+  ${REPO_ROOT}/src/util/HtmlToPlainText.cpp
+  ${REPO_ROOT}/lib/Epub/Epub/htmlEntities.cpp
+  ${REPO_ROOT}/lib/expat/xmlparse.c
+  ${REPO_ROOT}/lib/expat/xmlrole.c
+  ${REPO_ROOT}/lib/expat/xmltok.c
+)
+
+target_include_directories(NewsTest PRIVATE
+  ${REPO_ROOT}/src
+  ${REPO_ROOT}/lib/Epub
+  ${REPO_ROOT}/lib/XmlParserUtils
+  ${REPO_ROOT}/lib/expat
+)
+
+target_compile_definitions(NewsTest PRIVATE
+  XML_CONTEXT_BYTES=0
+  XML_GE=0
+)
+
+target_link_libraries(NewsTest PRIVATE
+  crosspoint_test_common
+  GTest::gtest_main
+)
+
+gtest_discover_tests(NewsTest)

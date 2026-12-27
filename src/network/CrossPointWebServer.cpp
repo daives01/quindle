@@ -53,6 +53,7 @@
 #include "html/FilesPageHtml.generated.h"
 #include "html/FontsPageHtml.generated.h"
 #include "html/HomePageHtml.generated.h"
+#include "html/NewsPageHtml.generated.h"
 #include "html/PluginsPageHtml.generated.h"
 #include "html/RunnerPageHtml.generated.h"
 #include "html/SettingsPageHtml.generated.h"
@@ -62,6 +63,7 @@
 #include "html/js/epub_optimizerJs.generated.h"
 #include "html/js/jszip_minJs.generated.h"
 #include "html/js/plugin_hostJs.generated.h"
+#include "news/NewsSetup.h"
 #include "util/BookCacheUtils.h"
 #include "util/BooksFolder.h"
 #include "util/DictionaryRegistry.h"
@@ -335,6 +337,14 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
         {"/settings", HTTP_GET, [](S& s) { s.handleSettingsPage(); }, nullptr},
         {"/api/settings", HTTP_GET, [](S& s) { s.handleGetSettings(); }, nullptr},
         {"/api/settings", HTTP_POST, [](S& s) { s.handlePostSettings(); }, nullptr},
+
+        {"/news", HTTP_GET,
+         [](S& s) {
+           sendStaticContent(s.server.get(), NewsPageHtml, sizeof(NewsPageHtml), NewsPageHtmlETag, "text/html");
+         },
+         nullptr},
+        {"/api/news", HTTP_GET, [](S& s) { s.handleNews(); }, nullptr},
+        {"/api/news", HTTP_POST, [](S& s) { s.handleNewsChange(); }, nullptr},
 
         {"/fonts", HTTP_GET, [](S& s) { s.handleFontsPage(); }, nullptr},
         {"/api/fonts", HTTP_GET, [](S& s) { s.handleFontList(); }, nullptr},
@@ -1579,6 +1589,33 @@ void CrossPointWebServer::handleDelete() const {
 void CrossPointWebServer::handleSettingsPage() const {
   sendStaticContent(server.get(), SettingsPageHtml, sizeof(SettingsPageHtml), SettingsPageHtmlETag, "text/html");
   LOG_DBG("WEB", "Served settings page");
+}
+
+news::Setup* CrossPointWebServer::newsSetup() {
+  if (!newsSetup_) newsSetup_ = makeUniqueNoThrow<news::Setup>();
+  if (!newsSetup_) {
+    LOG_ERR("WEB", "OOM: News setup");
+    server->send(503, "text/plain", "Out of memory");
+  }
+  return newsSetup_.get();
+}
+
+void CrossPointWebServer::handleNews() {
+  if (!newsSetup()) return;
+  JsonDocument doc;
+  newsSetup()->describe(doc);
+  sendJson(doc);
+}
+
+// {"add": address}, {"remove": id} or {"import": [{"title", "url"}]}
+void CrossPointWebServer::handleNewsChange() {
+  JsonDocument doc;
+  if (!readJsonBody(doc) || !newsSetup()) return;
+  if (!newsSetup()->change(doc)) {
+    server->send(409, "text/plain", "Not possible now");
+    return;
+  }
+  handleNews();
 }
 
 void CrossPointWebServer::handleGetSettings() const {

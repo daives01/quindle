@@ -5,6 +5,10 @@
 #include <array>
 
 #include "activities/Activity.h"
+#include "activities/news/NewsActivity.h"
+#include "activities/stats/StatsActivity.h"
+#include "components/icons/news.h"
+#include "components/icons/stats.h"
 
 namespace {
 template <typename App>
@@ -12,8 +16,11 @@ std::unique_ptr<Activity> create(GfxRenderer& renderer, MappedInputManager& mapp
   return makeUniqueNoThrow<App>(renderer, mappedInput);
 }
 
-// To add one, raise the size: std::array<BuiltinApp, 1> APPS{{{StrId::STR_APPS, AppsIcon, create<ExampleActivity>}}};
-constexpr std::array<BuiltinApp, 0> APPS{};
+// To add one, raise the size.
+constexpr std::array<BuiltinApp, 2> APPS{{
+    {StrId::STR_NEWS, NewsIcon, create<NewsActivity>},
+    {StrId::STR_STATS, StatsIcon, create<StatsActivity>},
+}};
 }  // namespace
 
 std::span<const BuiltinApp> builtinApps() { return APPS; }

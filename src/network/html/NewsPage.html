@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>News feeds - Quindle</title>
+    <style>
+      .feed { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border-color); }
+      .feed:last-child { border-bottom: 0; }
+      .feed div { flex: 1; min-width: 0; }
+      .feed small { display: block; color: var(--label-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .row { display: flex; gap: 10px; }
+      .row input { flex: 1; min-width: 0; }
+    </style>
+    <link rel="stylesheet" href="/assets/web.css" />
+    <link rel="icon" type="image/svg+xml" href="/assets/crosspoint-icon.svg" />
+  </head>
+  <body class="web-ui">
+    <!--#include file="shared/Header.html.inc" -->
+    <main class="page-content">
+      <div class="card">
+        <h2>News feeds</h2>
+        <form class="row" id="add">
+          <input type="text" id="address" placeholder="theverge.com" aria-label="Site or feed address" autocapitalize="off" autocomplete="off" spellcheck="false" required />
+          <button class="btn btn-primary" id="addButton">Add</button>
+        </form>
+        <div id="choices"></div>
+      </div>
+      <div class="card">
+        <div id="feeds"></div>
+        <button class="btn" id="importButton">Import OPML</button>
+        <input type="file" id="opml" accept=".opml,.xml,text/xml" hidden />
+      </div>
+    </main>
+    <!--#include file="shared/Footer.html.inc" -->
+    <script>
+      const $ = (id) => document.getElementById(id);
+
+      function row(title, url, label, action) {
+        const element = document.createElement('div');
+        element.className = 'feed';
+        const text = document.createElement('div');
+        text.append(title);
+        const small = document.createElement('small');
+        small.textContent = url;
+        text.append(small);
+        const button = document.createElement('button');
+        button.className = 'btn';
+        button.textContent = label;
+        button.onclick = action;
+        element.append(text, button);
+        return element;
+      }
+
+      function show(state) {
+        $('addButton').disabled = !!state.busy;
+        $('addButton').textContent = state.busy ? 'Adding…' : 'Add';
+        if (state.busy) return;
+        $('choices').replaceChildren(...state.choices.map((c) => row(c.title || c.url, c.url, 'Add', () => add(c.url))));
+        $('feeds').replaceChildren(...state.feeds.map((f) => row(f.title, f.url, 'Remove', async () => {
+          if (await showWebConfirm('Remove ' + f.title + ' and its articles?')) change({ remove: f.id });
+        })));
+        if (state.error) showWebToast(state.error, true);
+      }
+
+      async function request(body) {
+        const response = await fetch('/api/news', body && { method: 'POST', body: JSON.stringify(body) });
+        if (!response.ok) throw new Error(await response.text());
+        return response.json();
+      }
+
+      async function change(body) {
+        try {
+          let state = await request(body);
+          show(state);
+          while (state.busy) {
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+            state = await request();
+          }
+          show(state);
+          return !state.error;
+        } catch (error) {
+          $('addButton').disabled = false;
+          $('addButton').textContent = 'Add';
+          showWebToast(error.message, true);
+          return false;
+        }
+      }
+
+      async function add(address) {
+        if (await change({ add: address })) $('address').value = '';
+      }
+
+      $('add').onsubmit = (event) => {
+        event.preventDefault();
+        add($('address').value);
+      };
+      $('importButton').onclick = () => $('opml').click();
+      $('opml').onchange = async () => {
+        const file = $('opml').files[0];
+        $('opml').value = '';
+        if (!file) return;
+        const page = new DOMParser().parseFromString(await file.text(), 'text/xml');
+        const feeds = [...page.querySelectorAll('outline')]
+          .map((o) => ({ title: o.getAttribute('title') || o.getAttribute('text') || '', url: o.getAttribute('xmlUrl') || '' }))
+          .filter((f) => f.url);
+        if (!feeds.length) return showWebToast('No feeds in this file', true);
+        if (await change({ import: feeds })) showWebToast(feeds.length + ' feeds. Refresh News on the reader to load them.', false);
+      };
+      change();
+    </script>
+  </body>
+</html>

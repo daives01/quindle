@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 class SyncRequest;
@@ -24,6 +25,21 @@ int64_t clockNow(bool* fromChip = nullptr);
 // startFromChip: startTime came from the clock chip (clockNow() set fromChip), so the line is marked clk.
 bool append(const std::string& document, const std::string& bookPath, const std::string& title, int64_t startTime,
             bool startFromChip, uint32_t seconds, uint16_t startProgressBp, uint16_t endProgressBp);
+
+struct Entry {
+  int64_t start;
+  int zoneMinutes;
+  uint32_t seconds;
+  uint16_t from;
+  uint16_t to;
+  const char* path;
+  const char* title;
+};
+// Visits every session, oldest first.
+void forEach(const std::function<void(const Entry&)>& visit);
+
+// Minutes east of UTC on this reader at the given time.
+int zoneMinutes(int64_t at);
 
 // Uploads sessions the configured account has not acknowledged, oldest first.
 // One call sends a bounded number; the rest follow on later syncs.

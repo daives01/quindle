@@ -19,6 +19,9 @@ struct FileInfo {
 };
 
 class GfxRenderer;
+namespace news {
+class Setup;
+}
 
 class CrossPointWebServer {
  public:
@@ -122,6 +125,10 @@ class CrossPointWebServer {
 
   // Settings handlers
   void handleSettingsPage() const;
+  void handleNews();        // GET /api/news
+  void handleNewsChange();  // POST /api/news
+  news::Setup* newsSetup();
+  std::unique_ptr<news::Setup> newsSetup_;  // created on first use
   void handleGetSettings() const;
   void handlePostSettings();
 

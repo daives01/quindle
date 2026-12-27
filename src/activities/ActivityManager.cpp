@@ -27,6 +27,7 @@
 #include "library/LibraryListActivity.h"
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
+#include "news/NewsActivity.h"
 #include "puzzles/AppsActivity.h"
 #include "reader/ReaderActivity.h"
 #include "reader/RemoteTurnGate.h"
@@ -306,6 +307,15 @@ void ActivityManager::goToApps(std::string openFile) {
   auto activity = makeUniqueNoThrow<AppsActivity>(renderer, mappedInput, std::move(openFile));
   if (!activity) {
     LOG_ERR("ACT", "OOM: apps activity");
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
+
+void ActivityManager::goToNews() {
+  auto activity = makeUniqueNoThrow<NewsActivity>(renderer, mappedInput, /*resume=*/true);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: news activity");
     return;
   }
   replaceActivity(std::move(activity));

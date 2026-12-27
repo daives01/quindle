@@ -155,6 +155,22 @@ bool readingSessionLog::append(const std::string& document, const std::string& b
   return written;
 }
 
+int readingSessionLog::zoneMinutes(const int64_t at) { return utcOffsetMinutes(static_cast<time_t>(at)); }
+
+void readingSessionLog::forEach(const std::function<void(const Entry&)>& visit) {
+  if (!Storage.exists(LOG_PATH)) return;
+  HalFile file = Storage.open(LOG_PATH);
+  const auto line = makeUniqueNoThrow<char[]>(MAX_LINE + 1);
+  if (!file || !line) return;
+  JsonDocument doc;
+  size_t offset = 0;
+  while (readLine(file, offset, line.get(), MAX_LINE + 1)) {
+    if (line[0] == '\0' || deserializeJson(doc, line.get())) continue;
+    visit({doc["start"] | int64_t{0}, doc["tz"] | 0, doc["secs"] | 0u, doc["from"] | uint16_t{0},
+           doc["to"] | uint16_t{0}, doc["path"] | "", doc["title"] | ""});
+  }
+}
+
 bool readingSessionLog::upload(SyncRequest& sync) {
   if (!Storage.exists(LOG_PATH)) return true;
   HalFile file = Storage.open(LOG_PATH);

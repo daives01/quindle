@@ -1,0 +1,54 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace news {
+
+inline constexpr char FOLDER[] = "/.crosspoint/news";
+
+// True for articles saved by News. The reader keeps them out of the recent books.
+bool isArticle(const std::string& path);
+
+struct Feed {
+  uint32_t id = 0;
+  std::string title;
+  std::string url;
+  bool failed = false;         // the last refresh did not reach it
+  std::vector<uint32_t> seen;  // items the feed still lists, so removed articles stay away
+};
+
+struct SavedArticle {
+  uint32_t id = 0;
+  uint32_t feed = 0;
+  int64_t date = 0;
+  std::string title;
+  std::string epubUrl;  // a book still to download; the article shows once this is empty
+  bool read = false;
+  bool starred = false;
+
+  std::string path() const;
+};
+
+// Feeds and saved articles, in one file on the card. Not safe to use from two tasks at once.
+class Store {
+ public:
+  std::vector<Feed> feeds;
+  std::vector<SavedArticle> articles;  // newest first
+
+  void load();
+  bool save() const;
+
+  Feed* feed(uint32_t id);
+  SavedArticle* article(uint32_t id);
+  // Removes the feed with its articles, starred ones too.
+  void removeFeed(uint32_t id);
+  // Sorts, then drops the oldest unstarred articles over the limit of each feed.
+  void prune(uint32_t feed, size_t limit);
+  int unread(uint32_t feed) const;
+};
+
+uint32_t hashOf(const std::string& text, uint32_t seed = 2166136261u);
+
+}  // namespace news
