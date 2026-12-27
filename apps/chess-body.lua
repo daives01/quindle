@@ -39,7 +39,7 @@ local function open(read)
     for _=1,played do advance(read) end
   end
 end
-local NAMES={"Mate in 1","Mate in 2","Mate in 3","Fork","Pin","Skewer","Discovered attack","Sacrifice","Endgame"}
+local NAMES={"Mate in 1","Mate in 2","Mate in 3","Fork","Pin","Skewer","Discovered Attack","Sacrifice","Endgame"}
 local function menu()
   local text=""
   for i=0,8 do

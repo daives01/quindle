@@ -162,7 +162,7 @@ void CoverGridHomeUi::drawMenuButton(UiScreen& screen) {
   const auto value = static_cast<int16_t>(books->size() + tabs.count);
   if (menuRow < 0) screen.frame().hit(rect, SELECT, value, fui::InputTouch);
   // Low in its touch area, with its right edge under the battery's.
-  const int16_t iconX = rect.right() - ICON_SIZE - 8;
+  const int16_t iconX = rect.right() - ICON_SIZE - 11;
   renderer.drawIcon(MenuIcon, iconX, rect.bottom() - ICON_SIZE - 5, ICON_SIZE);
   if (selected == value) {
     screen.target().fill(fui::Rect{iconX, static_cast<int16_t>(rect.bottom() - 6), ICON_SIZE, 2},
@@ -188,7 +188,7 @@ void CoverGridHomeUi::drawMenu(UiScreen& screen) {
   auto& target = screen.target();
   const auto ink = fui::Paint::solid(fui::Color::Black);
   const fui::Rect button = menuButtonRect();
-  const fui::Rect panel{static_cast<int16_t>(button.right() - MENU_WIDTH - 12), button.bottom(), MENU_WIDTH,
+  const fui::Rect panel{static_cast<int16_t>(button.right() - MENU_WIDTH - 15), button.bottom(), MENU_WIDTH,
                         static_cast<int16_t>(count * MENU_ROW_HEIGHT)};
   target.fill(panel.inset(fui::Insets{-4, -4, -4, -4}), fui::Paint::solid(fui::Color::White), RADIUS + 4);
   auto text = screen.theme().bodyText;

@@ -12,7 +12,7 @@
 #include "fontIds.h"
 
 namespace {
-constexpr int SIDE = 12;
+constexpr int SIDE = 15;
 constexpr int GAP = 12;
 constexpr int LEVEL_HEIGHT = 60;
 }  // namespace
@@ -205,7 +205,7 @@ Rect PuzzleActivity::levelRow(const int index) const {
   const int count = 1 + static_cast<int>(std::count(levels.begin(), levels.end(), '|'));
   const int top = std::max(t, metrics.topPadding) + metrics.headerHeight + 2 * GAP;
   const int pitch = std::min(LEVEL_HEIGHT + GAP, (renderer.getScreenHeight() - b - top) / count);
-  return Rect{l + 2 * SIDE, top + index * pitch, renderer.getScreenWidth() - l - r - 4 * SIDE, pitch - GAP};
+  return Rect{l + SIDE, top + index * pitch, renderer.getScreenWidth() - l - r - 2 * SIDE, pitch - GAP};
 }
 
 bool PuzzleActivity::isWords(const std::string_view row) {
@@ -334,16 +334,18 @@ void PuzzleActivity::drawCells(const Board& g) {
     if (layout.notes && game.frame.notes[i]) drawNotes(x, y, p, game.frame.notes[i], v >= 0);
   }
   const int width = layout.columns * p, height = layout.rows * p;
-  const auto weight = [&](const int i, const int last) {
-    return i == 0 || i == last || (layout.box > 0 && i % layout.box == 0) ? 2 : 1;
-  };
+  // Lines around a box are heavy and centered on the grid line.
+  const auto heavy = [&](const int i) { return layout.box > 0 && i % layout.box == 0; };
+  const auto weight = [&](const int i, const int last) { return heavy(i) ? 4 : i == 0 || i == last ? 2 : 1; };
+  const auto offset = [&](const int i) { return heavy(i) ? -1 : 0; };
   for (int i = 0; i <= layout.columns; i++) {
     if (layout.chess && i % layout.columns) continue;
-    renderer.fillRect(g.x + i * p, g.y, weight(i, layout.columns), height + 1);
+    renderer.fillRect(g.x + i * p + offset(i), g.y, weight(i, layout.columns), height + 1);
   }
   for (int i = 0; i <= layout.rows; i++) {
     if (layout.chess && i % layout.rows) continue;
-    renderer.fillRect(g.x, g.y + i * p, width + 1, weight(i, layout.rows));
+    renderer.fillRect(g.x + offset(0), g.y + i * p + offset(i), width + weight(0, layout.columns),
+                      weight(i, layout.rows));
   }
 }
 
@@ -441,8 +443,8 @@ void PuzzleActivity::drawMenu() {
     } else {
       renderer.drawRoundedRect(row.x, row.y, row.width, row.height, 1, 5, true);
     }
-    renderer.drawText(UI_12_FONT_ID, row.x + 2 * SIDE, row.y + (row.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2,
-                      name, !level.current);
+    renderer.drawText(UI_12_FONT_ID, row.x + 24, row.y + (row.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2, name,
+                      !level.current);
   }
 }
 

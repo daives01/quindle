@@ -70,8 +70,7 @@ class LibraryListActivity final : public UiTabListActivity {
  private:
   // The screen's own actions, after the base's ACTION_ROW / ACTION_TAB.
   static constexpr freeink::ui::ActionId ACTION_SEARCH = ACTION_TAB_USER;
-  static constexpr freeink::ui::ActionId ACTION_REBUILD = ACTION_SEARCH + 1;
-  static constexpr freeink::ui::ActionId ACTION_BACK = ACTION_REBUILD + 1;
+  static constexpr freeink::ui::ActionId ACTION_BACK = ACTION_SEARCH + 1;
   static constexpr freeink::ui::ActionId ACTION_VIEW = ACTION_BACK + 1;
 
   // Walk the card and write a fresh index. Blocking, with a popup: at ~70 books
@@ -106,7 +105,6 @@ class LibraryListActivity final : public UiTabListActivity {
   // Staged back-out shared by Button::Back and the header back arrow.
   void handleBackAction();
   static void searchActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
-  static void rebuildActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void viewActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void backActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
 
@@ -219,6 +217,7 @@ class LibraryListActivity final : public UiTabListActivity {
   // The books on the page on screen, and the thumbnail each cell draws.
   std::array<std::string, MAX_GRID_CELLS> gridBooks;
   std::array<std::string, MAX_GRID_CELLS> gridThumbs;
+  std::array<bool, MAX_GRID_CELLS> gridHasThumb{};  // checked when a cell changes, not on every draw
   int gridColumns = 3;
   int gridCells = 0;
   int gridThumbHeight = 0;

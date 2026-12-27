@@ -241,7 +241,7 @@
   }
 
   function renderSettingRow(setting, suffix = '') {
-    const name = setting.key === 'longPressButtonBehavior' ? 'Page turn long press' : setting.name;
+    const name = setting.key === 'longPressButtonBehavior' ? 'Page Turn Long Press' : setting.name;
     return '<div class="setting-row" id="row-setting-' + setting.key + suffix + '">' +
       '<label class="setting-name" for="setting-' + setting.key + suffix + '">' + escapeHtml(name) + '</label>' +
       '<span class="setting-control">' + renderControl(setting, suffix) + '</span></div>';
@@ -249,11 +249,11 @@
 
   function renderCategory(settings) {
     const definitions = [
-      ['Home button gestures', ['homeButtonTapAction', 'homeButtonDoubleTapAction', 'homeButtonLongPressAction']],
-      ['Power button', ['shortPwrBtn', 'doublePwrBtn']],
-      ['Front buttons', ['frontButtonFollowOrientation', 'backShortToFileBrowser']],
-      ['Side buttons', ['sideButtonLayout', 'sideButtonFollowOrientation']],
-      ['Taps and gestures', ['touchReaderControls', 'pageTurnGesture', 'previousPageGesture', 'tapForReaderMenu']]
+      ['Home Button Gestures', ['homeButtonTapAction', 'homeButtonDoubleTapAction', 'homeButtonLongPressAction']],
+      ['Power Button', ['shortPwrBtn', 'doublePwrBtn']],
+      ['Front Buttons', ['frontButtonFollowOrientation', 'backShortToFileBrowser']],
+      ['Side Buttons', ['sideButtonLayout', 'sideButtonFollowOrientation']],
+      ['Taps and Gestures', ['touchReaderControls', 'pageTurnGesture', 'previousPageGesture', 'tapForReaderMenu']]
     ];
     const assigned = new Set();
     let grouped = '';
@@ -261,8 +261,8 @@
       const title = definition[0];
       const keys = definition[1];
       if (!settings.some(function(s) { return keys.includes(s.key); })) return;
-      if (title === 'Front buttons') keys.push('longPressButtonBehavior', 'longPressMenuFunction');
-      if (title === 'Side buttons') keys.push('longPressButtonBehavior');
+      if (title === 'Front Buttons') keys.push('longPressButtonBehavior', 'longPressMenuFunction');
+      if (title === 'Side Buttons') keys.push('longPressButtonBehavior');
       grouped += '<section class="controls-group"><h3>' + title + '</h3>';
       keys.forEach(function(key) {
         const setting = settings.find(function(s) { return s.key === key; });

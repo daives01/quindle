@@ -177,7 +177,7 @@ void FileBrowserActivity::provideRow(void* ctx, const uint16_t index, fui::ListI
       item.value = self->rowExtBuf;
     }
   }
-  item.icon = listIconFor(UITheme::getFileIcon(entry));
+  item.icon = listIconFor(UITheme::getFileIcon(entry), 32);
   item.actionValue = static_cast<int16_t>(index);
 }
 
@@ -185,10 +185,7 @@ void FileBrowserActivity::provideRow(void* ctx, const uint16_t index, fui::ListI
 // starting at the viewport top — one SD pass per list page (the reader TOC's
 // refreshTocWindow pattern) instead of one unbounded pass over the whole
 // folder. Getter form: no concatenated copy (a bare-new string append aborts
-// under heap pressure). The last index covers the bottom path band: basepath
-// (possibly a CJK folder name) draws in the same small font, so it must live
-// in the same batch or it would evict the rows' glyphs when the heap gate
-// disables union merging. (prewarmFallbackText appends the truncation
+// under heap pressure). The path band draws in another font. (prewarmFallbackText appends the truncation
 // ellipsis.)
 void FileBrowserActivity::prewarmRowGlyphs(const int start) {
   const int total = static_cast<int>(files.size());
@@ -205,7 +202,7 @@ void FileBrowserActivity::prewarmRowGlyphs(const int start) {
     int count;
   } prewarmCtx{this, clamped, count};
   renderer.prewarmFallbackText(
-      uiScaleSpec().smallFontId,
+      uiScaleSpec().bodyFontId,
       [](const void* ctx, uint32_t i) -> const char* {
         auto* c = const_cast<PrewarmCtx*>(static_cast<const PrewarmCtx*>(ctx));
         if (i < static_cast<uint32_t>(c->count)) {
@@ -652,8 +649,8 @@ void FileBrowserActivity::buildScreen(UiScreen& screen) {
   screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
 
   // Full path band at the bottom: separator on top, left-truncated so the
-  // deepest directory stays visible.
-  {
+  // deepest directory stays visible. The top folder needs none.
+  if (basepath != "/") {
     const int pathLineHeight = renderer.getLineHeight(SMALL_FONT_ID);
     const fui::Rect band = screen.takeBottom(static_cast<int16_t>(pathLineHeight + metrics.verticalSpacing));
     screen.target().fill(fui::Rect{band.x, band.y, band.width, 3}, fui::Paint::solid(fui::Color::Black));
@@ -693,9 +690,8 @@ void FileBrowserActivity::buildScreen(UiScreen& screen) {
   props.action = ACTION_ROW;
   // Tap opens/navigates; long-press shows entry actions (physical buttons stay in loop()).
   props.inputMask = fui::InputTouch | fui::InputLongPress;
-  props.valueInset = 8;  // air between the extension and the row edge
-  // Names use up to two small-font lines; shared list layout sizes each row.
-  fui::TextStyle label = screen.theme().smallText;
+  // Names use up to two lines; shared list layout sizes each row.
+  fui::TextStyle label = screen.theme().bodyText;
   label.maxLines = 2;
   props.labelText = label;
 
@@ -720,7 +716,7 @@ void FileBrowserActivity::drawChrome() {
   std::string folderName =
       (mode == Mode::PickFirmware)
           ? std::string(tr(STR_SELECT_FIRMWARE_FILE))
-          : ((basepath == "/") ? std::string(tr(STR_SD_CARD)) : basepath.substr(basepath.rfind('/') + 1));
+          : ((basepath == "/") ? std::string(tr(STR_BROWSE_FILES)) : basepath.substr(basepath.rfind('/') + 1));
   // Header via GUI.drawHeader (already FreeInkUI-themed) for the battery
   // indicator; the rest of the screen renders through the app.
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, folderName.c_str());

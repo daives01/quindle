@@ -76,11 +76,7 @@ const char* tabLabelFor(const int tab) {
 }  // namespace
 
 LibraryListActivity::LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-    : UiTabListActivity("Library", renderer, mappedInput, true), gridCovers(renderer) {
-  // Three short tab labels: a full-slot pill would stretch across a third of
-  // the screen, so cap it at the label plus padding (slots stay put).
-  tabPillMaxPad = 16;
-}
+    : UiTabListActivity("Library", renderer, mappedInput, true), gridCovers(renderer) {}
 
 void LibraryListActivity::onEnter() {
   // One lock across the base lifecycle AND the data phase: the base onEnter
@@ -91,7 +87,6 @@ void LibraryListActivity::onEnter() {
   RenderLock lock(*this);
   UiTabListActivity::onEnter();
   app.on(ACTION_SEARCH, &LibraryListActivity::searchActionTrampoline, this);
-  app.on(ACTION_REBUILD, &LibraryListActivity::rebuildActionTrampoline, this);
   app.on(ACTION_BACK, &LibraryListActivity::backActionTrampoline, this);
   app.on(ACTION_VIEW, &LibraryListActivity::viewActionTrampoline, this);
   if (gridView()) gridCovers.begin();
@@ -724,10 +719,6 @@ void LibraryListActivity::backActionTrampoline(const fui::ActionEvent&, void* us
   static_cast<LibraryListActivity*>(user)->handleBackAction();
 }
 
-void LibraryListActivity::rebuildActionTrampoline(const fui::ActionEvent&, void* user) {
-  static_cast<LibraryListActivity*>(user)->promptRebuildIndex();
-}
-
 // Title and author for one entry, read straight from the index. Only ever
 // called for rows about to be drawn, so at most a screenful of strings exists
 // at once.
@@ -919,6 +910,7 @@ void LibraryListActivity::makeNextCover() {
     const bool made = book_covers::makeThumb(book, gridThumbHeight);
     if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
     if (made) {
+      gridHasThumb[cell] = true;
       gridCovers.invalidate(cell);
       ++gridNewCovers;
     }
@@ -933,20 +925,19 @@ void LibraryListActivity::makeNextCover() {
 
 void LibraryListActivity::buildGrid(UiScreen& screen) {
   constexpr int GAP = 12;
-  constexpr int LABEL_GAP = 6;
   auto& nav = activeNav();
   const int count = listCount();
-  const auto side = static_cast<int16_t>(UITheme::getInstance().getMetrics().headerSidePadding);
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const auto side = static_cast<int16_t>(metrics.listInset + metrics.listSidePadding);
   const fui::Rect body = screen.body().inset(fui::Insets{0, side, 0, side});
-  const int labelHeight = screen.target().lineHeight(screen.theme().smallText.font);
 
   // Covers follow the width, then shrink when that fits another row.
   gridColumns = body.width > body.height ? 5 : 3;
   const int width = (body.width - (gridColumns - 1) * GAP) / gridColumns;
-  const int full = width * 3 / 2 + LABEL_GAP + labelHeight;
+  const int full = width * 3 / 2;
   const int rows = std::clamp((body.height + GAP + full * 2 / 3) / (full + GAP), 1, MAX_GRID_CELLS / gridColumns);
   const int rowHeight = (body.height - (rows - 1) * GAP) / rows;
-  const int coverHeight = std::max(1, std::min(width * 3 / 2, rowHeight - LABEL_GAP - labelHeight));
+  const int coverHeight = std::max(1, std::min(width * 3 / 2, rowHeight));
   gridCells = gridColumns * rows;
 
   if (nav.followOnBuild.exchange(false)) nav.top = selectedEntry();
@@ -969,13 +960,15 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
       rowTextFor(entry, winTitles[cell], author);
       pathFor(entry, path);
     }
-    if (path != gridBooks[cell] || resized) {
+    const bool changed = path != gridBooks[cell] || resized;
+    if (changed) {
       gridBooks[cell] = path;
       gridCovers.invalidate(cell);
       gridNextCell = 0;
     }
     const std::string thumb = path.empty() ? std::string() : book_covers::thumbTemplate(path);
     gridThumbs[cell] = thumb.empty() ? thumb : UITheme::getCoverThumbPath(thumb, thumbHeight);
+    if (changed) gridHasThumb[cell] = !gridThumbs[cell].empty() && Storage.exists(gridThumbs[cell].c_str());
   }
 
   fui::CoverGridProps grid;
@@ -988,10 +981,8 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
   grid.coverSize = fui::Size{static_cast<int16_t>(coverHeight * 2 / 3), static_cast<int16_t>(coverHeight)};
   grid.rowHeight = static_cast<int16_t>(rowHeight);
   grid.gap = grid.rowGap = GAP;
-  grid.titleText = screen.theme().smallText;
-  grid.titleText.maxLines = 1;
-  grid.labelHeight = static_cast<int16_t>(labelHeight);
-  grid.labelGap = LABEL_GAP;
+  grid.columnLayout = fui::CoverGridColumnLayout::SpaceBetween;
+  grid.labelHeight = grid.labelGap = 0;
   grid.scrollIndicator = false;
   grid.selectionIndicator = fui::CoverGridSelectionIndicator::CoverFrame;
   grid.cellStyles = screen.theme().listRow;
@@ -1003,11 +994,20 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
     auto& self = *static_cast<LibraryListActivity*>(user);
     return fui::coverGridItem(self.winTitles[entry - self.activeNav().top].c_str(), entry);
   };
-  grid.coverPainter = [](fui::DrawTarget&, const fui::Rect rect, const fui::CoverGridItem&, const uint16_t entry,
+  grid.coverPainter = [](fui::DrawTarget& target, const fui::Rect rect, const fui::CoverGridItem&, const uint16_t entry,
                          void* user) {
     auto& self = *static_cast<LibraryListActivity*>(user);
     const size_t cell = entry - self.activeNav().top;
-    return self.gridCovers.paint(rect, cell, self.gridThumbs[cell]);
+    if (self.gridHasThumb[cell]) return self.gridCovers.paint(rect, cell, self.gridThumbs[cell]);
+    // No cover: the title takes its place.
+    target.fill(rect, fui::Paint::solid(fui::Color::White));
+    target.stroke(rect, fui::Paint::solid(fui::Color::Black), 1);
+    auto title = self.app.theme().smallText;
+    title.bold = true;
+    title.align = fui::TextAlign::Center;
+    title.maxLines = 5;
+    target.text(rect.inset(fui::Insets{8, 8, 8, 8}), self.winTitles[cell].c_str(), title);
+    return true;
   };
   fui::coverGrid(screen.frame(), body, grid);
 }
@@ -1148,18 +1148,6 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
     header.leadingIcon = fui::bitmapFromIcon(icon_header_back_32);
     header.leadingAction = ACTION_BACK;
   }
-  if (!degraded) {
-    // Keep both touch actions together on the right; button boards reach
-    // rebuild through the row options menu.
-    header.trailingIcon = fui::bitmapFromIcon(icon_search_32);
-    header.trailingAction = ACTION_SEARCH;
-    if (mappedInput.hasTouch()) {
-      header.trailingAdjacentIcon = fui::bitmapFromIcon(icon_refresh_cw_32);
-      header.trailingAdjacentAction = ACTION_REBUILD;
-    }
-    // Vertical placement comes from applyHeaderStatus: buttons center on the
-    // unified band.
-  }
   const auto frameRect = screen.frame().screen();
   // Header and tabs share a screen-relative boundary, independent of bezel insets.
   const fui::Rect band = BaseTheme::headerBand(renderer,
@@ -1167,20 +1155,25 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
                                                          frameRect.width, static_cast<int16_t>(metrics.headerHeight)},
                                                header);
   const int16_t button = header.trailingSize > 0 ? header.trailingSize : static_cast<int16_t>(band.height - 8);
+  // Search and, on touch boards, the view switch. The icons end at the same edge as the battery.
   const bool showViewSwitch = !degraded && mappedInput.hasTouch();
-  if (showViewSwitch) header.rightReserve = static_cast<int16_t>(button + 4);
+  if (!degraded) header.rightReserve = static_cast<int16_t>((showViewSwitch ? 2 : 1) * (button + 4));
   fui::header(screen.frame(), band, header);
-  if (showViewSwitch) {
-    // Left of the header's own two buttons, showing the view it switches to.
-    fui::ButtonProps view;
-    view.icon = fui::bitmapFromIcon(SETTINGS.libraryGridView ? icon_list_view_32 : icon_grid_view_32);
-    view.action = ACTION_VIEW;
-    view.styles = header.trailingStyles;
-    view.minTouchSize = header.minTouchSize;
+  const auto action = [&](const fui::BitmapRef icon, const fui::ActionId id, const int fromRight) {
+    fui::ButtonProps props;
+    props.icon = icon;
+    props.action = id;
+    props.styles = header.trailingStyles;
+    props.minTouchSize = header.minTouchSize;
     fui::button(screen.frame(),
-                fui::Rect{static_cast<int16_t>(band.right() - 12 - 3 * button - 8),
+                fui::Rect{static_cast<int16_t>(band.right() - 3 - button - fromRight * (button + 4)),
                           static_cast<int16_t>(band.y + 4 + header.actionOffsetY), button, button},
-                view);
+                props);
+  };
+  if (!degraded) action(fui::bitmapFromIcon(icon_search_32), ACTION_SEARCH, 0);
+  if (showViewSwitch) {
+    // Shows the view it switches to.
+    action(fui::bitmapFromIcon(SETTINGS.libraryGridView ? icon_list_view_32 : icon_grid_view_32), ACTION_VIEW, 1);
   }
 }
 
