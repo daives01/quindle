@@ -864,7 +864,8 @@ void BaseTheme::fillPopupProgress(const GfxRenderer& renderer, const Rect& layou
 
 void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, const int currentPage,
                               const int pageCount, std::string title, const int paddingBottom, const int textYOffset,
-                              const bool fillMargin, const bool isPageBookmarked, const bool pageCountEstimated) {
+                              const bool fillMargin, const bool isPageBookmarked, const bool pageCountEstimated,
+                              const int minutesLeft) {
   auto metrics = UITheme::getInstance().getMetrics();
   int orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft;
   renderer.getOrientedViewableTRBL(&orientedMarginTop, &orientedMarginRight, &orientedMarginBottom,
@@ -915,6 +916,22 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
     renderer.drawText(SMALL_FONT_ID, progressX + estimateWidth + estimateSpacing, textY, progressStr);
 
     rightClusterWidth += estimateWidth + estimateSpacing + progressTextWidth;
+  }
+
+  if (sb.showTimeLeft && minutesLeft > 0) {
+    char time[24];
+    if (minutesLeft < 60) {
+      snprintf(time, sizeof(time), "%d%s", minutesLeft, tr(STR_STATS_MIN));
+    } else {
+      snprintf(time, sizeof(time), "%d%s %d%s", minutesLeft / 60, tr(STR_STATS_HOUR), minutesLeft % 60,
+               tr(STR_STATS_MIN));
+    }
+    char text[48];
+    snprintf(text, sizeof(text), tr(STR_TIME_LEFT), time);
+    const int gap = rightClusterWidth > 0 ? 10 : 0;
+    const int width = renderer.getTextWidth(SMALL_FONT_ID, text);
+    renderer.drawText(SMALL_FONT_ID, rightClusterX - rightClusterWidth - gap - width, textY, text);
+    rightClusterWidth += gap + width;
   }
 
   // Draw Progress Bar
@@ -1066,7 +1083,7 @@ void BaseTheme::drawSelectionHandle(const GfxRenderer& renderer, const Rect rect
 void BaseTheme::drawSelectionActions(const GfxRenderer& renderer, const Rect rect, const int count,
                                      const int firstAction) {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const char* labels[] = {tr(STR_LOOKUP), tr(STR_CLIP), tr(STR_BOOKMARK_OPTION)};
+  const char* labels[] = {tr(STR_LOOKUP), tr(STR_CLIP), tr(STR_BOOKMARK_OPTION), tr(STR_SEARCH)};
   for (int i = 0; i < count; ++i) {
     const Rect button = selectionGeometry::button(rect, i, metrics.menuSpacing, count);
     renderer.fillRoundedRect(button.x, button.y, button.width, button.height, metrics.controlRadius, Color::White);

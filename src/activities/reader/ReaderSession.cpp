@@ -13,12 +13,14 @@ uint16_t ReaderSession::clampProgress(const int progressBp) {
 
 void ReaderSession::noteTurn(const bool forward, const bool succeeded) { pendingForward = forward && succeeded; }
 
-void ReaderSession::onRenderComplete(const uint32_t monotonicMs, const int64_t sessionEpoch, const bool epochFromChip,
-                                     const int progressBp) {
+ReaderSession::PageRead ReaderSession::onRenderComplete(const uint32_t monotonicMs, const int64_t sessionEpoch,
+                                                        const bool epochFromChip, const int progressBp) {
+  PageRead page;
   const uint16_t progress = clampProgress(progressBp);
-  if (pendingForward && hasAnchor && anchorEpoch > 0) {
-    const uint32_t elapsedMs = monotonicMs - anchorMs;
-    if (elapsedMs >= MIN_DWELL_MS) {
+  const uint32_t elapsedMs = monotonicMs - anchorMs;
+  if (pendingForward && hasAnchor && elapsedMs >= MIN_DWELL_MS) {
+    page = {elapsedMs, progress > anchorProgress ? static_cast<uint32_t>(progress - anchorProgress) : 0u};
+    if (anchorEpoch > 0) {
       if (durationMs == 0) {
         startEpoch = anchorEpoch;
         startChip = anchorChip;
@@ -36,6 +38,7 @@ void ReaderSession::onRenderComplete(const uint32_t monotonicMs, const int64_t s
   anchorProgress = progress;
   hasAnchor = true;
   pendingForward = false;
+  return page;
 }
 
 void ReaderSession::reset() { *this = ReaderSession{}; }

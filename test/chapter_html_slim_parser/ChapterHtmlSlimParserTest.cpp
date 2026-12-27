@@ -1,5 +1,6 @@
 #include <Epub.h>
 #include <Epub/Page.h>
+#include <Epub/TextSearch.h>
 #include <Epub/converters/ImageDimsProbe.h>
 #include <GfxRenderer.h>
 #include <gtest/gtest.h>
@@ -254,6 +255,37 @@ TEST_F(ChapterHtmlSlimParserTest, StopDuringFinalFlushDoesNotEmitAnotherPage) {
   };
   EXPECT_FALSE(parser.finishParse());
   EXPECT_EQ(pages, 1u);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, SearchOffsetsNameTheWordsOnThePage) {
+  const std::string html =
+      "<!DOCTYPE html SYSTEM \"xhtml11.dtd\"><html><head><title>needle</title></head><body>\n "
+      "<p>Caf\xC3\xA9&nbsp;one</p><style>x</style>"
+      "<table><tr><td>cell</td><td>needle0</td></tr></table>&unknown;<ruby>\xE6\xBC\xA2<rp>(</rp><rt>k</rt></ruby>"
+      "<p hidden=\"\">gone</p><p>ex\xC2\xADtra needle1, <i>need</i>le2</p></body></html>";
+  const ScopedTempDir tempDir;
+  filepath = (tempDir.path() / "search.xhtml").string();
+  std::ofstream(filepath) << html;
+  std::vector<std::pair<TextBlock::SourceRange, std::string>> words;
+  parser.completePageFn = [&](std::unique_ptr<Page> page, auto, auto, auto) {
+    for (const auto& element : page->elements) {
+      if (element->getTag() != TAG_PageLine) continue;
+      const auto& block = *static_cast<const PageLine&>(*element).getBlock();
+      for (uint16_t i = 0; i < block.wordCount(); ++i) words.emplace_back(block.wordSourceRange(i), block.wordText(i));
+    }
+  };
+  ASSERT_TRUE(parser.parseAndBuildPages());
+
+  std::vector<std::string> found;
+  TextSearch search("needle", [&](const TextSearch::Match& match) {
+    for (const auto& [range, text] : words) {
+      if (match.start >= range.start && match.start < range.end) found.push_back(text);
+    }
+    return true;
+  });
+  EXPECT_EQ(search.write(reinterpret_cast<const uint8_t*>(html.data()), html.size()), html.size());
+  EXPECT_TRUE(search.finish());
+  EXPECT_EQ(found, (std::vector<std::string>{"needle0", "needle1,", "need"}));
 }
 
 TEST_F(ChapterHtmlSlimParserTest, RubySurvivesPartialParagraphExtraction) {

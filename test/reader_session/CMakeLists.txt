@@ -1,5 +1,6 @@
 add_executable(ReaderSessionTest
   ReaderSessionTest.cpp
+  ReadingPaceTest.cpp
   ${REPO_ROOT}/src/activities/reader/ReaderSession.cpp
 )
 

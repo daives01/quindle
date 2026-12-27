@@ -41,6 +41,31 @@ inline bool saveProgress(const Epub& epub, int spineIndex, int pageNumber, int p
   return true;
 }
 
+// pace.bin: milliseconds read, then basis points of the book read in them, both u32 LE.
+inline bool savePace(const Epub& epub, const uint32_t ms, const uint32_t progress) {
+  const uint32_t values[2] = {ms, progress};
+  uint8_t data[sizeof(values)];
+  for (size_t i = 0; i < sizeof(data); ++i) data[i] = values[i / 4] >> (i % 4 * 8);
+  HalFile file;
+  return Storage.openFileForWrite("ERS", epub.getCachePath() + "/pace.bin", file) &&
+         file.write(data, sizeof(data)) == sizeof(data);
+}
+
+inline bool loadPace(const Epub& epub, uint32_t& ms, uint32_t& progress) {
+  const std::string path = epub.getCachePath() + "/pace.bin";
+  HalFile file;
+  uint8_t data[8];
+  if (!Storage.exists(path.c_str()) || !Storage.openFileForRead("ERS", path, file) ||
+      file.read(data, sizeof(data)) != sizeof(data)) {
+    return false;
+  }
+  uint32_t values[2] = {};
+  for (size_t i = 0; i < sizeof(data); ++i) values[i / 4] |= static_cast<uint32_t>(data[i]) << (i % 4 * 8);
+  ms = values[0];
+  progress = values[1];
+  return true;
+}
+
 inline const PageLink* linkAtPoint(const std::vector<PageLink>& links, const int x, const int y, const int marginLeft,
                                    const int marginTop) {
   // Finger slop, plus a floor on the target width: a note marker is often a single superscript

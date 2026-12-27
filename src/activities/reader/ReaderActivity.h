@@ -7,6 +7,7 @@
 
 #include "EndOfBookOptions.h"
 #include "ReaderSession.h"
+#include "ReadingPace.h"
 #include "activities/Activity.h"
 
 class ReaderActivity : public Activity {
@@ -20,6 +21,7 @@ class ReaderActivity : public Activity {
   std::unique_ptr<EndOfBookOptions> endOfBookOptions;
   std::atomic<bool> endOfBookOptionsReady{false};
   ReaderSession readerSession;
+  ReadingPace pace;
   std::atomic<bool> pageRendered{false};
   bool bookRemembered = false;
   void markPageRendered() { pageRendered.store(true, std::memory_order_release); }
@@ -45,6 +47,7 @@ class ReaderActivity : public Activity {
   // string and for the session's render-complete basis points, and
   // EpubReaderActivity overrides getProgressBasisPoints() and falls back to it.
   int getProgressPercent() const { return getScreenshotInfo().progressPercent; }
+  virtual void savePace() {}
   virtual int getProgressBasisPoints() const { return getProgressPercent() * 100; }
 
   virtual bool handleFormatInput() { return false; }

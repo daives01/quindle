@@ -21,10 +21,12 @@ constexpr fui::ActionId ACTION_PREV = 3;     // scrub row: previous chapter
 constexpr fui::ActionId ACTION_NEXT = 4;     // scrub row: next chapter
 constexpr fui::ActionId ACTION_SCRUB = 5;    // progress track: dragPermille along the book
 constexpr fui::ActionId ACTION_ROW = 6;      // panel list row, value = row index
+constexpr fui::ActionId ACTION_RETURN = 7;   // back to where the last jump began
 
 // Scrub row: two small round-cornered chapter buttons flanking a thin progress
 // track with a round knob -- the reading page's chrome is light, so the
 // controls stay slim rather than control-center sized.
+constexpr int16_t kReturnH = 48;      // "Back to 34%" button
 constexpr int16_t kScrubButton = 36;  // chapter step buttons (square)
 constexpr int16_t kScrubKnob = 16;    // round knob on the 2px progress track
 constexpr int16_t kScrubGap = 12;     // air between the buttons and the track
@@ -48,7 +50,7 @@ void ReaderToolbarUi::begin() {
   resetUi();
   pending_ = Routed{};
   nav_.reset();
-  for (fui::ActionId id = ACTION_DISMISS; id <= ACTION_ROW; ++id) {
+  for (fui::ActionId id = ACTION_DISMISS; id <= ACTION_RETURN; ++id) {
     app.on(id, &ReaderToolbarUi::onAction, this);
   }
   app.setScreen(&ReaderToolbarUi::screenFn, this);
@@ -81,7 +83,7 @@ void ReaderToolbarUi::onAction(const fui::ActionEvent& event, void* user) {
   Routed& out = self->pending_;
   out.value = event.value;
   out.permille = event.dragPermille;
-  if (event.action >= ACTION_DISMISS && event.action <= ACTION_ROW) out.event = static_cast<Event>(event.action);
+  if (event.action >= ACTION_DISMISS && event.action <= ACTION_RETURN) out.event = static_cast<Event>(event.action);
   if (out.event == Event::Scrub && event.dragPermille < 0) out.event = Event::None;
   // A handled action repaints through the reader's own fast path, not through
   // app.invalidate(): the page underneath is the reader's to draw.
@@ -135,7 +137,8 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
   // air between them (a full spaceLg under the scrub row, so the progress
   // track and its chapter buttons don't crowd the meta line).
   const int16_t metaH = screen.target().lineHeight(tokens.smallText.font);
-  const int16_t contentH = static_cast<int16_t>(tokens.spaceMd + kScrubButton + tokens.spaceLg + metaH +
+  const int16_t returnH = model_.returnLabel ? static_cast<int16_t>(kReturnH + tokens.spaceLg) : 0;
+  const int16_t contentH = static_cast<int16_t>(tokens.spaceMd + returnH + kScrubButton + tokens.spaceLg + metaH +
                                                 tokens.spaceSm + kToolRowH + tokens.spaceSm);
   fui::SheetProps sheetProps;
   sheetProps.anchor = fui::SheetEdge::Bottom;
@@ -151,25 +154,34 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
   screen.insetContent(fui::Insets{0, tokens.spaceLg, 0, tokens.spaceLg});
   screen.spacer(tokens.spaceMd);
 
+  // The outline shared by the buttons here.
+  stepProps_.inputMask = fui::InputTouch;
+  stepProps_.styles.explicitlySet = true;
+  stepProps_.styles.normal.background = fui::Paint::solid(fui::Color::White);
+  stepProps_.styles.normal.foreground = fui::Paint::solid(fui::Color::Black);
+  stepProps_.styles.normal.border = fui::Paint::solid(fui::Color::Black);
+  stepProps_.styles.normal.borderWidth = 1;
+  stepProps_.styles.normal.radius = tokens.controlRadius;
+  stepProps_.styles.selected = stepProps_.styles.normal;
+  stepProps_.styles.focused = stepProps_.styles.normal;
+  stepProps_.styles.disabled = stepProps_.styles.normal;
+  stepProps_.styles.active = stepProps_.styles.normal;
+  stepProps_.styles.active.background = fui::Paint::solid(fui::Color::Black);
+  stepProps_.styles.active.foreground = fui::Paint::solid(fui::Color::White);
+
+  if (model_.returnLabel) {
+    stepProps_.label = model_.returnLabel;
+    stepProps_.icon = {};
+    stepProps_.action = ACTION_RETURN;
+    screen.button(stepProps_, screen.takeTop(kReturnH, tokens.spaceLg));
+  }
+
   // Scrub row: < [progress track + knob: tap/drag to jump] >
   {
     const fui::Rect band = screen.takeTop(kScrubButton, tokens.spaceLg);
     stepProps_.label = nullptr;
     stepProps_.icon = fui::bitmapFromIcon(icon_reader_back_24);
     stepProps_.action = ACTION_PREV;
-    stepProps_.inputMask = fui::InputTouch;
-    stepProps_.styles.explicitlySet = true;
-    stepProps_.styles.normal.background = fui::Paint::solid(fui::Color::White);
-    stepProps_.styles.normal.foreground = fui::Paint::solid(fui::Color::Black);
-    stepProps_.styles.normal.border = fui::Paint::solid(fui::Color::Black);
-    stepProps_.styles.normal.borderWidth = 1;
-    stepProps_.styles.normal.radius = tokens.controlRadius;
-    stepProps_.styles.selected = stepProps_.styles.normal;
-    stepProps_.styles.focused = stepProps_.styles.normal;
-    stepProps_.styles.disabled = stepProps_.styles.normal;
-    stepProps_.styles.active = stepProps_.styles.normal;
-    stepProps_.styles.active.background = fui::Paint::solid(fui::Color::Black);
-    stepProps_.styles.active.foreground = fui::Paint::solid(fui::Color::White);
     screen.button(stepProps_, fui::Rect{band.x, band.y, kScrubButton, kScrubButton});
     stepProps_.icon = fui::bitmapFromIcon(icon_reader_next_24);
     stepProps_.action = ACTION_NEXT;

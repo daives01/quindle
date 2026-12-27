@@ -19,6 +19,7 @@
 #include "ProgressMapper.h"
 #include "ReaderActivity.h"
 #include "ReaderToolbarUi.h"
+#include "ReturnStack.h"
 #include "components/OptionPopup.h"
 
 class EpubReaderActivity final : public ReaderActivity {
@@ -123,15 +124,9 @@ class EpubReaderActivity final : public ReaderActivity {
   std::vector<PageLink> currentPageLinks;
   int currentPageLinkMarginLeft = 0;
   int currentPageLinkMarginTop = 0;
-  struct SavedPosition {
-    int spineIndex;
-    int pageNumber;
-  };
-  static constexpr int MAX_FOOTNOTE_DEPTH = 3;
-  SavedPosition savedPositions[MAX_FOOTNOTE_DEPTH] = {};
-  int footnoteDepth = 0;
-  // The back-stack outlives the reader (sleep, home) in links.bin so Back
-  // still returns to where a followed link was tapped.
+  ReturnStack returnStack;  // changed only under RenderLock: the toolbar draws from it
+  // Followed links outlive the reader (sleep, home) in links.bin so Back
+  // still returns to where one was tapped.
   void saveLinkStack() const;
   void loadLinkStack();
 
@@ -223,8 +218,18 @@ class EpubReaderActivity final : public ReaderActivity {
   ClipSelectionActivity::Selection lookupReturnSelection;
   void startClipSelection(int initialX = -1, int initialY = -1,
                           ClipSelectionActivity::Mode mode = ClipSelectionActivity::Mode::Clip);
+  std::string searchQuery;  // the last one, offered again
+  // The match jumped to, marked until the page turns.
+  struct {
+    int spineIndex = -1;
+    uint32_t start = 0;
+    uint32_t end = 0;
+  } foundMatch;
   int clippingAtPoint(const Page& page, int x, int y) const;
   void openClippings();
+  void openSearch();
+  void searchFor(std::string query);
+  void jumpTo(const ProgressChangeResult& target);  // applyProgressChange() that Back can undo
   void applyProgressChange(const ProgressChangeResult& progress);
   bool launchKOReaderSync();
   unsigned long confirmLongPressThreshold() const;
@@ -234,7 +239,9 @@ class EpubReaderActivity final : public ReaderActivity {
   void updateBookmarkFlag();
 
   void navigateToHref(const std::string& href, bool savePosition = false);
+  void pushReturnPlace(bool jump);  // Caller holds RenderLock.
   void restoreSavedPosition();
+  std::string returnLabel() const;
 
   void renderContents(std::unique_ptr<Page> page, int orientedMarginTop, int orientedMarginRight,
                       int orientedMarginBottom, int orientedMarginLeft);
@@ -265,6 +272,8 @@ class EpubReaderActivity final : public ReaderActivity {
   std::string getBookAuthor() const override { return epub ? epub->getAuthor() : ""; }
   std::string getBookThumbBmpPath() const override { return epub ? epub->getThumbBmpPath() : ""; }
   int getProgressBasisPoints() const override;
+  void savePace() override;
+  uint32_t savedPaceMs = 0;
   void renderBook() override;
   void onEndOfBookRendered() override;
 

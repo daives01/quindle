@@ -160,6 +160,7 @@ void ReaderActivity::onExit() {
 void ReaderActivity::prepareForSleep() { flushReaderSession(); }
 
 void ReaderActivity::flushReaderSession() {
+  savePace();
   if (!readerSession.isEmitWorthy()) {
     readerSession.reset();
     return;
@@ -311,7 +312,8 @@ void ReaderActivity::render(RenderLock&&) {
   renderBook();
   bool fromChip = false;
   const int64_t epoch = readingSessionLog::clockNow(&fromChip);
-  readerSession.onRenderComplete(millis(), epoch, fromChip, getProgressBasisPoints());
+  const auto page = readerSession.onRenderComplete(millis(), epoch, fromChip, getProgressBasisPoints());
+  if (page.ms > 0) pace.addPage(page.ms, page.progressBp);
 }
 
 bool ReaderActivity::handleForcedRefresh() {

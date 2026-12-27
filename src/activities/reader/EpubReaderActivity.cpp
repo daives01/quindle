@@ -2,6 +2,7 @@
 
 #include <BlePageTurner.h>
 #include <Epub/Page.h>
+#include <Epub/TextSearch.h>
 #include <Epub/blocks/TextBlock.h>
 #include <FontCacheManager.h>
 #include <FsHelpers.h>
@@ -27,6 +28,7 @@
 
 #include "../../util/BookmarkFile.h"
 #include "BookFontSystem.h"
+#include "BookSearchActivity.h"
 #include "BookmarkEntry.h"
 #include "ChapterBuildGate.h"
 #include "ClipSelectionActivity.h"
@@ -57,6 +59,7 @@
 #include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "clippings/ClippingText.h"
 #include "clippings/ClippingsManager.h"
 #include "components/UITheme.h"
@@ -194,7 +197,7 @@ EpubReaderActivity::~EpubReaderActivity() {
   // A radio still stopped for this book's build may start again in the next one.
   if (radioReleasedForBuild.load()) bleturner::afterPaint();
 
-  if (footnoteDepth > 0 && epub) saveLinkStack();
+  if (epub) saveLinkStack();
 
   section.reset();
   CLIPPINGS.unload();
@@ -286,6 +289,11 @@ bool EpubReaderActivity::loadBook() {
     }
   }
 
+  uint32_t paceMs = 0;
+  uint32_t paceProgress = 0;
+  if (EpubReaderUtils::loadPace(*epub, paceMs, paceProgress)) pace.restore(paceMs, paceProgress);
+  savedPaceMs = pace.milliseconds();
+
   loadLinkStack();
   loadCachedBookmarks();
   if (!CLIPPINGS.loadForBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), "epub")) {
@@ -329,22 +337,23 @@ void EpubReaderActivity::openReaderMenu() {
   const ChapterPosition position = chapterPosition();
   const int bookProgressPercent = bookPercentFor(position);
 
-  startActivityForResult(std::make_unique<EpubReaderMenuActivity>(
-                             renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages,
-                             bookProgressPercent, SETTINGS.orientation, !currentPageFootnotes.empty(),
-                             !cachedBookmarks.empty(), CLIPPINGS.hasClippings(), selectedMenuAction),
-                         [this](const ActivityResult& result) {
-                           const auto& menu = std::get<MenuResult>(result.data);
+  startActivityForResult(
+      std::make_unique<EpubReaderMenuActivity>(renderer, mappedInput, epub->getTitle(), position.displayPage(),
+                                               position.totalPages, bookProgressPercent, SETTINGS.orientation,
+                                               !currentPageFootnotes.empty(), !cachedBookmarks.empty(),
+                                               CLIPPINGS.hasClippings(), !returnStack.empty(), selectedMenuAction),
+      [this](const ActivityResult& result) {
+        const auto& menu = std::get<MenuResult>(result.data);
 
-                           if (SETTINGS.orientation != menu.orientation) {
-                             applyOrientation(menu.orientation);
-                           }
+        if (SETTINGS.orientation != menu.orientation) {
+          applyOrientation(menu.orientation);
+        }
 
-                           toggleAutoPageTurn(menu.pageTurnOption);
-                           if (!result.isCancelled) {
-                             onReaderMenuConfirm(static_cast<EpubReaderMenuActivity::MenuAction>(menu.action));
-                           }
-                         });
+        toggleAutoPageTurn(menu.pageTurnOption);
+        if (!result.isCancelled) {
+          onReaderMenuConfirm(static_cast<EpubReaderMenuActivity::MenuAction>(menu.action));
+        }
+      });
 }
 
 // Runs on the render task, under its lock, right before every chapter build. The page turner's
@@ -598,6 +607,10 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
       requestUpdate();
       return;
     }
+    if (clipping.action == ClippingResult::Action::Search) {
+      searchFor(TextSearch::phrase(clipping.text));
+      return;
+    }
     if (clipping.action == ClippingResult::Action::Lookup) {
       auto page = section ? section->loadPage(section->currentPage) : nullptr;
       if (!page) {
@@ -703,6 +716,41 @@ void EpubReaderActivity::openFootnoteSelect(const bool reopenMenuOnCancel) {
   });
 }
 
+void EpubReaderActivity::openSearch() {
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH), searchQuery,
+                                                           TextSearch::MAX_QUERY);
+  if (!keyboard) {
+    LOG_ERR("ERS", "OOM: search keyboard");
+    return;
+  }
+  startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
+    if (result.isCancelled || std::get<KeyboardResult>(result.data).text.empty()) {
+      openReaderMenu();
+      return;
+    }
+    searchFor(std::get<KeyboardResult>(result.data).text);
+  });
+}
+
+void EpubReaderActivity::searchFor(std::string query) {
+  searchQuery = std::move(query);
+  auto search = makeUniqueNoThrow<BookSearchActivity>(renderer, mappedInput, epub, searchQuery);
+  if (!search) {
+    LOG_ERR("ERS", "OOM: search");
+    requestUpdate();
+    return;
+  }
+  startActivityForResult(std::move(search), [this](const ActivityResult& result) {
+    if (!result.isCancelled) {
+      if (const auto* match = std::get_if<ProgressChangeResult>(&result.data)) {
+        jumpTo(*match);
+        return;
+      }
+    }
+    requestUpdate();
+  });
+}
+
 void EpubReaderActivity::openClippings() {
   if (!CLIPPINGS.hasClippings()) {
     requestUpdate();
@@ -716,7 +764,7 @@ void EpubReaderActivity::openClippings() {
   startActivityForResult(std::move(list), [this](const ActivityResult& result) {
     if (!result.isCancelled) {
       if (const auto* progress = std::get_if<ProgressChangeResult>(&result.data)) {
-        applyProgressChange(*progress);
+        jumpTo(*progress);
         return;
       }
     }
@@ -928,7 +976,7 @@ void EpubReaderActivity::loop() {
         startClipSelection();
         return;
       case CrossPointSettings::LP_MENU_FOOTNOTES:
-        if (footnoteDepth > 0) {
+        if (!returnStack.empty()) {
           restoreSavedPosition();
         } else {
           openFootnoteSelect(false);
@@ -1000,7 +1048,7 @@ void EpubReaderActivity::loop() {
     return;  // no build step before the menu shows
   }
 
-  if (footnoteDepth > 0 && mappedInput.wasReleased(MappedInputManager::Button::Back) &&
+  if (!returnStack.empty() && mappedInput.wasReleased(MappedInputManager::Button::Back) &&
       mappedInput.getHeldTime() < ReaderUtils::GO_BACK_OR_HOME_MS) {
     restoreSavedPosition();
     return;
@@ -1019,7 +1067,7 @@ void EpubReaderActivity::loop() {
   if ((!endOfBookMenuOpen && mappedInput.homeButtonAction() == HomeButtonAction::Footnotes) ||
       (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::FOOTNOTES && mappedInput.wasPowerSingleClick() &&
        !mappedInput.wasReleased(MappedInputManager::Button::Down))) {
-    if (footnoteDepth > 0) {
+    if (!returnStack.empty()) {
       restoreSavedPosition();
     } else {
       openFootnoteSelect(false);
@@ -1158,6 +1206,7 @@ void EpubReaderActivity::jumpToPercent(int percent) {
 
   {
     RenderLock lock;
+    pushReturnPlace(true);
     clearDeferredReposition();
     currentSpineIndex = targetSpineIndex;
     nextPageNumber = 0;
@@ -1165,6 +1214,15 @@ void EpubReaderActivity::jumpToPercent(int percent) {
     section.reset();
   }
   requestUpdate();
+}
+
+void EpubReaderActivity::jumpTo(const ProgressChangeResult& target) {
+  {
+    RenderLock lock;
+    pushReturnPlace(true);
+    if (target.visibleTextEnd) foundMatch = {target.spineIndex, target.visibleTextOffset, target.visibleTextEnd};
+  }
+  applyProgressChange(target);
 }
 
 void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
@@ -1231,9 +1289,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
     if (result.isCancelled) {
       openReaderMenu();
     } else {
-      const auto& sync = std::get<ProgressChangeResult>(result.data);
-
-      applyProgressChange(sync);
+      jumpTo(std::get<ProgressChangeResult>(result.data));
     }
   };
 
@@ -1266,6 +1322,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
             }
             const auto& chapterResult = std::get<ChapterResult>(result.data);
             RenderLock lock;
+            pushReturnPlace(true);
             clearDeferredReposition();
             currentSpineIndex = chapterResult.spineIndex;
             pendingAnchor = chapterResult.anchor;
@@ -1273,6 +1330,10 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
             section.reset();
             requestUpdate();
           });
+      break;
+    }
+    case EpubReaderMenuActivity::MenuAction::RETURN: {
+      restoreSavedPosition();
       break;
     }
     case EpubReaderMenuActivity::MenuAction::FOOTNOTES: {
@@ -1316,6 +1377,10 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
               jumpToPercent(std::get<PercentResult>(result.data).percent);
             }
           });
+      break;
+    }
+    case EpubReaderMenuActivity::MenuAction::SEARCH: {
+      openSearch();
       break;
     }
     case EpubReaderMenuActivity::MenuAction::DICTIONARY: {
@@ -1456,7 +1521,7 @@ bool EpubReaderActivity::launchKOReaderSync() {
       localKoPos = ProgressMapper::toSavedProgress(epub, localPos);
     }
     // The destructor can no longer save the back-stack once epub is gone.
-    if (footnoteDepth > 0) saveLinkStack();
+    saveLinkStack();
     rememberBookOnceRendered();
 #if CROSSPOINT_VECTOR_FONTS
     bookFontSystem.close();
@@ -1531,6 +1596,8 @@ bool EpubReaderActivity::pageTurnLocked(bool isForwardTurn) {
   if (!section) return false;
   // A "Bluetooth failed" note has been read: the page this turn paints shows the title again.
   bleturner::acknowledgeLinkNote();
+  returnStack.noteTurn();
+  foundMatch = {};
   clearDeferredReposition();
   if (isForwardTurn) {
     if (section->currentPage < section->pageCount - 1 || section->isBuilding()) {
@@ -2507,15 +2574,14 @@ int EpubReaderActivity::clippingAtPoint(const Page& page, const int x, const int
 
 bool EpubReaderActivity::drawClippingHighlights(const Page& page, const int fontId, const int orientedMarginTop,
                                                 const int orientedMarginLeft) const {
-  if (!section || !CLIPPINGS.hasClippings() || section->currentPage < 0 || section->currentPage >= section->pageCount) {
-    return false;
-  }
+  if (!section || section->currentPage < 0 || section->currentPage >= section->pageCount) return false;
 
+  const bool marksMatch = foundMatch.spineIndex == currentSpineIndex;
   size_t chapterClippings = 0;
   for (size_t i = 0; i < CLIPPINGS.clippingCount(); ++i) {
     if (CLIPPINGS.clippingAt(i)->spineIndex == currentSpineIndex) ++chapterClippings;
   }
-  if (!chapterClippings) return false;
+  if (!chapterClippings && !marksMatch) return false;
 
   const auto started = millis();
   size_t highlightedWords = 0;
@@ -2523,6 +2589,7 @@ bool EpubReaderActivity::drawClippingHighlights(const Page& page, const int font
   const uint32_t layoutSignature =
       readerRenderSpecSignature(SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight));
   const auto isHighlighted = [&](const uint16_t wordIndex, const TextBlock::SourceRange range) {
+    if (marksMatch && range.start < foundMatch.end && range.end > foundMatch.start) return true;
     // ponytail: scan at most 256 C3 / 1024 S3 clippings per word; index by chapter if this becomes slow.
     for (size_t index = 0; index < CLIPPINGS.clippingCount(); ++index) {
       const Clipping& clipping = *CLIPPINGS.clippingAt(index);
@@ -2633,8 +2700,14 @@ void EpubReaderActivity::renderStatusBar() const {
     title = epub ? epub->getTitle() : "";
   }
 
+  int minutesLeft = 0;
+  if (sb.showTimeLeft && section) {
+    const int chapterEnd = static_cast<int>(epub->calculateProgress(currentSpineIndex, 1.0f) * 10000.0f);
+    minutesLeft = pace.minutesFor(chapterEnd - getProgressBasisPoints());
+  }
+
   GUI.drawStatusBar(renderer, bookProgress, currentPage, pageCount, title, 0, textYOffset, true, currentPageBookmarked,
-                    section ? section->isBuilding() : false);
+                    section ? section->isBuilding() : false, minutesLeft);
 }
 
 // ---------------------------------------------------------------------------
@@ -2879,7 +2952,7 @@ void EpubReaderActivity::renderOverlay() {
   // Panels override below: there the pill marks the open panel on every board.
   model.activeTool = (overlay == Overlay::Toolbar && !panelCursorShown) ? -1 : focusedTool;
   // Strings the model points at live here until render() returns.
-  std::string chapterTitle, pageInfo;
+  std::string chapterTitle, pageInfo, returnText;
 
   if (overlay == Overlay::Toolbar) {
     chapterTitle = currentChapterTitle();
@@ -2891,6 +2964,8 @@ void EpubReaderActivity::renderOverlay() {
                std::to_string(clampPercent(static_cast<int>(bookProgress * 100.0f + 0.5f))) + "%";
     model.chapterTitle = chapterTitle.c_str();
     model.pageInfo = pageInfo.c_str();
+    returnText = returnLabel();
+    if (!returnText.empty()) model.returnLabel = returnText.c_str();
     model.progressPermille = static_cast<int>(bookProgress * 1000.0f + 0.5f);
     toolbarUi->setModel(model);
     toolbarUi->render();
@@ -2979,6 +3054,7 @@ void EpubReaderActivity::handleOverlayInput() {
     target = std::clamp(target, 0, spineCount - 1);
     if (target != currentSpineIndex) {
       RenderLock lock;
+      pushReturnPlace(true);
       clearDeferredReposition();
       nextPageNumber = 0;
       currentSpineIndex = target;
@@ -3003,6 +3079,11 @@ void EpubReaderActivity::handleOverlayInput() {
       case ReaderToolbarUi::Event::Tool:
         focusedTool = routed.value;
         openOverlay(toolOverlay(focusedTool));
+        return;
+      case ReaderToolbarUi::Event::Return:
+        overlay = Overlay::None;
+        discardOverlayPage();
+        restoreSavedPosition();
         return;
       case ReaderToolbarUi::Event::PrevChapter:
         gotoSpine(currentSpineIndex - 1);
@@ -3090,6 +3171,7 @@ void EpubReaderActivity::handleOverlayInput() {
       const auto item = epub->getTocItem(panelIndex);
       if (item.spineIndex != -1) {
         RenderLock lock;
+        pushReturnPlace(true);
         clearDeferredReposition();
         currentSpineIndex = item.spineIndex;
         pendingAnchor = item.anchor;
@@ -3260,7 +3342,7 @@ void EpubReaderActivity::applyReaderTextSettings() {
 void EpubReaderActivity::buildMoreActions() {
   using MA = EpubReaderMenuActivity::MenuAction;
   EpubReaderMenuActivity::buildMenuItems(moreItems, !currentPageFootnotes.empty(), !cachedBookmarks.empty(),
-                                         CLIPPINGS.hasClippings());
+                                         CLIPPINGS.hasClippings(), /*canReturn=*/false);
   moreItems.erase(std::remove_if(moreItems.begin(), moreItems.end(),
                                  [](const auto& item) {
                                    return item.action == MA::SELECT_CHAPTER || item.action == MA::TEXT_SETTINGS;
@@ -3402,22 +3484,9 @@ void EpubReaderActivity::navigateToHref(const std::string& hrefStr, const bool s
     return;
   }
 
-  if (savePosition) {
-    // Full: drop the oldest entry so Back always returns from the newest jump.
-    if (footnoteDepth == MAX_FOOTNOTE_DEPTH) {
-      std::copy(savedPositions + 1, savedPositions + MAX_FOOTNOTE_DEPTH, savedPositions);
-      footnoteDepth--;
-    }
-    // A child screen (menu, footnote list) may have released the section;
-    // nextPageNumber then holds the page it was on.
-    const int page = section ? section->currentPage : nextPageNumber;
-    savedPositions[footnoteDepth] = {currentSpineIndex, page};
-    footnoteDepth++;
-    LOG_DBG("ERS", "Saved position [%d]: spine %d, page %d", footnoteDepth, currentSpineIndex, page);
-  }
-
   {
     RenderLock lock;
+    if (savePosition) pushReturnPlace(false);
     clearDeferredReposition();
     pendingAnchor = std::move(anchor);
     currentSpineIndex = targetSpineIndex;
@@ -3428,18 +3497,47 @@ void EpubReaderActivity::navigateToHref(const std::string& hrefStr, const bool s
   LOG_DBG("ERS", "Navigated to spine %d for href: %s", targetSpineIndex, hrefStr.c_str());
 }
 
+void EpubReaderActivity::pushReturnPlace(const bool jump) {
+  // A child screen (menu, chapter list) may have released the section;
+  // nextPageNumber and cachedVisibleTextOffset then hold the place it was on.
+  ReturnStack::Place place;
+  place.spineIndex = currentSpineIndex;
+  place.page = section ? section->currentPage : nextPageNumber;
+  if (!section) {
+    if (cachedSpineIndex == currentSpineIndex) place.offset = cachedVisibleTextOffset;
+  } else if (place.page >= 0 && place.page < section->pageCount) {
+    place.offset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(place.page));
+  }
+  place.percent = bookPercentFor(chapterPosition());
+  place.jump = jump;
+  returnStack.push(place);
+  foundMatch = {};
+}
+
+std::string EpubReaderActivity::returnLabel() const {
+  if (returnStack.empty()) return "";
+  const int percent = returnStack.top().percent;
+  if (percent < 0) return tr(STR_BACK_TO_PLACE);
+  char label[64];
+  snprintf(label, sizeof(label), tr(STR_BACK_TO_PERCENT), percent);
+  return label;
+}
+
 void EpubReaderActivity::saveLinkStack() const {
   // [depth] then depth x (spine u16 LE, page u16 LE)
-  uint8_t data[1 + MAX_FOOTNOTE_DEPTH * 4];
-  size_t size = 0;
-  data[size++] = static_cast<uint8_t>(footnoteDepth);
-  for (int i = 0; i < footnoteDepth; i++) {
-    const SavedPosition& pos = savedPositions[i];
-    data[size++] = pos.spineIndex & 0xFF;
-    data[size++] = (pos.spineIndex >> 8) & 0xFF;
-    data[size++] = pos.pageNumber & 0xFF;
-    data[size++] = (pos.pageNumber >> 8) & 0xFF;
+  uint8_t data[1 + ReturnStack::CAPACITY * 4];
+  size_t size = 1;
+  data[0] = 0;
+  for (int i = 0; i < returnStack.size(); i++) {
+    const auto& place = returnStack[i];
+    if (place.jump) continue;
+    ++data[0];
+    data[size++] = place.spineIndex & 0xFF;
+    data[size++] = (place.spineIndex >> 8) & 0xFF;
+    data[size++] = place.page & 0xFF;
+    data[size++] = (place.page >> 8) & 0xFF;
   }
+  if (data[0] == 0) return;
   HalFile f;
   if (!Storage.openFileForWrite("ERS", epub->getCachePath() + "/links.bin", f)) return;
   if (f.write(data, size) != size) LOG_ERR("ERS", "Failed to write link stack");
@@ -3450,20 +3548,22 @@ void EpubReaderActivity::loadLinkStack() {
   if (!Storage.exists(path.c_str())) return;
   {
     HalFile f;
-    uint8_t data[1 + MAX_FOOTNOTE_DEPTH * 4];
+    uint8_t data[1 + ReturnStack::CAPACITY * 4];
     if (Storage.openFileForRead("ERS", path, f)) {
       const int size = f.read(data, sizeof(data));
       const int depth = size > 0 ? data[0] : 0;
-      if (depth >= 1 && depth <= MAX_FOOTNOTE_DEPTH && size == 1 + depth * 4) {
+      if (depth >= 1 && depth <= ReturnStack::CAPACITY && size == 1 + depth * 4) {
         const int spineCount = epub->getSpineItemsCount();
-        bool valid = true;
+        ReturnStack loaded;
         for (int i = 0; i < depth; i++) {
           const uint8_t* p = data + 1 + i * 4;
-          savedPositions[i] = {p[0] | (p[1] << 8), p[2] | (p[3] << 8)};
-          valid = valid && savedPositions[i].spineIndex < spineCount;
+          ReturnStack::Place place;
+          place.spineIndex = p[0] | (p[1] << 8);
+          place.page = p[2] | (p[3] << 8);
+          if (place.spineIndex < spineCount) loaded.push(place);
         }
-        if (valid) {
-          footnoteDepth = depth;
+        if (loaded.size() == depth) {
+          returnStack = loaded;
           LOG_DBG("ERS", "Loaded link stack, depth %d", depth);
         }
       }
@@ -3475,16 +3575,15 @@ void EpubReaderActivity::loadLinkStack() {
 }
 
 void EpubReaderActivity::restoreSavedPosition() {
-  if (footnoteDepth <= 0) return;
-  footnoteDepth--;
-  const auto& pos = savedPositions[footnoteDepth];
-  LOG_DBG("ERS", "Restoring position [%d]: spine %d, page %d", footnoteDepth, pos.spineIndex, pos.pageNumber);
-
   {
     RenderLock lock;
+    const auto place = returnStack.pop();
+    if (!place) return;
+    LOG_DBG("ERS", "Returning to spine %d, page %d", place->spineIndex, place->page);
     clearDeferredReposition();
-    currentSpineIndex = pos.spineIndex;
-    nextPageNumber = pos.pageNumber;
+    currentSpineIndex = place->spineIndex;
+    nextPageNumber = place->page;
+    pendingOffsetJump = place->offset;
     section.reset();
   }
   requestUpdate();
@@ -3609,6 +3708,11 @@ ScreenshotInfo EpubReaderActivity::getScreenshotInfo() const {
   }
   if (isAtEndOfBook()) info.endProgressPercent = 100;
   return info;
+}
+
+void EpubReaderActivity::savePace() {
+  if (!epub || pace.milliseconds() == savedPaceMs) return;
+  if (EpubReaderUtils::savePace(*epub, pace.milliseconds(), pace.basisPoints())) savedPaceMs = pace.milliseconds();
 }
 
 int EpubReaderActivity::getProgressBasisPoints() const {
