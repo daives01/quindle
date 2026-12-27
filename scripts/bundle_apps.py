@@ -9,13 +9,20 @@ from pathlib import Path
 
 apps = sorted(Path(env.subst("$PROJECT_DIR/apps/built")).glob("*.lua"))
 lines = ["#pragma once", "#include <cstddef>", "", "struct StarterApp {", "  const char* file;", "  const char* source;",
-         "  size_t size;", "};", "", "inline constexpr StarterApp STARTER_APPS[] = {"]
+         "  size_t size;", "};", ""]
 for app in apps:
     text = app.read_bytes()
     code = text.split(b"\n-- data", 1)[0]
-    if len(code) > 8192 or len(text) > 524288 or b')APP"' in text:
+    if len(code) > 8192 or len(text) > 524288:
         raise RuntimeError(f"Cannot bundle {app.name}")
-    lines.append(f'    {{"{app.name}", R"APP({text.decode("ascii")})APP", {len(text)}}},')
+    # Not a raw string: GCC drops spaces between a backslash and the end of a line.
+    lines.append(f"inline constexpr char {app.stem}[] =")
+    for line in text.decode("ascii").splitlines(keepends=True):
+        lines.append('    "' + line.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"')
+    lines[-1] += ";"
+    lines.append(f"static_assert(sizeof({app.stem}) == {len(text) + 1});\n")
+lines.append("inline constexpr StarterApp STARTER_APPS[] = {")
+lines += [f'    {{"{app.name}", {app.stem}, sizeof({app.stem}) - 1}},' for app in apps]
 lines.append("};\n")
 generated = Path(env.subst("$PROJECT_DIR/.pio/puzzle-lua/generated"))
 generated.mkdir(parents=True, exist_ok=True)
