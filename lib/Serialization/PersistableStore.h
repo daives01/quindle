@@ -46,12 +46,13 @@ class PersistableStoreBase {
   // instead of instantiating serializeJson/deserializeJson in their own TU —
   // that per-TU duplication is exactly what this class exists to prevent.
 
-  // Serializes doc and writes it to path (ensures /.crosspoint exists). Logs on failure.
-  static bool writeDocToFile(const char* path, const JsonDocument& doc);
+  // Keep the same limit on both paths so a successful save can be read back.
+  static constexpr size_t DEFAULT_MAX_BYTES = 50000;
+  static bool writeDocToFile(const char* path, const JsonDocument& doc, size_t maxBytes = DEFAULT_MAX_BYTES);
 
   // Reads path and parses it into doc. Returns false silently when the file
   // does not exist (expected on first boot); logs on read/parse failure.
-  static bool readDocFromFile(const char* path, JsonDocument& doc);
+  static bool readDocFromFile(const char* path, JsonDocument& doc, size_t maxBytes = DEFAULT_MAX_BYTES);
 
  protected:
   /**

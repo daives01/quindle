@@ -1,21 +1,28 @@
 #include "PersistableStore.h"
 
+#include <BufferedFile.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <ObfuscationUtils.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 
-bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& doc) {
-  Storage.mkdir("/.crosspoint");
+bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& doc, const size_t maxBytes) {
+  const size_t size = measureJson(doc);
   String json;
+  if (doc.overflowed() || size > maxBytes || !json.reserve(size)) {
+    LOG_ERR("PERSIST", "Document too large or out of memory writing %s", path);
+    return false;
+  }
   serializeJson(doc, json);
   // String drops text it cannot allocate; a short result must not replace the file.
-  if (json.length() != measureJson(doc)) {
+  if (json.length() != size) {
     LOG_ERR("PERSIST", "Out of memory writing %s", path);
     return false;
   }
+  Storage.mkdir("/.crosspoint");
   if (!Storage.writeFile(path, json)) {
     LOG_ERR("PERSIST", "Failed to write %s", path);
     return false;
@@ -23,16 +30,23 @@ bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& 
   return true;
 }
 
-bool PersistableStoreBase::readDocFromFile(const char* path, JsonDocument& doc) {
-  if (!Storage.exists(path)) {
-    return false;  // Expected on first boot — not an error.
+bool PersistableStoreBase::readDocFromFile(const char* path, JsonDocument& doc, const size_t maxBytes) {
+  HalFile file;
+  if (Storage.exists(path)) {
+    file = Storage.open(path);
+  } else {
+    // A power cut between the two renames in Storage.writeFile can leave just the backup.
+    const std::string backup = std::string(path) + ".bak";
+    if (!Storage.exists(backup.c_str())) return false;
+    file = Storage.open(backup.c_str());
   }
-  String json = Storage.readFile(path);
-  if (json.isEmpty()) {
-    LOG_ERR("PERSIST", "Failed to read %s (empty)", path);
+  const uint64_t size = file && !file.isDirectory() ? file.fileSize64() : 0;
+  if (size == 0 || size > maxBytes) {
+    LOG_ERR("PERSIST", "Cannot open %s or invalid size", path);
     return false;
   }
-  auto error = deserializeJson(doc, json);
+  serialization::BufferedFileReader input(file, std::min<size_t>(size, 2048));
+  auto error = deserializeJson(doc, input);
   if (error) {
     LOG_ERR("PERSIST", "JSON parse error in %s: %s", path, error.c_str());
     return false;
