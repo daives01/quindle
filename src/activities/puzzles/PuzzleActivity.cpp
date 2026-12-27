@@ -149,8 +149,9 @@ int PuzzleActivity::takeSeconds() {
   return static_cast<int>(std::min(seconds, MAX_PAUSE));
 }
 
-// Counts the time since the last tap before the board is left. Needs the render lock.
+// Plays the waiting taps and counts the time since the last one before the board is left. Needs the render lock.
 void PuzzleActivity::passTime() {
+  applyTaps();
   if (!ready || menu) return;
   ready = game.step(PuzzleVM::leaving, takeSeconds());
   dirty |= game.saveChanged;
@@ -226,9 +227,34 @@ int PuzzleActivity::buttonAt(const std::string_view row, const int x, const int 
   return button < count ? button : -1;
 }
 
-int PuzzleActivity::keyAt(const Board& g, const int x, const int y) const {
+int PuzzleActivity::toolAt(std::string_view tools, const Board& g, const int x, const int y,
+                           std::string_view& label) const {
+  const int width = game.layout.columns * g.pitch;
+  int first = PuzzleVM::firstTool, top = g.toolsY;
+  while (!tools.empty()) {
+    auto row = tools.substr(0, tools.find('/'));
+    const int height = isWords(row) ? g.wordHeight : g.pitch;
+    if (y >= top && y < top + height) {
+      const int button = buttonAt(row, x - g.x, width);
+      if (button < 0) return 0;
+      if (isWords(row)) {
+        for (int i = 0; i < button; i++) row.remove_prefix(row.find('|') + 1);
+        label = row.substr(0, row.find('|'));
+      } else {
+        label = row.substr(button, 1);
+      }
+      return first + button;
+    }
+    top += height + GAP;
+    first += buttonCount(row);
+    tools.remove_prefix(std::min(row.size() + 1, tools.size()));
+  }
+  return 0;
+}
+
+int PuzzleActivity::keyAt(const Board& g, const Tap& tap) const {
   const auto& layout = game.layout;
-  const int width = layout.columns * g.pitch;
+  const int x = tap.x, y = tap.y;
   if (menu) {
     int key = PuzzleVM::firstLevel;
     for (std::string_view rest = game.frame.levels; !rest.empty() && key < PuzzleVM::firstLevel + PuzzleVM::maxLevels;
@@ -239,22 +265,51 @@ int PuzzleActivity::keyAt(const Board& g, const int x, const int y) const {
     }
     return 0;
   }
-  if (x >= g.x && x < g.x + width && y >= g.y && y < g.y + layout.rows * g.pitch) {
+  if (x >= g.x && x < g.x + layout.columns * g.pitch && y >= g.y && y < g.y + layout.rows * g.pitch) {
     return 1 + (y - g.y) / g.pitch * layout.columns + (x - g.x) / g.pitch;
   }
-  int first = PuzzleVM::firstTool, top = g.toolsY;
-  for (std::string_view rest = game.frame.tools; !rest.empty();) {
-    const auto row = rest.substr(0, rest.find('/'));
-    const int height = isWords(row) ? g.wordHeight : g.pitch;
-    if (y >= top && y < top + height) {
-      const int button = buttonAt(row, x - g.x, width);
-      return button < 0 ? 0 : first + button;
-    }
-    top += height + GAP;
-    first += buttonCount(row);
-    rest.remove_prefix(std::min(row.size() + 1, rest.size()));
+  // A button that changed since the tap, such as one now asking to confirm, was not what the finger aimed at.
+  std::string_view seen, current;
+  const int key = toolAt(game.frame.tools, g, x, y, current);
+  return key && toolAt(tap.tools, g, x, y, seen) == key && seen == current ? key : 0;
+}
+
+void PuzzleActivity::syncShown() {
+  if (!painted) return;
+  memcpy(shownTools, game.frame.tools, sizeof(shownTools));
+  newScreen = false;
+}
+
+void PuzzleActivity::addTap(const int x, const int y) {
+  syncShown();
+  if (newScreen || tapCount == MAX_TAPS || !activityManager.isForegroundPainted()) return;
+  Tap& tap = taps[tapCount++];
+  tap.x = x;
+  tap.y = y;
+  memcpy(tap.tools, shownTools, sizeof(tap.tools));
+}
+
+// Plays the waiting taps and returns whether to redraw. Needs the render lock.
+bool PuzzleActivity::applyTaps() {
+  syncShown();
+  bool redraw = false;
+  for (int i = 0; i < tapCount && ready && !newScreen; i++) {
+    const int key = keyAt(board(), taps[i]);
+    if (!key) continue;
+    const int seconds = takeSeconds();
+    ready = game.step(key, menu ? 0 : seconds);
+    dirty |= game.saveChanged;
+    LOG_DBG("Puzzle", "tap=%d ready=%d", key, ready);
+    if (ready && !game.displayChanged && !saveFailed && !menu) continue;
+    newScreen = menu || game.boardChanged;
+    if (newScreen) drawsUntilClean = 0;
+    menu = false;
+    saveFailed = false;
+    painted = false;
+    redraw = true;
   }
-  return 0;
+  tapCount = 0;
+  return redraw;
 }
 
 void PuzzleActivity::loop() {
@@ -276,6 +331,9 @@ void PuzzleActivity::loop() {
         RenderLock lock(*this);
         menu = true;
         saveFailed = false;
+        painted = false;
+        newScreen = true;
+        tapCount = 0;
       }
       requestUpdate();
       return;
@@ -284,21 +342,16 @@ void PuzzleActivity::loop() {
     return;
   }
   int x, y;
-  if (!ready || !mappedInput.wasScreenTapped(x, y)) return;
-  const int key = keyAt(board(), x, y);
-  if (!key) return;
+  if (ready && mappedInput.wasScreenTapped(x, y)) addTap(x, y);
+  if (!tapCount) return;
+  bool redraw;
   {
-    RenderLock lock(*this);
-    const int seconds = takeSeconds();
-    ready = game.step(key, menu ? 0 : seconds);
-    dirty |= game.saveChanged;
-    if (ready && !game.displayChanged && !saveFailed && !menu) return;
-    if (menu || game.boardChanged) drawsUntilClean = 0;
-    menu = false;
-    saveFailed = false;
-    LOG_DBG("Puzzle", "tap=%d ready=%d", key, ready);
+    // Waiting for the lock would stop touch input until the refresh ends.
+    RenderLock lock(RenderLock::Mode::Try);
+    if (!lock.ownsLock()) return;
+    redraw = applyTaps();
   }
-  requestUpdate();
+  if (redraw) requestUpdate();
 }
 void PuzzleActivity::drawCells(const Board& g) {
   const auto& layout = game.layout;
@@ -491,5 +544,6 @@ void PuzzleActivity::render(RenderLock&&) {
   const bool clean = ready && !menu && drawsUntilClean == 0;
   if (ready && !menu) drawsUntilClean = clean ? CLEAN_EVERY : drawsUntilClean - 1;
   renderer.displayBuffer(clean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+  painted = true;
 }
 #endif

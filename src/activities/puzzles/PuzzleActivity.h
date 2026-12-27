@@ -1,5 +1,6 @@
 #pragma once
 #ifdef READER_PUZZLES
+#include <atomic>
 #include <string>
 #include <string_view>
 
@@ -60,7 +61,23 @@ class PuzzleActivity final : public Activity {
   // Which button of a row a tap at x falls on, or -1.
   static int buttonAt(std::string_view row, int x, int width);
   void drawButtons(std::string_view row, int x, int y, int width, int height, int font);
-  int keyAt(const Board& g, int x, int y) const;
+  // The key of the button at a point and its text, or 0.
+  int toolAt(std::string_view tools, const Board& g, int x, int y, std::string_view& label) const;
+  // Taps made during a refresh wait here, since the render lock is held until it ends.
+  struct Tap {
+    int x, y;
+    char tools[sizeof(PuzzleVM::Frame::tools)];  // the buttons on screen at the time
+  };
+  static constexpr int MAX_TAPS = 8;
+  Tap taps[MAX_TAPS]{};
+  int tapCount = 0;
+  std::atomic<bool> painted{false};  // the screen shows the current state
+  bool newScreen = true;             // the menu or another board is not on screen yet
+  char shownTools[sizeof(PuzzleVM::Frame::tools)]{};
+  void syncShown();
+  void addTap(int x, int y);
+  bool applyTaps();
+  int keyAt(const Board& g, const Tap& tap) const;
   void drawCells(const Board& g);
   void drawPiece(int x, int y, int size, char piece);
   void drawClues(const Board& g);
