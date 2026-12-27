@@ -45,7 +45,7 @@ class PuzzleActivity final : public Activity {
   };
   Board board() const;
   struct Level {
-    std::string_view name;
+    std::string_view name, progress;
     bool current;
   };
   // Takes the next level off the front of rest.

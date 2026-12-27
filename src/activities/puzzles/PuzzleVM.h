@@ -9,13 +9,13 @@ extern "C" {
 // A chunk returns a handler and an optional layout. apps/README.md describes the format.
 class PuzzleVM {
  public:
-  static constexpr size_t maxSource = 8192, budget = 65536, saveSize = 512;
+  static constexpr size_t maxSource = 8192, budget = 65536, saveSize = 1024;
   static constexpr int maxSide = 10, firstTool = 101, leaving = 120, firstLevel = 121, maxLevels = 10;
   static constexpr size_t maxRecord = 128;
   struct Frame {
     char message[41]{};
     char tools[48]{};
-    // The menu shown first, such as "*Easy|Hard"; "*" marks the current level.
+    // The menu shown first, such as "*Easy:2 of 9|Hard"; "*" marks the current level.
     char levels[320]{};
     int8_t cells[maxSide * maxSide]{};
     uint8_t save[saveSize]{};
@@ -39,7 +39,7 @@ class PuzzleVM {
   void* recordContext = nullptr;
   bool displayChanged = false;
   bool saveChanged = false;
-  // Another level or puzzle was opened, or many squares changed.
+  // Many squares changed, as for another puzzle.
   bool boardChanged = false;
   PuzzleVM() = default;
   PuzzleVM(const PuzzleVM&) = delete;
@@ -77,15 +77,11 @@ class PuzzleVM {
     if (!call(4, 6) || !text(2, frame.message, sizeof(frame.message), true) ||
         !text(3, frame.tools, sizeof(frame.tools)) || !lua_istable(vm, 4) || !lua_istable(vm, 5))
       return fail();
-    const bool changed = displayChanged;
-    displayChanged = false;
     if (lua_isnil(vm, 7)) {
       frame.levels[0] = 0;
     } else if (!text(7, frame.levels, sizeof(frame.levels))) {
       return fail();
     }
-    boardChanged = displayChanged;
-    displayChanged |= changed;
     int changedCells = 0;
     if ((layout.clues && !readClues()) || (layout.notes && !readNotes())) return fail();
     for (int i = 0; i < layout.columns * layout.rows; i++) {
@@ -98,13 +94,14 @@ class PuzzleVM {
       frame.cells[i] = static_cast<int8_t>(v);
       lua_pop(vm, 1);
     }
-    boardChanged |= changedCells > layout.columns * layout.rows / 4;
+    boardChanged = changedCells > layout.columns * layout.rows / 4;
     // Keep the last complete save if a later frame fails validation.
     uint8_t next[saveSize];
     for (size_t i = 0; i < saveSize; i++) {
       lua_rawgeti(vm, 5, i + 1);
       const auto v = lua_tointeger(vm, -1);
-      if (!lua_isinteger(vm, -1) || v < 0 || v > 255) return fail();
+      // Missing bytes are 0.
+      if ((!lua_isinteger(vm, -1) && !lua_isnil(vm, -1)) || v < 0 || v > 255) return fail();
       next[i] = static_cast<uint8_t>(v);
       lua_pop(vm, 1);
     }

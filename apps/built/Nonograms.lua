@@ -27,9 +27,36 @@
 -- The first level has 39 records, the others 300.
 local COUNT={39,300,300,300}
 -- Saved: the level and whether Mark is on, then for each level the picture number and
--- two bits per square: blank (0), filled (1) or marked empty (2). Then two bytes of time per level.
+-- two bits per square: blank (0), filled (1) or marked empty (2). Then two bytes of time per level
+-- and the progress.
 local s,fill,cells,board,clues={},{},{},{},{}
 local base,total,done,ask,time=0,0,false,0,0
+local DONE=512
+local NAMES={"Pictures","Easy","Medium","Hard"}
+local function last(level) return COUNT[level+1] end
+-- After byte DONE: 63 bytes per level with a bit for each solved puzzle.
+local tally={}
+local function mark(level,n)
+  local i,bit=DONE+63*level+(n+7)//8,1<<(n-1)%8
+  if s[i]&bit==0 then s[i]=s[i]|bit; tally[level]=tally[level]+1 end
+end
+local function count()
+  for level=0,#NAMES-1 do
+    local total=0
+    for i=DONE+63*level+1,DONE+63*level+63 do
+      local v=s[i]
+      while v>0 do v=v&(v-1); total=total+1 end
+    end
+    tally[level]=total<last(level) and total or last(level)
+  end
+end
+local function menu()
+  local text=""
+  for i=0,#NAMES-1 do
+    text=text..(i>0 and "|" or "")..(s[1]==i and "*" or "")..NAMES[i+1]..":"..tally[i].." of "..last(i)
+  end
+  return text
+end
 local function number() return s[base+1]+256*s[base+2] end
 local function row() return (s[1]>0 and COUNT[1]+COUNT[2]*(s[1]-1) or 0)+number() end
 local function clock(t)
@@ -40,7 +67,7 @@ local function open(read,step)
   base=2+27*s[1]
   time=111+2*s[1]
   local n=number()+step
-  local last=COUNT[s[1]+1]
+  local last=last(s[1])
   if step==0 and (n<1 or n>last) then n=1; step=1
   elseif n<1 then n=last
   elseif n>last then n=1 end
@@ -68,14 +95,6 @@ local function open(read,step)
     clues[line]=text=="" and "0" or text
   end
 end
-local NAMES={"Pictures","Easy","Medium","Hard"}
-local function menu()
-  local text=""
-  for i=0,3 do
-    text=text..(i>0 and "|" or "")..(s[1]==i and "*" or "")..NAMES[i+1]
-  end
-  return text
-end
 -- Whether leaving this board would lose work.
 local function started()
   for i=1,100 do if cells[i]>0 then return true end end
@@ -89,9 +108,10 @@ return function(k,saved,read,passed)
     s[time]=t%256; s[time+1]=t//256
   end
   if k==0 then
-    for i=1,512 do s[i]=saved(i) end
+    for i=1,1024 do s[i]=saved(i) end
     if s[1]>3 then s[1]=0 end
     if s[2]>1 then s[2]=0 end
+    count()
     open(read,0)
   elseif k>120 then
     if k<125 and k-121~=s[1] then s[1]=k-121; open(read,0) end
@@ -123,6 +143,7 @@ return function(k,saved,read,passed)
   local msg=checked and wrong==0 and "No mistakes" or ask>0 and "Clear this board?" or ""
   done=right==total and extra==0
   if done then
+    mark(s[1],number())
     msg=read(row(),26,37)
     msg=msg..(msg=="" and "" or "   ")..clock(s[time]+256*s[time+1])
     for i=1,100 do if cells[i]==2 then board[i]=32 end end

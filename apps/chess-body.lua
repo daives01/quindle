@@ -1,10 +1,14 @@
 -- Each record is the board from the solver's side (top left first), the side to
 -- move, the number of moves to find, then the moves as pairs of squares (40 + index).
 local COUNT=PER_LEVEL
--- Saved: the level, then for each level the puzzle number and the moves already played.
+-- Saved: the level, then for each level the puzzle number and the moves already played. Then the progress.
 local s,b,out={},{},{}
 local base=0
 local steps,over,mark1,mark2,note
+local DONE=400
+local NAMES={"Mate in 1","Mate in 2","Mate in 3","Fork","Pin","Skewer","Discovered Attack","Sacrifice","Endgame"}
+local function last() return COUNT end
+-- progress
 local function number() return s[base+1]+256*s[base+2] end
 local function row() return COUNT*s[1]+number() end
 local function play(a,z)
@@ -27,7 +31,7 @@ local function advance(read)
   play(square(read,i+1),square(read,i+2))
   mark1=square(read,i+1); mark2=square(read,i+2)
   s[base+3]=s[base+3]+1
-  if s[base+3]==steps then over=true; return end
+  if s[base+3]==steps then over=true; mark(s[1],number()); return end
   mark1=square(read,i+3); mark2=square(read,i+4)
   play(mark1,mark2)
 end
@@ -39,19 +43,12 @@ local function open(read)
     for _=1,played do advance(read) end
   end
 end
-local NAMES={"Mate in 1","Mate in 2","Mate in 3","Fork","Pin","Skewer","Discovered Attack","Sacrifice","Endgame"}
-local function menu()
-  local text=""
-  for i=0,8 do
-    text=text..(i>0 and "|" or "")..(s[1]==i and "*" or "")..NAMES[i+1]
-  end
-  return text
-end
 return function(k,saved,read)
   local mine=0
   if k==0 then
-    for i=1,512 do s[i]=saved(i) end
+    for i=1,1024 do s[i]=saved(i) end
     if s[1]>8 then s[1]=0 end
+    count()
     open(read)
   elseif k>120 then
     if k<130 and k-121~=s[1] then s[1]=k-121; open(read) end

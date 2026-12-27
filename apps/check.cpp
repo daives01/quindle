@@ -97,6 +97,15 @@ int main(int argc, char** argv) {
   const auto recordAt = [&](int n) { return data.text.substr((n - 1) * data.stride, data.stride - 1); };
   const auto number = [&](int at) { return f.save[at] + 256 * f.save[at + 1]; };
 
+  // The solved puzzles on row `level` of the menu, such as "12 of 500".
+  const auto progress = [&](int level) {
+    std::string row = f.levels;
+    while (level--) row.erase(0, row.find('|') + 1);
+    row.erase(std::min(row.find('|'), row.size()));
+    return row.substr(row.find(':') + 1);
+  };
+  const auto of = [](int solved, int all) { return std::to_string(solved) + " of " + std::to_string(all); };
+
   const auto sudoku = split(read("apps/built/Sudoku.lua"), data);
   const int grids = data.text.size() / data.stride / 3;
   f = {};
@@ -104,8 +113,12 @@ int main(int argc, char** argv) {
   for (int level = 0; level < 3; level++) {
     const int base = 2 + 164 * level;
     tap(121 + level);
-    constexpr const char* MENUS[] = {"*Easy|Medium|Hard", "Easy|*Medium|Hard", "Easy|Medium|*Hard"};
-    assert(!strcmp(f.levels, MENUS[level]) && !f.message[0]);
+    std::string menu;
+    for (int i = 0; i < 3; i++) {
+      constexpr const char* NAMES[] = {"Easy", "Medium", "Hard"};
+      menu += std::string(i ? "|" : "") + (i == level ? "*" : "") + NAMES[i] + ":" + of(i < level ? grids : 0, grids);
+    }
+    assert(f.levels == menu && !f.message[0]);
     for (int n = 1; n <= grids; n++) {
       const auto grid = recordAt(level * grids + n);
       assert(number(base) == n);
@@ -117,7 +130,7 @@ int main(int argc, char** argv) {
         assert(f.cells[i] == -' ');
         tap(100 + grid[i] - 'a' + 1);
       }
-      assert(!strcmp(f.message, "0:00") && !strcmp(f.tools, "*Next"));
+      assert(!strcmp(f.message, "0:00") && !strcmp(f.tools, "*Next") && progress(level) == of(n, grids));
       stays();
       if (n % 50 == 0) resume(sudoku);
       tap(101);
@@ -221,7 +234,12 @@ int main(int argc, char** argv) {
     assert(!strcmp(f.message, "18:12:15   Best 1:15"));
     tap(101);
     solve(9);
-    assert(!strcmp(f.message, "0:09"));
+    assert(!strcmp(f.message, "0:09") && progress(0) == of(4, grids));
+    // A puzzle solved again counts once.
+    tap(101);
+    tap(110);
+    solve(1);
+    assert(progress(0) == of(4, grids));
   }
   std::cout << 3 * grids << " Sudoku grids, notes, mistakes and levels passed, peak " << peak << "\n";
 #ifdef PUZZLE_PROFILE
@@ -331,7 +349,7 @@ int main(int argc, char** argv) {
         }
         if (n % 5 == 0) resume(chess);
       }
-      assert(!strcmp(f.tools, "*Next"));
+      assert(!strcmp(f.tools, "*Next") && progress(level) == of(n, puzzles));
       stays();
       tap(101);
     }
@@ -344,7 +362,7 @@ int main(int argc, char** argv) {
   }
   memset(f.save, 255, sizeof(f.save));
   assert(run(chess));
-  assert(f.save[0] == 0 && number(1) == 1 && f.save[3] == 0);
+  assert(f.save[0] == 0 && number(1) == 1 && f.save[3] == 0 && progress(8) == of(puzzles, puzzles));
   std::cout << categories * puzzles << " chess puzzles, hints, wrong moves and levels passed, peak " << peak << "\n";
 #ifdef PUZZLE_PROFILE
   profile::report("Chess");
@@ -405,7 +423,7 @@ int main(int argc, char** argv) {
       name.erase(name.find_last_not_of(' ') + 1);
       assert(f.message == name + (name.empty() ? "" : "   ") + "0:0" + std::to_string(n % 10) &&
              f.cells[blank - 1] == ' ');
-      assert(!strcmp(f.tools, "*Next"));
+      assert(!strcmp(f.tools, "*Next") && progress(level) == of(n, level ? patterns : pictures));
       stays();
       tap(101);
     }

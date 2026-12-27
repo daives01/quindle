@@ -193,7 +193,9 @@ PuzzleActivity::Level PuzzleActivity::nextLevel(std::string_view& rest) {
   Level level{};
   level.current = !item.empty() && item[0] == '*';
   item.remove_prefix(level.current);
-  level.name = item;
+  level.name = item.substr(0, item.find(':'));
+  item.remove_prefix(std::min(level.name.size() + 1, item.size()));
+  level.progress = item;
   return level;
 }
 
@@ -435,8 +437,9 @@ void PuzzleActivity::drawMenu() {
   for (std::string_view rest = game.frame.levels; !rest.empty() && index < PuzzleVM::maxLevels; index++) {
     const auto level = nextLevel(rest);
     const auto row = levelRow(index);
-    char name[32];
+    char name[32], progress[16];
     snprintf(name, sizeof(name), "%.*s", static_cast<int>(level.name.size()), level.name.data());
+    snprintf(progress, sizeof(progress), "%.*s", static_cast<int>(level.progress.size()), level.progress.data());
     // The level played last is filled.
     if (level.current) {
       renderer.fillRoundedRect(row.x, row.y, row.width, row.height, 5, Color::Black);
@@ -445,6 +448,8 @@ void PuzzleActivity::drawMenu() {
     }
     renderer.drawText(UI_12_FONT_ID, row.x + 24, row.y + (row.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2, name,
                       !level.current);
+    renderer.drawText(UI_10_FONT_ID, row.x + row.width - 24 - renderer.getTextWidth(UI_10_FONT_ID, progress),
+                      row.y + (row.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2, progress, !level.current);
   }
 }
 
