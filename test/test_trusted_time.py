@@ -23,7 +23,9 @@ inline int configurations = 0;
 inline unsigned long ticks = 0;
 inline unsigned long millis() { return ticks; }
 inline void delay(unsigned long ms) { ticks += ms; }
-inline void configTzTime(const char* tz, const char*) {
+inline bool pending = false;
+inline void configTzTime(const char* tz, const char*, const char*) {
+  pending = completed;
   enabled = true;
   ++configurations;
   setenv("TZ", tz, 1);
@@ -49,7 +51,12 @@ struct Preferences {
 #include <Arduino.h>
 constexpr int SNTP_SYNC_STATUS_COMPLETED = 1;
 inline bool esp_sntp_enabled() { return enabled; }
-inline int sntp_get_sync_status() { return completed ? SNTP_SYNC_STATUS_COMPLETED : 0; }
+// As in ESP-IDF, reading a completed status resets it.
+inline int sntp_get_sync_status() {
+  const bool done = pending;
+  pending = false;
+  return done ? SNTP_SYNC_STATUS_COMPLETED : 0;
+}
 inline void sntp_set_time_sync_notification_cb(void (*)(timeval*)) {}
 ''',
 }

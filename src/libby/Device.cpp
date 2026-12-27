@@ -215,6 +215,8 @@ Device::Device(std::function<bool()> cancelled)
 
 Status Device::prepareClock() {
   if (trustedtime::syncNow(CLOCK_TIMEOUT_MS)) return {};
+  // Some networks block time servers. The time kept from before is close enough.
+  if (trustedtime::trustedNow() > 0) return {};
   return platform.cancelled() ? Error::Cancelled : Error::Clock;
 }
 
