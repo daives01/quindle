@@ -340,7 +340,7 @@ void NewsActivity::workFinished() {
       message(StrId::STR_NEWS_NO_FEED, true);
       break;
     case Sync::Result::Card:
-      message(StrId::STR_NEWS_CARD_ERROR, false);
+      message(StrId::STR_CARD_WRITE_ERROR, false);
       break;
     case Sync::Result::Cancelled:
       break;
