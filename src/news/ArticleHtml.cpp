@@ -108,9 +108,8 @@ void appendCodepoint(std::string& out, const uint32_t cp) {
 
 // The entity at html[pos] as text, and its length. Zero when it is just an ampersand.
 size_t decodeEntity(const std::string& html, const size_t pos, std::string& text) {
-  const size_t end = html.find(';', pos + 1);
-  if (end == std::string::npos || end - pos > 32 || end == pos + 1) return 0;
-  const size_t length = end - pos + 1;
+  const size_t length = htmlEntityLength(html, pos);
+  if (length == 0) return 0;
   text.clear();
   if (html[pos + 1] != '#') {
     const char* value = lookupHtmlEntity(html.data() + pos, length);

@@ -2,24 +2,24 @@
 
 #include <cstdio>
 #include <cstring>
-#include <vector>
+#include <initializer_list>
+#include <string_view>
 
 #include "ArticleHtml.h"
 
 namespace news {
 namespace {
 
-uint32_t crc32(const std::string& data) {
+uint32_t crc32(const std::string_view data, uint32_t crc) {
   constexpr uint32_t TABLE[16] = {0x00000000, 0x1DB71064, 0x3B6E20C8, 0x26D930AC, 0x76DC4190, 0x6B6B51F4,
                                   0x4DB26158, 0x5005713C, 0xEDB88320, 0xF00F9344, 0xD6D6A3E8, 0xCB61B38C,
                                   0x9B64C2B0, 0x86D3D2D4, 0xA00AE278, 0xBDBDF21C};
-  uint32_t crc = ~0u;
   for (const char c : data) {
     crc ^= static_cast<uint8_t>(c);
     crc = TABLE[crc & 15] ^ (crc >> 4);
     crc = TABLE[crc & 15] ^ (crc >> 4);
   }
-  return ~crc;
+  return crc;
 }
 
 // Files stored without compression: articles are small, and this needs no working memory.
@@ -27,21 +27,32 @@ class StoredZip {
  public:
   explicit StoredZip(const ByteSink& sink) : sink(sink) {}
 
-  void add(const char* name, const std::string& data) {
+  void add(const char* name, const std::string_view data) { add(name, {data}); }
+
+  void add(const char* name, const std::initializer_list<std::string_view> parts) {
+    if (!ok) return;
     const uint32_t offset = written;
+    uint32_t crc = ~0u;
+    uint32_t size = 0;
+    for (const auto part : parts) {
+      crc = crc32(part, crc);
+      size += part.size();
+    }
     std::string fields;
     put(fields, 20, 2);      // version needed
     put(fields, 0x0800, 2);  // UTF-8 names
     put(fields, 0, 2);       // stored
     put(fields, 0, 2);       // time
     put(fields, 0x21, 2);    // 1980-01-01
-    put(fields, crc32(data), 4);
-    put(fields, data.size(), 4);
-    put(fields, data.size(), 4);
+    put(fields, ~crc, 4);
+    put(fields, size, 4);
+    put(fields, size, 4);
     put(fields, strlen(name), 2);
     put(fields, 0, 2);
     write("PK\x03\x04" + fields + name);
-    write(data);
+    for (const auto part : parts) {
+      if (!part.empty()) write(part);
+    }
 
     directory += "PK\x01\x02";
     put(directory, 20, 2);
@@ -74,7 +85,7 @@ class StoredZip {
     for (; bytes > 0; --bytes, value >>= 8) out += static_cast<char>(value & 0xFF);
   }
 
-  void write(const std::string& data) {
+  void write(const std::string_view data) {
     ok = ok && sink(data.data(), data.size());
     written += static_cast<uint32_t>(data.size());
   }
@@ -123,9 +134,7 @@ bool writeArticleEpub(const Article& article, const uint32_t id, const ByteSink&
       "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>" + title +
       "</title></head><body><h1>" + title + "</h1>";
   if (!article.byline.empty()) page += "<p><em>" + escaped(article.byline) + "</em></p>";
-  page += article.body;
-  page += "</body></html>";
-  zip.add("article.xhtml", page);
+  zip.add("article.xhtml", {page, article.body, "</body></html>"});
   return zip.finish();
 }
 

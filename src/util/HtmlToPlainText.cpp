@@ -36,6 +36,18 @@ size_t htmlTagEnd(const std::string& input, size_t pos, size_t limit) {
   return std::string::npos;
 }
 
+size_t htmlEntityLength(const std::string& input, const size_t pos) {
+  if (pos >= input.size() || input[pos] != '&') return 0;
+  // An unescaped '&' must not rescan the entire remainder of a book or feed.
+  const size_t limit = std::min<size_t>(32, input.size() - pos - 1);
+  for (size_t i = 1; i <= limit; ++i) {
+    const unsigned char c = input[pos + i];
+    if (c == ';') return i > 1 ? i + 1 : 0;
+    if (c != '#' && !std::isalnum(c)) break;
+  }
+  return 0;
+}
+
 namespace {
 
 enum class TagBreak : uint8_t { None, Line, Paragraph, HeadingOpen, HeadingClose };
@@ -161,19 +173,17 @@ std::string htmlToPlainText(std::string html, const char headingMarker) {
     }
 
     if (html[i] == '&') {
-      const size_t semicolon = html.find(';', i + 1);
-      if (semicolon != std::string::npos && semicolon - i <= 16) {
-        const size_t len = semicolon - i + 1;
+      if (const size_t len = htmlEntityLength(html, i)) {
         const char* value = lookupHtmlEntity(html.data() + i, len);
         const size_t valueLen = value ? strlen(value) : 0;
         if (value != nullptr && valueLen <= len) {
           memcpy(html.data() + written, value, valueLen);
           written += valueLen;
-          i = semicolon + 1;
+          i += len;
           continue;
         }
         if (appendNumericEntity(html, written, html.data() + i, len)) {
-          i = semicolon + 1;
+          i += len;
           continue;
         }
       }
