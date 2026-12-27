@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Libby - Quindle</title>
+  <link rel="stylesheet" href="/assets/web.css" />
+  <link rel="icon" type="image/svg+xml" href="/assets/crosspoint-icon.svg" />
+<style>
+  .libby { max-width: 480px; margin: 0 auto; }
+  .libby label { display: block; margin: 12px 0 4px; font-weight: 600; }
+  .libby input { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--card-bg); color: var(--font-color); font: inherit; }
+  .libby button { margin-top: 16px; }
+</style>
+</head>
+<body class="web-ui">
+  <!--#include file="shared/Header.html.inc" -->
+<main class="page-content">
+  <div class="card libby">
+    <h2>Libby</h2>
+    <p id="message" role="status" aria-live="polite">Loading…</p>
+    <form id="signIn" hidden>
+      <label for="user">Adobe ID</label>
+      <input id="user" type="email" autocomplete="username" autocapitalize="none" maxlength="255" required />
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" maxlength="255" required />
+      <button class="btn btn-primary" type="submit">Activate this reader</button>
+    </form>
+    <button class="btn btn-primary" id="retry" type="button" hidden>Try again</button>
+  </div>
+</main>
+<!--#include file="shared/Footer.html.inc" -->
+<script>
+  const message = document.getElementById('message');
+  const form = document.getElementById('signIn');
+  const user = document.getElementById('user');
+  const password = document.getElementById('password');
+  const retry = document.getElementById('retry');
+  let account = '';
+
+  const errors = {
+    network: 'Could not reach Adobe. Check the reader’s Wi-Fi and try again.',
+    clock: 'The reader could not get the time. Try again.',
+    card: 'Could not write to the SD card.',
+  };
+  const refusals = {
+    E_AUTH_FAILED: 'Wrong Adobe ID or password.',
+    E_AUTH_BAD_DEVICE_KEY_OR_PKCS12: 'Wrong Adobe ID or password.',
+    E_ACT_TOO_MANY_ACTIVATIONS: 'This Adobe ID has no device activations left.',
+  };
+
+  function show(reply) {
+    account = reply.account || '';
+    form.hidden = reply.state !== 'missing';
+    retry.hidden = reply.state !== 'pending';
+    if (reply.state === 'busy') {
+      message.textContent = 'Activating… Keep the reader on.';
+      setTimeout(refresh, 1500);
+    } else if (reply.state === 'ready') {
+      message.textContent = (account ? 'Signed in as ' + account + '. ' : '') + 'Continue on the reader.';
+    } else if (reply.state === 'pending') {
+      message.textContent = 'The activation for ' + account + ' got no answer. It may have worked.' +
+        (reply.code ? ' (' + reply.code + ')' : '');
+    } else if (reply.state === 'damaged' || reply.error === 'damaged') {
+      form.hidden = true;
+      message.textContent = 'The saved account files are damaged or from another reader. Restore them from a backup.';
+    } else if (reply.error) {
+      message.textContent = errors[reply.error] || refusals[reply.code] ||
+        'Adobe refused' + (reply.code ? ' (' + reply.code + ').' : '.');
+      if (!user.value) user.value = account;
+    } else {
+      message.textContent = 'Library books need an Adobe ID. This uses one of its device activations.';
+    }
+  }
+
+  async function refresh() {
+    try {
+      const response = await fetch('/api/libby');
+      if (!response.ok) throw new Error();
+      show(await response.json());
+    } catch (e) {
+      message.textContent = 'Could not reach the reader. Retrying…';
+      setTimeout(refresh, 3000);
+    }
+  }
+
+  async function activate(body) {
+    form.hidden = retry.hidden = true;
+    message.textContent = 'Activating… Keep the reader on.';
+    try {
+      await fetch('/api/libby/activate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } catch (e) { /* refresh() tells what happened */ }
+    password.value = '';
+    refresh();
+  }
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    activate({ user: user.value.trim(), password: password.value });
+  });
+  retry.addEventListener('click', async () => {
+    if (await showWebConfirm('Try again for ' + account + '? If the last attempt worked, this uses a second activation.')) {
+      activate({ user: account, retry: true });
+    }
+  });
+  refresh();
+</script>
+</body>
+</html>

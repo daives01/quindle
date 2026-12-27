@@ -20,6 +20,7 @@ the IP address shown on the device screen.
 | `GET` | `/settings` | Web settings page |
 | `GET` | `/fonts` | SD-card font manager page |
 | `GET` | `/plugins` | Plugins page (web settings of SD-card plugins) |
+| `GET` | `/libby` | Adobe ID sign-in for the Libby app |
 | `GET` | `/js/jszip.min.js` | JavaScript asset used by the file manager |
 | `GET` | `/js/epub-optimizer.js` | File manager EPUB optimizer, loaded with JSZip only when needed |
 | `GET` | `/js/plugin-host.js` | Browser plugin host shared by the Plugins, File Manager, and `/plugins-run` pages |
@@ -466,6 +467,38 @@ curl -X POST \
   -d '{"index":0}' \
   http://quindle.local/api/wifi/delete
 ```
+
+## Libby Account API
+
+Used by `/libby`. Linking Libby and downloading books happen on the reader.
+
+### `GET /api/libby`
+
+```json
+{"state":"missing","account":"reader@example.com","error":"refused","code":"E_AUTH_FAILED"}
+```
+
+| `state` | Meaning |
+|---------|---------|
+| `missing` | No Adobe ID is activated |
+| `busy` | Activation is running; ask again |
+| `ready` | Activated |
+| `pending` | An activation was sent but its answer was lost |
+| `damaged` | The saved account is unreadable or from another reader |
+
+`account`, `error` and `code` are present only when known. `503` when out of memory.
+
+### `POST /api/libby/activate`
+
+Activates the reader for an Adobe ID. Body: `{"user":"<Adobe ID>","password":"<password>"}`.
+The password is not stored. The result arrives through `GET /api/libby`.
+
+In the `pending` state, only `{"user":"<same Adobe ID>","retry":true}` sends the
+activation again. If the lost one had worked, this uses a second activation.
+
+- **Success:** `202 {}`.
+- **Errors:** `400` for missing fields; `403 {"error":"wrong origin"}` for a request
+  from another site; `409 {"error":"not possible now"}` while busy.
 
 ## WebSocket Upload
 

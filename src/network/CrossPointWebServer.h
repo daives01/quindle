@@ -20,6 +20,7 @@ struct FileInfo {
 
 class GfxRenderer;
 namespace news {
+namespace libby {
 class Setup;
 }
 
@@ -71,6 +72,10 @@ class CrossPointWebServer {
   bool isRunning() const { return running; }
 
   WsUploadStatus getWsUploadStatus() const;
+
+  // Whether the reader can open library books, and whether it is signing in.
+  bool libbyReady();
+  bool libbyBusy() const;
 
   // An HTTP upload holds handleClient() until its body is read, so this is polled on each chunk.
   // Returning true drops the client: the upload aborts and its partial file is removed.
@@ -129,6 +134,10 @@ class CrossPointWebServer {
   void handleNewsChange();  // POST /api/news
   news::Setup* newsSetup();
   std::unique_ptr<news::Setup> newsSetup_;  // created on first use
+  void handleLibbyStatus();                 // GET /api/libby
+  void handleLibbyActivate();               // POST /api/libby/activate
+  libby::Setup* libbySetup();
+  std::unique_ptr<libby::Setup> libbySetup_;  // created on first use
   void handleGetSettings() const;
   void handlePostSettings();
 

@@ -53,6 +53,7 @@
 #include "html/FilesPageHtml.generated.h"
 #include "html/FontsPageHtml.generated.h"
 #include "html/HomePageHtml.generated.h"
+#include "html/LibbyPageHtml.generated.h"
 #include "html/NewsPageHtml.generated.h"
 #include "html/PluginsPageHtml.generated.h"
 #include "html/RunnerPageHtml.generated.h"
@@ -63,6 +64,7 @@
 #include "html/js/epub_optimizerJs.generated.h"
 #include "html/js/jszip_minJs.generated.h"
 #include "html/js/plugin_hostJs.generated.h"
+#include "libby/Setup.h"
 #include "news/NewsSetup.h"
 #include "util/BookCacheUtils.h"
 #include "util/BooksFolder.h"
@@ -345,6 +347,13 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
          nullptr},
         {"/api/news", HTTP_GET, [](S& s) { s.handleNews(); }, nullptr},
         {"/api/news", HTTP_POST, [](S& s) { s.handleNewsChange(); }, nullptr},
+        {"/libby", HTTP_GET,
+         [](S& s) {
+           sendStaticContent(s.server.get(), LibbyPageHtml, sizeof(LibbyPageHtml), LibbyPageHtmlETag, "text/html");
+         },
+         nullptr},
+        {"/api/libby", HTTP_GET, [](S& s) { s.handleLibbyStatus(); }, nullptr},
+        {"/api/libby/activate", HTTP_POST, [](S& s) { s.handleLibbyActivate(); }, nullptr},
 
         {"/fonts", HTTP_GET, [](S& s) { s.handleFontsPage(); }, nullptr},
         {"/api/fonts", HTTP_GET, [](S& s) { s.handleFontList(); }, nullptr},
@@ -460,9 +469,9 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   // Collect WebDAV headers and register handler
   // If-None-Match is collected so static pages and plugin files can answer conditional GETs with 304,
   // and Host for the captive-portal check
-  const char* collectedHeaders[] = {"Depth",      "Destination", "Overwrite",     "If",
-                                    "Lock-Token", "Timeout",     "If-None-Match", "Host"};
-  server->collectHeaders(collectedHeaders, 8);
+  const char* collectedHeaders[] = {"Depth",   "Destination",   "Overwrite", "If",    "Lock-Token",
+                                    "Timeout", "If-None-Match", "Host",      "Origin"};
+  server->collectHeaders(collectedHeaders, std::size(collectedHeaders));
   server->addHandler(new WebDAVHandler());  // Note: WebDAVHandler will be deleted by WebServer when server is stopped
   LOG_DBG("WEB", "WebDAV handler initialized");
 
@@ -1616,6 +1625,49 @@ void CrossPointWebServer::handleNewsChange() {
     return;
   }
   handleNews();
+}
+
+libby::Setup* CrossPointWebServer::libbySetup() {
+  if (!libbySetup_) libbySetup_ = makeUniqueNoThrow<libby::Setup>();
+  if (!libbySetup_) LOG_ERR("WEB", "OOM: Libby setup");
+  return libbySetup_.get();
+}
+
+bool CrossPointWebServer::libbyReady() { return libbySetup() && libbySetup()->ready(); }
+
+bool CrossPointWebServer::libbyBusy() const { return libbySetup_ && libbySetup_->busy(); }
+
+void CrossPointWebServer::handleLibbyStatus() {
+  if (!libbySetup()) {
+    server->send(503, "application/json", "{\"error\":\"out of memory\"}");
+    return;
+  }
+  JsonDocument doc;
+  libbySetup()->describe(doc);
+  sendJson(doc);
+}
+
+void CrossPointWebServer::handleLibbyActivate() {
+  // CORS is open for the file API. An account may only be added from this page.
+  const String origin = server->header("Origin");
+  if (!origin.isEmpty() && origin != "http://" + server->header("Host")) {
+    server->send(403, "application/json", "{\"error\":\"wrong origin\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (!readJsonBody(doc)) return;
+  std::string user = doc["user"] | "";
+  std::string password = doc["password"] | "";
+  const bool retry = doc["retry"] | false;
+  if (user.empty() || user.size() > 255 || password.size() > 255 || (password.empty() && !retry)) {
+    server->send(400, "application/json", "{\"error\":\"missing user or password\"}");
+    return;
+  }
+  if (!libbySetup() || !libbySetup()->activate(std::move(user), std::move(password), retry)) {
+    server->send(409, "application/json", "{\"error\":\"not possible now\"}");
+    return;
+  }
+  server->send(202, "application/json", "{}");
 }
 
 void CrossPointWebServer::handleGetSettings() const {
