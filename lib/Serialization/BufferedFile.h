@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <type_traits>
 
 namespace serialization {
 
@@ -31,20 +32,25 @@ class BufferedFileWriter {
   BufferedFileWriter(const BufferedFileWriter&) = delete;
   BufferedFileWriter& operator=(const BufferedFileWriter&) = delete;
 
-  void write(const void* src, const size_t len) {
-    pos += len;
+  size_t write(const void* src, const size_t len) {
+    if (!okFlag || !len) return 0;
     const auto* p = static_cast<const uint8_t*>(src);
-    if (fill + len > cap) {
+    if (len > cap - fill) {
       flushBuffer();
+      if (!okFlag) return 0;
     }
     if (len >= cap) {  // also the cap == 0 passthrough
-      okFlag &= file.write(p, len) == len;
-      return;
+      const size_t written = file.write(p, len);
+      okFlag = written == len;
+      pos += written;
+      return written;
     }
     // Typed local: cppcheck misreads unique_ptr<uint8_t[]>::get() arithmetic as void*.
     uint8_t* const data = buf.get();
     memcpy(data + fill, p, len);
     fill += len;
+    pos += len;
+    return len;
   }
 
   // Logical write position (bytes written since the file was opened).
@@ -78,6 +84,12 @@ class BufferedFileReader {
   BufferedFileReader(const BufferedFileReader&) = delete;
   BufferedFileReader& operator=(const BufferedFileReader&) = delete;
 
+  int read() {
+    if (off < fill) return buf[off++];
+    uint8_t byte;
+    return read(&byte, 1) == 1 ? byte : -1;
+  }
+
   size_t read(void* dst, size_t len) {
     auto* p = static_cast<uint8_t*>(dst);
     if (cap == 0) {  // passthrough
@@ -109,6 +121,13 @@ class BufferedFileReader {
 
   // Logical read position.
   size_t position() const { return bufStart + off; }
+  size_t remaining() const {
+    const size_t size = file.size();
+    return size > position() ? size - position() : 0;
+  }
+
+  // Return the underlying handle to the next unread byte before handing it back.
+  bool finish() { return off == fill || file.seek(position()); }
 
   bool seek(const size_t target) {
     // Within the buffered window: just move the cursor.
@@ -139,6 +158,22 @@ void writePod(BufferedFileWriter& out, const T& value) {
 }
 
 template <typename T>
+bool tryReadPod(BufferedFileReader& in, T& value) {
+  if constexpr (std::is_same_v<T, bool>) {
+    const int byte = in.read();
+    if (byte != 0 && byte != 1) return false;
+    value = byte != 0;
+    return true;
+  }
+  return in.read(&value, sizeof(T)) == sizeof(T);
+}
+
+template <typename... T>
+bool readFields(BufferedFileReader& in, T&... values) {
+  return (tryReadPod(in, values) && ...);
+}
+
+template <typename T>
 void readPod(BufferedFileReader& in, T& value) {
   in.read(&value, sizeof(T));
 }
@@ -156,6 +191,13 @@ inline void readString(BufferedFileReader& in, std::string& s) {
   if (len > 0) {
     in.read(&s[0], len);
   }
+}
+
+inline bool tryReadString(BufferedFileReader& in, std::string& s, const size_t maxLength) {
+  uint32_t len = 0;
+  if (!tryReadPod(in, len) || len > maxLength || (len && len > in.remaining())) return false;
+  s.resize(len);
+  return !len || in.read(s.data(), len) == len;
 }
 
 }  // namespace serialization
