@@ -19,8 +19,10 @@ struct FileInfo {
 };
 
 class GfxRenderer;
-namespace news {
 namespace libby {
+class Setup;
+}
+namespace news {
 class Setup;
 }
 
