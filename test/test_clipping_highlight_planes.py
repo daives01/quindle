@@ -28,6 +28,9 @@ struct GfxRenderer {
   }
   void fillRectDither(int, int, int, int, Color) { ++ditherRects; }
 };
+struct Section {
+  int currentPage = 0;
+};
 int main() {
   GfxRenderer renderer;
 """ + fill + r"""
@@ -43,6 +46,7 @@ int main() {
     }
   }
   int order = 0;
+  const auto section = std::make_unique<Section>();
   struct Page {
     int& order;
     bool images = false;
@@ -69,7 +73,7 @@ int main() {
   const int fontId = 0, orientedMarginTop = 0, orientedMarginLeft = 0;
   const bool absoluteImageGrayscale = false;
   bool needsTextGrayscale = true;
-  auto drawClippingHighlights = [&](Page&, int, int, int) { assert(++order == 1); };
+  auto drawClippingHighlights = [&](Page&, int, int, int, int) { assert(++order == 1); };
   auto renderStatusBar = [&] { assert(++order == 3); };
 """ + render + r"""
   BoardConfig::a4 = true;

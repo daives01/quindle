@@ -336,7 +336,7 @@ struct EpubReaderActivity {
   int currentSpineIndex = 0, buildViewportWidth = 480, buildViewportHeight = 800;
   struct { int spineIndex = -1; uint32_t start = 0, end = 0; } foundMatch;
   int clippingAtPoint(const Page&, int, int) const;
-  bool drawClippingHighlights(const Page&, int, int, int) const;
+  bool drawClippingHighlights(const Page&, int, int, int, int) const;
 };
 """ + word_font + word_rect + saved_hit + saved_draw + r"""
 int loadLine(ClipSelectionActivity& activity, const std::vector<std::string>& logical,
@@ -574,7 +574,7 @@ int main() {
     savedClippings.clipping.startOffset = 0;
     savedClippings.clipping.endOffset = 3;
     activity.renderer.fills.clear();
-    assert(reader.drawClippingHighlights(*activity.pages[0], 0, 0, 0));
+    assert(reader.drawClippingHighlights(*activity.pages[0], 0, 0, 0, 0));
     assert(activity.renderer.fills.size() == 1);
     const int width = activity.words[0].width;
     assert(activity.renderer.fills[0].width == width);
@@ -583,7 +583,7 @@ int main() {
     savedClippings.clipping.startOffset = 10;
     savedClippings.clipping.endOffset = 13;
     activity.renderer.fills.clear();
-    assert(!reader.drawClippingHighlights(*activity.pages[0], 0, 0, 0));
+    assert(!reader.drawClippingHighlights(*activity.pages[0], 0, 0, 0, 0));
     assert(activity.renderer.fills.empty());
   }
   for (const auto& logical : {std::vector<std::string>{"אחד", "alpha", "beta", "שני"},

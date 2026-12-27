@@ -81,6 +81,8 @@ for t in test/test_*.py; do uv run --no-project --with pillow --with freetype-py
 node test/test_webui_plugin_navigation.cjs
 ```
 
+After changing how book pages are drawn, build the simulator with `-DQUINDLE_CHECK_PAGES` and run `python3 simulator/fuzz_reader.py`. It turns pages at random and checks each one.
+
 ## Guides
 
 - [Write an app](apps/README.md)

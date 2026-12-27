@@ -14,6 +14,7 @@
 #include "BookmarkEntry.h"
 #include "ChapterPosition.h"
 #include "ClipSelectionActivity.h"
+#include "DrawnPages.h"
 #include "EpubReaderMenuActivity.h"
 #include "LinkNoteTitle.h"
 #include "ProgressMapper.h"
@@ -156,6 +157,20 @@ class EpubReaderActivity final : public ReaderActivity {
   // Returns true if a repaint was requested (caller should skip idle prewarm for this frame).
   bool backgroundBuildTick();
   void idlePrewarmTick();
+  DrawnPages drawnPages;
+  int shownSpine = -1;
+  int shownPage = -1;
+  bool readingBackward = false;
+  int idleDrawings = 0;  // neighbors of the shown page tried while idle
+  // Whether this panel and these settings can show a page drawn ahead, and with grays.
+  bool drawsPagesAhead(bool& gray) const;
+  void updatePageLook(bool gray, int marginTop, int marginLeft);
+  DrawnPage* drawPage(const Page& page, int number, bool ahead);
+  void drawNeighbor(bool backward);
+  void showDrawnPage(const DrawnPage& page);
+#ifdef QUINDLE_CHECK_PAGES
+  void checkDrawnPage(const DrawnPage& page);
+#endif
   bool anyButtonPressed() const;
   // A background build failed in this spine. The error would likely recur, so from then on the
   // spine is built only as far as the reader goes; pages from earlier build steps stay readable.
@@ -246,7 +261,8 @@ class EpubReaderActivity final : public ReaderActivity {
 
   void renderContents(std::unique_ptr<Page> page, int orientedMarginTop, int orientedMarginRight,
                       int orientedMarginBottom, int orientedMarginLeft);
-  bool drawClippingHighlights(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
+  bool drawClippingHighlights(const Page& page, int pageNumber, int fontId, int orientedMarginTop,
+                              int orientedMarginLeft) const;
   void renderStatusBar() const;
   void applyOrientation(uint8_t orientation);
   void applyInitialOrientation() override;
