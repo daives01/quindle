@@ -12,8 +12,10 @@
 #include <Xtc.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <optional>
 
 #include "LibraryIndexFile.h"
 #include "LibraryText.h"
@@ -40,6 +42,7 @@ constexpr size_t NAME_BUF_SIZE = 512;
 // the display name. Fixed stride keeps the second pass a seek rather than a scan.
 constexpr size_t STAGE_NAME_BYTES = 255;
 constexpr size_t STAGE_AUTHOR_BYTES = 128;
+constexpr size_t STAGE_SERIES_BYTES = 96;
 // A folder path is stored behind one length byte in the folder section.
 constexpr size_t FOLDER_PATH_BYTES = 255;
 struct StagedEntry {
@@ -57,6 +60,9 @@ struct StagedEntry {
   // title on the other.
   uint8_t titleLen;
   char title[STAGE_NAME_BYTES];
+  uint8_t seriesLen;
+  char series[STAGE_SERIES_BYTES];
+  int32_t seriesNumber;
 };
 constexpr size_t STAGE_STRIDE = sizeof(StagedEntry);
 
@@ -68,6 +74,29 @@ struct SortKey {
   uint16_t ordinal;
 };
 static_assert(sizeof(SortKey) == 14, "SortKey must stay small: it is the only per-book resident cost");
+
+// Only books in a series need one. The hash keeps two series apart when their
+// names share the whole prefix.
+struct SeriesKey {
+  char name[32];
+  uint32_t hash;
+  int32_t number;
+  uint16_t ordinal;
+};
+
+bool seriesKeyLess(const SeriesKey& a, const SeriesKey& b) {
+  const int cmp = memcmp(a.name, b.name, sizeof(a.name));
+  if (cmp != 0) return cmp < 0;
+  if (a.hash != b.hash) return a.hash < b.hash;
+  if (a.number != b.number) return a.number < b.number;
+  return a.ordinal < b.ordinal;
+}
+
+int32_t seriesHundredths(const std::optional<float> index) {
+  constexpr float LIMIT = 1000000.0f;
+  if (!index || !(*index > -LIMIT && *index < LIMIT)) return CLIX_NO_SERIES_NUMBER;
+  return static_cast<int32_t>(std::lround(*index * 100.0f));
+}
 
 constexpr uint8_t MAX_AUTHOR_SPELLINGS = 16;
 struct SpellingSlot {
@@ -278,6 +307,7 @@ struct WalkState {
   char* nameBuf = nullptr;
   StagedEntry* stagedEntry = nullptr;
   uint16_t books = 0;
+  uint16_t seriesBooks = 0;
   uint16_t folderId = 0;
   uint32_t folderBytes = 0;
   uint16_t nextFirstSeen = 0;
@@ -330,6 +360,8 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
   // and a name pulled out of one by pattern is a guess wearing a fact's clothes.
   std::string title = stemOf(name);
   std::string author;
+  std::string series;
+  int32_t seriesNumber = CLIX_NO_SERIES_NUMBER;
   bool titleFromBook = false;
   bool authorFromBook = false;
 
@@ -362,6 +394,11 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
       st.failed = true;
       return false;
     }
+    st.previous->readSeries(priorRecord, series, seriesNumber);
+    if (st.previous->ioFailed()) {
+      st.failed = true;
+      return false;
+    }
     entry.record = priorRecord;
     authorFromBook = !author.empty();
     if (hasBookTitle) {
@@ -390,7 +427,9 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
       }
     } else {
       Epub epub(fullPath, CACHE_DIR);
-      loaded = epub.loadMetadata(bookTitle, author);
+      std::optional<float> seriesIndex;
+      loaded = epub.loadMetadata(bookTitle, author, series, seriesIndex);
+      seriesNumber = seriesHundredths(seriesIndex);
     }
     if (loaded) {
       entry.record.metadataStatus = CLIX_METADATA_EXTRACTED;
@@ -457,6 +496,15 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
   const std::string displayAuthor = cleanPersonName(author);
   entry.authorLen = static_cast<uint8_t>(std::min(displayAuthor.size(), STAGE_AUTHOR_BYTES));
   memcpy(entry.author, displayAuthor.data(), entry.authorLen);
+
+  // An unfoldable name (all punctuation) cannot be grouped or sorted.
+  if (!fold(series).empty()) {
+    const size_t seriesBytes = std::min(series.size(), STAGE_SERIES_BYTES);
+    entry.seriesLen = static_cast<uint8_t>(utf8SafeTruncateBuffer(series.data(), static_cast<int>(seriesBytes)));
+    memcpy(entry.series, series.data(), entry.seriesLen);
+    entry.seriesNumber = seriesNumber;
+    st.seriesBooks++;
+  }
 
   st.stageOut->write(&entry, STAGE_STRIDE);
   st.books++;
@@ -581,11 +629,15 @@ void walk(WalkState& st, HalFile& dir, const std::string& path, const int depth)
   }
 }
 
+uint8_t seriesNumberBytes(const StagedEntry& entry) {
+  return entry.seriesLen > 0 && entry.seriesNumber != CLIX_NO_SERIES_NUMBER ? sizeof(entry.seriesNumber) : 0;
+}
+
 // Shared by the offset and write passes so the name-blob layout has one source of
 // truth.
 uint32_t blobBytesFor(const StagedEntry& entry, const StagedEntry& canonical) {
   return sizeof(entry.pathHash) + entry.record.nameLen + 1u + canonical.authorLen + 1u + entry.titleLen + 1u +
-         entry.authorLen;
+         entry.authorLen + 1u + entry.seriesLen + 1u + seriesNumberBytes(entry);
 }
 
 bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order, const uint16_t* resolvedFirstSeen,
@@ -599,11 +651,18 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     return false;
   }
 
+  std::unique_ptr<SeriesKey[]> seriesSort;
+  if (st.seriesBooks > 0) {
+    seriesSort = makeUniqueNoThrow<SeriesKey[]>(st.seriesBooks);
+    if (!seriesSort) LOG_ERR("LIBIDX", "series sort alloc failed; series order skipped");
+  }
+
   ClixHeader header{};
   memcpy(header.magic, CLIX_MAGIC, sizeof(CLIX_MAGIC));
   header.formatVersion = CLIX_FORMAT_VERSION;
   header.foldVersion = CLIX_FOLD_VERSION;
   header.bookCount = n;
+  header.seriesCount = seriesSort ? st.seriesBooks : 0;
   header.folderCount = st.folderId;
   header.nextFirstSeen = st.nextFirstSeen;
   header.metadataEnabled = st.readMetadata;
@@ -898,6 +957,28 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     }
   }
 
+  if (seriesSort) {
+    uint16_t found = 0;
+    std::string series;
+    for (uint16_t i = 0; i < n && found < st.seriesBooks; i++) {
+      serviceBuilder(serviceUnits);
+      const uint64_t base = static_cast<uint64_t>(order[i]) * STAGE_STRIDE;
+      uint8_t len = 0;
+      if (!readStageAt(base + offsetof(StagedEntry, seriesLen), &len, sizeof(len))) break;
+      if (len == 0) continue;
+      SeriesKey& key = seriesSort[found++];
+      series.resize(len);
+      if (!readStageAt(base + offsetof(StagedEntry, series), series.data(), len)) break;
+      if (!readStageAt(base + offsetof(StagedEntry, seriesNumber), &key.number, sizeof(key.number))) break;
+      const std::string folded = fold(series);
+      memset(key.name, 0, sizeof(key.name));
+      memcpy(key.name, folded.data(), std::min(folded.size(), sizeof(key.name)));
+      key.hash = fnv1a32(folded.data(), folded.size());
+      key.ordinal = i;
+    }
+    if (!ioFailed) std::sort(seriesSort.get(), seriesSort.get() + found, seriesKeyLess);
+  }
+
   // --- arrival order -------------------------------------------------------
   //
   // Primary key is the file's modification time, so the "Recent" shelf reflects
@@ -1021,6 +1102,10 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     const uint16_t ordinal = arrivalOrder[k];
     put(&ordinal, sizeof(ordinal));
   }
+  for (uint16_t k = 0; k < header.seriesCount; k++) {
+    serviceBuilder(serviceUnits);
+    put(&seriesSort[k].ordinal, sizeof(seriesSort[k].ordinal));
+  }
   padTo(header.nameStart);
 
   uint32_t blobWritten = 0;
@@ -1038,6 +1123,11 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     if (entry.titleLen > 0) put(entry.title, entry.titleLen);
     put(&entry.authorLen, 1);
     if (entry.authorLen > 0) put(entry.author, entry.authorLen);
+    put(&entry.seriesLen, 1);
+    if (entry.seriesLen > 0) put(entry.series, entry.seriesLen);
+    const uint8_t numberBytes = seriesNumberBytes(entry);
+    put(&numberBytes, 1);
+    if (numberBytes > 0) put(&entry.seriesNumber, numberBytes);
     blobWritten += blobBytesFor(entry, *chosen);
   }
   header.nameLen = blobWritten;

@@ -12,6 +12,8 @@ std::string joinLibraryPath(const std::string_view folder, const std::string_vie
   return std::string(folder) + "/" + std::string(name);
 }
 
+std::string fold(const std::string_view text) { return std::string(text); }
+
 }  // namespace library
 
 namespace {

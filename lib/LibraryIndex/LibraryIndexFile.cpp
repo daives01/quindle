@@ -60,9 +60,14 @@ bool LibraryIndexFile::readAt(const uint32_t offset, void* dst, const size_t len
   return true;
 }
 
+uint16_t LibraryIndexFile::rowCount(const SortOrder order) const {
+  if (!opened) return 0;
+  return order == SortOrder::SeriesAsc || order == SortOrder::SeriesDesc ? head.seriesCount : head.bookCount;
+}
+
 uint16_t LibraryIndexFile::ordinalForRow(const SortOrder order, const uint16_t row) {
   constexpr uint16_t NONE = 0xFFFF;
-  if (!opened || row >= head.bookCount) return NONE;
+  if (row >= rowCount(order)) return NONE;
 
   switch (order) {
     case SortOrder::TitleAsc:
@@ -85,6 +90,12 @@ uint16_t LibraryIndexFile::ordinalForRow(const SortOrder order, const uint16_t r
       uint16_t ordinal = NONE;
       return readAt(arrivalOrderOffset(head, k), &ordinal, sizeof(ordinal)) && ordinal < head.bookCount ? ordinal
                                                                                                         : NONE;
+    }
+    case SortOrder::SeriesAsc:
+    case SortOrder::SeriesDesc: {
+      const uint16_t k = order == SortOrder::SeriesAsc ? row : static_cast<uint16_t>(head.seriesCount - 1 - row);
+      uint16_t ordinal = NONE;
+      return readAt(seriesOrderOffset(head, k), &ordinal, sizeof(ordinal)) && ordinal < head.bookCount ? ordinal : NONE;
     }
   }
   return NONE;
@@ -229,6 +240,43 @@ bool LibraryIndexFile::readTitle(const ClixRecord& record, std::string& out) {
 
 bool LibraryIndexFile::readSourceAuthor(const ClixRecord& record, std::string& out) {
   return readBlobField(record, 2, out);
+}
+
+bool LibraryIndexFile::readSeries(const ClixRecord& record, std::string& series, int32_t& number) {
+  number = CLIX_NO_SERIES_NUMBER;
+  if (!readBlobField(record, 3, series) || series.empty()) return false;
+  std::string bytes;
+  if (readBlobField(record, 4, bytes) && bytes.size() == sizeof(number)) memcpy(&number, bytes.data(), sizeof(number));
+  return true;
+}
+
+bool LibraryIndexFile::nextInSeries(const std::string& path, std::string& nextPath, std::string& nextTitle) {
+  const uint64_t wanted = clixPathHash(path.data(), path.size());
+  std::string series;
+  std::string other;
+  int32_t number = CLIX_NO_SERIES_NUMBER;
+  bool found = false;
+  for (uint16_t row = 0; row < rowCount(SortOrder::SeriesAsc); row++) {
+    ClixRecord record{};
+    if (!readRecord(ordinalForRow(SortOrder::SeriesAsc, row), record)) return false;
+    if (!found) {
+      uint64_t hash = 0;
+      if (!readPathHash(record, hash)) return false;
+      if (hash != wanted) continue;
+      if (!readSeries(record, series, number) || number == CLIX_NO_SERIES_NUMBER) return false;
+      series = fold(series);
+      found = true;
+      continue;
+    }
+    int32_t otherNumber = CLIX_NO_SERIES_NUMBER;
+    if (!readSeries(record, other, otherNumber) || fold(other) != series) return false;
+    // Another copy of the same volume is not the next one.
+    if (otherNumber == number) continue;
+    if (otherNumber == CLIX_NO_SERIES_NUMBER || !readPath(record, nextPath)) return false;
+    if (!readTitle(record, nextTitle)) readName(record, nextTitle);
+    return true;
+  }
+  return false;
 }
 
 bool LibraryIndexFile::readPath(const ClixRecord& record, std::string& out) {

@@ -46,11 +46,12 @@ constexpr unsigned long LONG_PRESS_MS = 1000;
 constexpr int RECENT_TAB = 0;
 constexpr int TITLE_TAB = 1;
 constexpr int AUTHOR_TAB = 2;
-constexpr int TAB_SLOTS = AUTHOR_TAB + 1;
+constexpr int SERIES_TAB = 3;  // only when some book has a series
+constexpr int TAB_SLOTS = SERIES_TAB + 1;
 
 constexpr bool isDescending(const library::SortOrder order) {
   return order == library::SortOrder::RecentDesc || order == library::SortOrder::TitleDesc ||
-         order == library::SortOrder::AuthorDesc;
+         order == library::SortOrder::AuthorDesc || order == library::SortOrder::SeriesDesc;
 }
 
 constexpr bool isRecentSort(const library::SortOrder order) {
@@ -61,17 +62,34 @@ constexpr bool isAuthorSort(const library::SortOrder order) {
   return order == library::SortOrder::AuthorAsc || order == library::SortOrder::AuthorDesc;
 }
 
+constexpr bool isSeriesSort(const library::SortOrder order) {
+  return order == library::SortOrder::SeriesAsc || order == library::SortOrder::SeriesDesc;
+}
+
 constexpr library::SortOrder orderForTab(const int tab, const uint8_t descendingTabs) {
   const bool descending = (descendingTabs & (1u << tab)) != 0;
   if (tab == TITLE_TAB) return descending ? library::SortOrder::TitleDesc : library::SortOrder::TitleAsc;
   if (tab == AUTHOR_TAB) return descending ? library::SortOrder::AuthorDesc : library::SortOrder::AuthorAsc;
+  if (tab == SERIES_TAB) return descending ? library::SortOrder::SeriesDesc : library::SortOrder::SeriesAsc;
   return descending ? library::SortOrder::RecentDesc : library::SortOrder::RecentAsc;
 }
 
 const char* tabLabelFor(const int tab) {
   if (tab == TITLE_TAB) return tr(STR_LIBRARY_TAB_TITLE);
   if (tab == AUTHOR_TAB) return tr(STR_LIBRARY_TAB_AUTHOR);
+  if (tab == SERIES_TAB) return tr(STR_LIBRARY_TAB_SERIES);
   return tr(STR_LIBRARY_TAB_RECENT);
+}
+
+// "2. Title", or "2.5. Title".
+void prefixSeriesNumber(const int32_t hundredths, std::string& title) {
+  if (hundredths == library::CLIX_NO_SERIES_NUMBER) return;
+  char text[16];
+  snprintf(text, sizeof(text), "%.2f", hundredths / 100.0);
+  std::string number = text;
+  number.erase(number.find_last_not_of('0') + 1);
+  if (number.back() == '.') number.pop_back();
+  title.insert(0, number + ". ");
 }
 
 }  // namespace
@@ -87,6 +105,8 @@ void LibraryListActivity::onEnter() {
   // needs the card to itself.
   RenderLock lock(*this);
   UiTabListActivity::onEnter();
+  // The index, not open yet, decides whether the Series tab shows.
+  tabNavs.resize(TAB_SLOTS);
   app.on(ACTION_SEARCH, &LibraryListActivity::searchActionTrampoline, this);
   app.on(ACTION_BACK, &LibraryListActivity::backActionTrampoline, this);
   app.on(ACTION_VIEW, &LibraryListActivity::viewActionTrampoline, this);
@@ -360,6 +380,11 @@ void LibraryListActivity::promptRebuildIndex() {
 }
 
 void LibraryListActivity::resetAfterRebuild() {
+  // The last book of the last series may be gone.
+  if (activeTabIndex >= tabCount()) {
+    activeTabIndex = RECENT_TAB;
+    sortOrder = orderForTab(activeTabIndex, descendingTabs);
+  }
   // Sort positions, group starts, and pinned rows all point into the old order.
   applyFilter();
   resolvePinned();
@@ -487,7 +512,7 @@ void LibraryListActivity::openSearch() {
 }
 
 void LibraryListActivity::stepTab(const int direction) {
-  const int next = (activeTab() + (direction > 0 ? 1 : TAB_SLOTS - 1)) % TAB_SLOTS;
+  const int next = (activeTab() + (direction > 0 ? 1 : tabCount() - 1)) % tabCount();
   selectTab(next, false);
 }
 
@@ -500,7 +525,7 @@ void LibraryListActivity::selectTab(const int index, const bool toggleIfActive) 
 #if FREEINK_CAP_TOUCH
   closeSwipeDelete();
 #endif
-  if (index < 0 || index >= TAB_SLOTS) return;
+  if (index < 0 || index >= tabCount()) return;
   if (toggleIfActive && index == activeTab()) descendingTabs ^= static_cast<uint8_t>(1u << index);
   sortOrder = orderForTab(index, descendingTabs);
   // The filter and the overlap rows hold positions in the old order, so they
@@ -518,7 +543,9 @@ void LibraryListActivity::selectTab(const int index, const bool toggleIfActive) 
 
 void LibraryListActivity::toggleSortDirection() { selectTab(activeTab(), true); }
 
-int LibraryListActivity::tabCount() const { return TAB_SLOTS; }
+int LibraryListActivity::tabCount() const {
+  return index.rowCount(library::SortOrder::SeriesAsc) > 0 ? TAB_SLOTS : SERIES_TAB;
+}
 
 int LibraryListActivity::activeTab() const { return activeTabIndex; }
 
@@ -535,7 +562,7 @@ int LibraryListActivity::bookRowCount() const {
   // Pinned books already in the index are skipped below the pins, not doubled;
   // pinned books the index missed still show, so the difference stays split.
   const int pinned = pinnedCount();
-  return static_cast<int>(index.bookCount()) + (pinned > 0 ? pinned - overlapCount : 0);
+  return static_cast<int>(index.rowCount(sortOrder)) + (pinned > 0 ? pinned - overlapCount : 0);
 }
 
 int LibraryListActivity::listCount() const { return groupsCollapsed ? static_cast<int>(groupCount) : bookRowCount(); }
@@ -567,6 +594,16 @@ uint32_t LibraryListActivity::titleInitialFor(const int entry) {
   return library::foldedGroupInitial(std::string_view(record.fold, record.foldLen));
 }
 
+std::string LibraryListActivity::seriesFor(const int entry, int32_t* number) {
+  const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+  library::ClixRecord record{};
+  std::string series;
+  int32_t place = library::CLIX_NO_SERIES_NUMBER;
+  if (ordinal != 0xFFFF && index.readRecord(ordinal, record)) index.readSeries(record, series, place);
+  if (number) *number = place;
+  return series;
+}
+
 bool LibraryListActivity::buildGroupStarts() {
   const int count = bookRowCount();
   if (count <= 0) return false;
@@ -582,7 +619,7 @@ bool LibraryListActivity::buildGroupStarts() {
 
   groupCount = 0;
   uint32_t previousInitial = 0;
-  std::string previousAuthor;
+  std::string previousAuthor;  // or series
   std::string title;
   std::string author;
   previousAuthor.reserve(128);
@@ -594,6 +631,10 @@ bool LibraryListActivity::buildGroupStarts() {
       rowTextFor(entry, title, author);
       startsGroup = startsGroup || author != previousAuthor;
       previousAuthor = author;
+    } else if (isSeriesSort(sortOrder)) {
+      std::string series = library::fold(seriesFor(entry));
+      startsGroup = startsGroup || series != previousAuthor;
+      previousAuthor = std::move(series);
     } else {
       const uint32_t initial = titleInitialFor(entry);
       startsGroup = startsGroup || initial != previousInitial;
@@ -657,7 +698,7 @@ void LibraryListActivity::applyFilter() {
   if (query.empty()) return;
 
   const std::string needle = library::fold(query);
-  const int total = static_cast<int>(index.bookCount());
+  const int total = static_cast<int>(index.rowCount(sortOrder));
   if (total <= 0) return;
 
   auto matches = makeUniqueNoThrow<uint16_t[]>(static_cast<size_t>(total));
@@ -667,8 +708,11 @@ void LibraryListActivity::applyFilter() {
     return;
   }
 
+  const bool anySeries = index.rowCount(library::SortOrder::SeriesAsc) > 0;
   uint16_t matchCount = 0;
   std::string author;
+  std::string series;
+  int32_t number;
   for (int row = 0; row < total; row++) {
     const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(row));
     library::ClixRecord record{};
@@ -683,6 +727,9 @@ void LibraryListActivity::applyFilter() {
     // Alice Hunter is the case the shelf exists to answer.
     author.clear();
     if (index.readAuthor(record, author) && library::matchesQuery(library::fold(author), needle)) {
+      matches[matchCount++] = static_cast<uint16_t>(row);
+    } else if (anySeries && index.readSeries(record, series, number) &&
+               library::matchesQuery(library::fold(series), needle)) {
       matches[matchCount++] = static_cast<uint16_t>(row);
     }
   }
@@ -1017,6 +1064,7 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
   auto& nav = activeNav();
   const int count = listCount();
   const bool authorGrouped = isAuthorSort(sortOrder);
+  const bool seriesGrouped = isSeriesSort(sortOrder);
   const bool grouped = !isRecentSort(sortOrder);
 
   fui::ListProps props;
@@ -1042,6 +1090,8 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
   int rows = 0;
   int headers = 0;
   uint32_t previousInitial = 0;
+  std::string series;
+  std::string previousSeries;
   std::string rowFile;
   rowFile.reserve(128);
   // Capture this after syncTabListViewport(), which may clamp nav.top.
@@ -1055,6 +1105,8 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
       if (authorGrouped) {
         rowTextFor(bookEntry, title, author);
         formatAuthorHeading(author, title);
+      } else if (seriesGrouped) {
+        title = seriesFor(bookEntry);
       } else {
         formatInitialHeading(titleInitialFor(bookEntry), title);
       }
@@ -1064,6 +1116,13 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
       bool startsGroup = false;
       if (authorGrouped) {
         startsGroup = rows == 0 || author != winAuthors[static_cast<size_t>(rows - 1)];
+      } else if (seriesGrouped) {
+        int32_t number;
+        series = seriesFor(entry, &number);
+        prefixSeriesNumber(number, title);
+        std::string folded = library::fold(series);
+        startsGroup = rows == 0 || folded != previousSeries;
+        previousSeries = std::move(folded);
       } else if (grouped) {
         initial = titleInitialFor(entry);
         startsGroup = rows == 0 || initial != previousInitial;
@@ -1073,6 +1132,8 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
         std::string& heading = winHeaders[static_cast<size_t>(headers++)];
         if (authorGrouped)
           formatAuthorHeading(author, heading);
+        else if (seriesGrouped)
+          heading = series;
         else
           formatInitialHeading(initial, heading);
         item.sectionHeading = heading.c_str();

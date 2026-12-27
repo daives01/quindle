@@ -683,3 +683,53 @@ TEST_F(LibraryBuilderTest, SortAllocationFailureProducesValidDegradedIndex) {
   ASSERT_TRUE(index.open(INDEX));
   EXPECT_EQ(index.bookCount(), 513);
 }
+
+TEST_F(LibraryBuilderTest, SeriesOrderGroupsBooksAndFindsTheNextOne) {
+  const auto book = [](const char* path, const char* title, const char* series, const std::optional<float> number) {
+    fake::add(path);
+    bookMetadata[path] = {title, "Author", true, series, number};
+  };
+  // Both names share their first 32 bytes.
+  book("/n2.epub", "Narnia Two", "The Very Long Chronicles of the Land of Narnia", 2.0f);
+  book("/n1.epub", "Narnia One", "The Very Long Chronicles of the Land of Narnia", 1.0f);
+  book("/m1.epub", "Mordor One", "The Very Long Chronicles of the Land of Mordor", 1.0f);
+  book("/m10.epub", "Mordor Ten", "The Very Long Chronicles of the Land of Mordor", 10.0f);
+  book("/m2.epub", "Mordor Two", "the very long chronicles of the land of mordor", 2.5f);
+  book("/m2copy.epub", "Mordor Two", "The Very Long Chronicles of the Land of Mordor", 2.5f);
+  book("/mx.epub", "Mordor Extras", "The Very Long Chronicles of the Land of Mordor", std::nullopt);
+  initial();
+
+  // The second build reads series back from the first index.
+  for (int pass = 0; pass < 2; pass++) {
+    LibraryIndexFile index;
+    ASSERT_TRUE(index.open(INDEX));
+    ASSERT_EQ(index.rowCount(SortOrder::TitleAsc), 9 + pass);
+    ASSERT_EQ(index.rowCount(SortOrder::SeriesAsc), 7);
+    EXPECT_EQ(index.ordinalForRow(SortOrder::SeriesAsc, 7), 0xFFFF);
+    EXPECT_EQ(pathAt(index, SortOrder::SeriesDesc, 0), pathAt(index, SortOrder::SeriesAsc, 6));
+
+    std::vector<std::string> paths;
+    for (uint16_t row = 0; row < 7; row++) paths.push_back(pathAt(index, SortOrder::SeriesAsc, row));
+    const auto at = [&](const char* path) { return std::find(paths.begin(), paths.end(), path) - paths.begin(); };
+    EXPECT_EQ(at("/n2.epub"), at("/n1.epub") + 1);
+    EXPECT_EQ(at("/m10.epub"), at("/m1.epub") + 3);
+    EXPECT_EQ(at("/mx.epub"), at("/m10.epub") + 1);
+
+    std::string next;
+    std::string title;
+    ASSERT_TRUE(index.nextInSeries("/m2.epub", next, title));
+    EXPECT_EQ(next, "/m10.epub");
+    EXPECT_EQ(title, "Mordor Ten");
+    ASSERT_TRUE(index.nextInSeries("/n1.epub", next, title));
+    EXPECT_EQ(next, "/n2.epub");
+    for (const char* last : {"/m10.epub", "/mx.epub", "/n2.epub", "/a.epub", "/missing.epub"}) {
+      EXPECT_FALSE(index.nextInSeries(last, next, title)) << last;
+    }
+    index.close();
+
+    fake::parses = 0;
+    if (pass == 0) fake::add("/later.epub");
+    ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+    EXPECT_EQ(fake::parses, pass == 0 ? 1u : 0u);
+  }
+}

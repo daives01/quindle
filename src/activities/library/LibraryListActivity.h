@@ -14,7 +14,7 @@
 #include "components/OptionPopup.h"
 
 // One Library screen: every indexed book on the card shown by recency, title,
-// or author. The Recent shelf orders by file modification time (when a book
+// author, or series. The Recent shelf orders by file modification time (when a book
 // landed on the card) and pins the recently OPENED books from RecentBooksStore
 // on top, so active reads and fresh arrivals share one list.
 //
@@ -128,6 +128,8 @@ class LibraryListActivity final : public UiTabListActivity {
   // (the display title may come from metadata and carry no extension).
   bool rowTextFor(int entry, std::string& title, std::string& author, std::string* fileName = nullptr);
   uint32_t titleInitialFor(int entry);
+  // Empty when the book is in no series.
+  std::string seriesFor(int entry, int32_t* number = nullptr);
   bool buildGroupStarts();
   int groupForBook(int bookEntry) const;
   bool groupable() const;

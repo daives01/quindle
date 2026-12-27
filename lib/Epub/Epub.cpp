@@ -113,7 +113,7 @@ bool Epub::findContentOpfFile(std::string* contentOpfFile, ZipFile* sharedZip) c
 
 bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const bool writeSpineEntries,
                            const bool metadataOnly, ZipFile* sharedZip, const bool normalizeLookup,
-                           bool* noCoverPathFound) {
+                           bool* noCoverPathFound, SyncMetadata* syncMetadata) {
   std::string contentOpfFilePath;
   if (!findContentOpfFile(&contentOpfFilePath, sharedZip)) {
     LOG_ERR("EBP", "Could not find content.opf in zip");
@@ -154,6 +154,11 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
   bookMetadata.title = utf8ComposeNfc(opfParser.title);
   bookMetadata.author = utf8ComposeNfc(opfParser.author);
   bookMetadata.language = opfParser.language;
+
+  if (syncMetadata) {
+    syncMetadata->series = std::move(opfParser.series);
+    syncMetadata->seriesIndex = opfParser.seriesIndex;
+  }
 
   if (metadataOnly) {
     LOG_DBG("EBP", "Successfully parsed package metadata");
@@ -732,9 +737,12 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   return true;
 }
 
-bool Epub::loadMetadata(std::string& title, std::string& author) {
+bool Epub::loadMetadata(std::string& title, std::string& author, std::string& series,
+                        std::optional<float>& seriesIndex) {
   title.clear();
   author.clear();
+  series.clear();
+  seriesIndex.reset();
 
   if (Txt::isTxtOrMd(filepath)) {
     title = utf8ComposeNfc(FsHelpers::getFileNameWithoutExtension(filepath));
@@ -745,6 +753,13 @@ bool Epub::loadMetadata(std::string& title, std::string& author) {
   if (metadataCache && metadataCache->load()) {
     title = metadataCache->coreMetadata.title;
     author = metadataCache->coreMetadata.author;
+    metadataCache.reset();
+    // The cache has no series.
+    SyncMetadata syncMetadata;
+    if (loadSyncMetadata(syncMetadata)) {
+      series = utf8ComposeNfc(syncMetadata.series);
+      seriesIndex = syncMetadata.seriesIndex;
+    }
     return true;
   }
   if (!metadataCache) {
@@ -759,12 +774,16 @@ bool Epub::loadMetadata(std::string& title, std::string& author) {
   }
 
   BookMetadataCache::BookMetadata metadata;
-  const bool loaded = parseContentOpf(metadata, /*writeSpineEntries=*/false, /*metadataOnly=*/true, &zip);
+  SyncMetadata syncMetadata;
+  const bool loaded = parseContentOpf(metadata, /*writeSpineEntries=*/false, /*metadataOnly=*/true, &zip,
+                                      /*normalizeLookup=*/false, /*noCoverPathFound=*/nullptr, &syncMetadata);
   zip.close();
   if (!loaded) return false;
 
   title = std::move(metadata.title);
   author = std::move(metadata.author);
+  series = utf8ComposeNfc(syncMetadata.series);
+  seriesIndex = syncMetadata.seriesIndex;
   return true;
 }
 

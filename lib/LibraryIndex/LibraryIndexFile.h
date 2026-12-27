@@ -25,6 +25,9 @@ enum class SortOrder : uint8_t {
   TitleDesc,
   AuthorAsc,
   AuthorDesc,
+  // Books in a series only: by series name, then by place in the series.
+  SeriesAsc,
+  SeriesDesc,
 };
 
 // One book to locate in the index: the complete-path hash (clixPathHash) is
@@ -54,6 +57,8 @@ class LibraryIndexFile {
 
   const ClixHeader& header() const { return head; }
   uint16_t bookCount() const { return opened ? head.bookCount : 0; }
+  // Rows in `order`. Fewer than bookCount() for the series orders.
+  uint16_t rowCount(SortOrder order) const;
   bool ranksDegraded() const { return opened && (head.flags & CLIX_FLAG_RANKS_DEGRADED) != 0; }
   bool dedupDegraded() const { return opened && (head.flags & CLIX_FLAG_DEDUP_DEGRADED) != 0; }
 
@@ -85,6 +90,11 @@ class LibraryIndexFile {
   // Cleaned author spelling before the library-wide spelling vote. Empty is a
   // valid value, so success is independent of `out.empty()`.
   bool readSourceAuthor(const ClixRecord& record, std::string& out);
+
+  // False when the book is in no series. `number` is CLIX_NO_SERIES_NUMBER when unknown.
+  bool readSeries(const ClixRecord& record, std::string& series, int32_t& number);
+  // The book that follows `path` in its series, or false.
+  bool nextInSeries(const std::string& path, std::string& nextPath, std::string& nextTitle);
 
   // Absolute path of the book, rebuilt from its folder record.
   bool readPath(const ClixRecord& record, std::string& out);

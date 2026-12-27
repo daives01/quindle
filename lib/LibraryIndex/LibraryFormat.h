@@ -11,8 +11,8 @@
 //   header        64 bytes of struct, padded to 512
 //   folders       F variable-length records; the id of a folder IS its ordinal
 //   records       N x exactly 128 bytes, in folded-title order
-//   permutations  authorOrder[N] then arrivalOrder[N], both u16
-//   names         path hash, filename, display author, title, and source author blobs
+//   permutations  authorOrder[N], arrivalOrder[N], then seriesOrder[S], all u16
+//   names         path hash, filename, display author, title, source author, and series blobs
 //
 // The fixed 128-byte record stride is the load-bearing choice: record k lives at
 // recordStart + 128k, so paging is O(1) in every sort order with no offset
@@ -28,7 +28,7 @@ namespace library {
 inline constexpr char CLIX_MAGIC[4] = {'C', 'L', 'X', '1'};
 // Bumping this is the whole migration: an index from an older version fails
 // validation and is rebuilt. No previous development format is accepted.
-inline constexpr uint8_t CLIX_FORMAT_VERSION = 2;
+inline constexpr uint8_t CLIX_FORMAT_VERSION = 3;
 
 // Bump when the fold, a permutation's sort key or the skipped folders change.
 // Forces fold and ranks to be rebuilt while firstSeen values are preserved, so
@@ -38,6 +38,9 @@ inline constexpr uint8_t CLIX_FOLD_VERSION = 6;
 inline constexpr uint32_t CLIX_ALIGN = 512;
 inline constexpr size_t CLIX_FOLD_BYTES = 96;
 inline constexpr size_t CLIX_AUTHOR_KEY_BYTES = 12;
+
+// A place in a series, in hundredths, so that 2.5 stays exact.
+inline constexpr int32_t CLIX_NO_SERIES_NUMBER = INT32_MAX;
 
 // A 2000-book card already produces a 429 KiB index. This hard bound keeps every
 // record count and permutation ordinal representable by uint16_t.
@@ -77,7 +80,7 @@ struct ClixHeader {
   uint16_t bookCount;
   uint16_t folderCount;
   uint16_t nextFirstSeen;
-  uint16_t padding1;
+  uint16_t seriesCount;  // books that belong to a series
   uint32_t folderStart;
   uint32_t folderLen;
   uint32_t recordStart;
@@ -123,7 +126,7 @@ inline void layoutSections(ClixHeader& h, const uint32_t folderBytes, const uint
   h.folderLen = folderBytes;
   h.recordStart = alignUp(h.folderStart + folderBytes);
   h.permStart = alignUp(h.recordStart + static_cast<uint32_t>(h.bookCount) * sizeof(ClixRecord));
-  h.nameStart = alignUp(h.permStart + static_cast<uint32_t>(h.bookCount) * 2u * sizeof(uint16_t));
+  h.nameStart = alignUp(h.permStart + (static_cast<uint32_t>(h.bookCount) * 2u + h.seriesCount) * sizeof(uint16_t));
   h.nameLen = nameBytes;
   h.selfSize = h.nameStart + nameBytes;
 }
@@ -136,6 +139,9 @@ inline uint32_t authorOrderOffset(const ClixHeader& h, const uint16_t k) {
 }
 inline uint32_t arrivalOrderOffset(const ClixHeader& h, const uint16_t k) {
   return h.permStart + (static_cast<uint32_t>(h.bookCount) + k) * sizeof(uint16_t);
+}
+inline uint32_t seriesOrderOffset(const ClixHeader& h, const uint16_t k) {
+  return h.permStart + (static_cast<uint32_t>(h.bookCount) * 2u + k) * sizeof(uint16_t);
 }
 
 // Why a loaded index was rejected. Reported rather than swallowed so a rebuild
@@ -159,7 +165,7 @@ inline ClixValidity validateHeaderStructure(const ClixHeader& h, const uint64_t 
     if (h.magic[i] != CLIX_MAGIC[i]) return ClixValidity::BadMagic;
   }
   if (h.formatVersion != CLIX_FORMAT_VERSION) return ClixValidity::UnknownFormatVersion;
-  if (h.bookCount > CLIX_MAX_RECORDS) return ClixValidity::CountOutOfRange;
+  if (h.bookCount > CLIX_MAX_RECORDS || h.seriesCount > h.bookCount) return ClixValidity::CountOutOfRange;
   if (h.metadataEnabled > 1) return ClixValidity::SectionsInconsistent;
   if (actualFileSize != h.selfSize) return ClixValidity::SizeMismatch;
 

@@ -10,7 +10,7 @@ class GfxRenderer;
 class MappedInputManager;
 
 // Shared End-of-Book next-book menu for the EPUB and XTC readers. Collects up to
-// MAX_SUGGESTIONS sibling books once per reader session, handles the menu input, and
+// MAX_SUGGESTIONS books, the next in the series first, once per reader session, handles the menu input, and
 // draws the end screen. With no suggestions the end screen keeps its historical
 // plain-title look and behavior.
 class EndOfBookOptions : private UiAppHost {
@@ -21,7 +21,7 @@ class EndOfBookOptions : private UiAppHost {
 
   explicit EndOfBookOptions(GfxRenderer& renderer);
 
-  // Scans the book's folder for suggestions; no-op when already loaded. Call ONLY from
+  // Looks in the library index and the book's folder; no-op when already loaded. Call ONLY from
   // the reader's render() (the render task, serialized by RenderLock) — the loaded flag
   // is the release/acquire publication point that lets the main task read the finished
   // list safely.
@@ -48,18 +48,22 @@ class EndOfBookOptions : private UiAppHost {
   static void onRowEvent(const freeink::ui::ActionEvent& event, void* user);
   void buildListScreen(UiScreen& screen);
 
+  struct NextBook {
+    std::string path;
+    std::string label;
+  };
+
   GfxRenderer& renderer;
-  std::string folder;
   // Written by the render task in loadOnce(), immutable afterwards; the main task only
   // reads it after isLoaded is observed true (acquire), so no further locking is needed.
-  std::vector<std::string> names;
+  std::vector<NextBook> books;
   // Main-task selection updates may overlap a repaint on the render task.
   std::atomic<int> selector{0};
   std::atomic<bool> isLoaded{false};
 
   // Row storage, built once in loadOnce() (same acquire/release publication
-  // point as names — see isLoaded above) rather than per-render in
-  // buildListScreen(): names.size() is capped at MAX_SUGGESTIONS and never
+  // point as books — see isLoaded above) rather than per-render in
+  // buildListScreen(): books.size() is capped at MAX_SUGGESTIONS and never
   // changes afterward, so a fixed-capacity array avoids any heap allocation
   // for the row list, both at load time and every subsequent repaint.
   static constexpr size_t MAX_ROWS = MAX_SUGGESTIONS + 1;  // + the trailing "Home" row
@@ -70,6 +74,4 @@ class EndOfBookOptions : private UiAppHost {
 
   // Row index dispatched by onRowEvent during the current route() call; -1 otherwise.
   int tappedRow = -1;
-
-  std::string fullPath(size_t index) const;
 };
