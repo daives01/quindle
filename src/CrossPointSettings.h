@@ -268,6 +268,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   char sleepPicture[128] = "";
   // Sleep screen cover filter
   uint8_t sleepScreenCoverFilter = NO_FILTER;
+  // Fetch News and the Libby lists each morning while asleep.
+  uint8_t overnightRefresh = 0;
   // Status bar settings
   uint8_t statusBarChapterPageCount = 1;
   uint8_t statusBarBookProgressPercentage = 1;

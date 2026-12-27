@@ -64,6 +64,7 @@
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
 #include "platform/UsbSerialJtagHandoff.h"
+#include "sync/OvernightRefresh.h"
 #include "sync/ReadingSessionLog.h"
 #include "sync/SyncEngine.h"
 #include "util/ButtonNavigator.h"
@@ -572,9 +573,10 @@ static void turnWifiOff() {
   WiFi.mode(WIFI_OFF);
 }
 
-// The calendar has to change with the day, so the reader wakes itself once each morning.
-static void wakeForCalendar() {
-  if (!calendarShown) return;
+// The calendar has to change with the day, and News and Libby may be kept up to date, so the
+// reader wakes itself once each morning.
+static void wakeForMorning() {
+  if (!calendarShown && !SETTINGS.overnightRefresh) return;
   const uint32_t seconds = calendarscreen::secondsUntilUpdate();
   if (seconds > 0) esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(seconds) * 1000000ULL);
 }
@@ -678,7 +680,7 @@ void enterDeepSleep(bool fromTimeout = false) {
   Storage.prepareForDeepSleep();
   LOG_DBG("MAIN", "Entering deep sleep");
 
-  wakeForCalendar();
+  wakeForMorning();
   powerManager.startDeepSleep(gpio, wakeOnHeldButton);
 }
 
@@ -727,31 +729,41 @@ void setupDisplayAndFonts(bool seamless = false) {
   LOG_DBG("MAIN", "Fonts setup");
 }
 
-// Runs after the morning wake: draws the new day, then sleeps again. Nothing else starts, so the
-// saved place in a book or app stays as it was. Returns only when the power button is held.
-static void updateCalendarAndSleep() {
-  LOG_INF("SLP", "Morning calendar update");
+// Runs after the morning wake: draws the new day, fetches what is new, then sleeps again. Nothing
+// else starts, so the saved place in a book or app stays as it was. Returns only when the power
+// button is held.
+static void morningUpdateAndSleep() {
+  LOG_INF("SLP", "Morning update");
   // Work that hangs would drain the battery; a restart ends in the ordinary sleep timeout.
-  constexpr unsigned long LIMIT_MS = 120000;
+  constexpr unsigned long REFRESH_MS = 240000;
+  const unsigned long limitMs = SETTINGS.overnightRefresh ? REFRESH_MS + 120000 : 120000;
   TimerHandle_t limit =
-      xTimerCreate("calendar", pdMS_TO_TICKS(LIMIT_MS), pdFALSE, nullptr, [](TimerHandle_t) { ESP.restart(); });
+      xTimerCreate("morning", pdMS_TO_TICKS(limitMs), pdFALSE, nullptr, [](TimerHandle_t) { ESP.restart(); });
   if (limit) xTimerStart(limit, 0);
 
-  setupDisplayAndFonts(true);
-  {
+  const bool drawsCalendar = calendarShown;  // else the panel keeps its picture and stays off
+  if (drawsCalendar) {
+    setupDisplayAndFonts(true);
     RenderLock lock;
     if (calendarscreen::draw(renderer)) renderer.displayBuffer(HalDisplay::HALF_REFRESH);
   }
   updateCalendarWeather();
+  if (SETTINGS.overnightRefresh && joinWifiForSleep(false)) {
+    const unsigned long started = millis();
+    overnight::refresh([started] {
+      gpio.update();
+      return mappedInputManager.isPowerHeld() || millis() - started > REFRESH_MS;
+    });
+  }
   turnWifiOff();
   trustedtime::note();
 
   gpio.update();
   if (mappedInputManager.isPowerHeld()) ESP.restart();
   halTiltSensor.deepSleep();
-  display.deepSleep();
+  if (drawsCalendar) display.deepSleep();
   Storage.prepareForDeepSleep();
-  wakeForCalendar();
+  wakeForMorning();
   powerManager.startDeepSleep(gpio);
 }
 
@@ -886,7 +898,9 @@ void setup() {
   // Restore the monotonic clock floor before anything reads time() (event
   // timestamps, loan-expiry checks).
   trustedtime::init();
-  if (calendarShown && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) updateCalendarAndSleep();
+  if ((calendarShown || SETTINGS.overnightRefresh) && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) {
+    morningUpdateAndSleep();
+  }
   bleturner::begin(pageturner::host, SETTINGS.ble);
 
   switch (wakeupReason) {
@@ -898,7 +912,7 @@ void setup() {
           !(FREEINK_DEVICE_PICCO && gpio.isUsbConnected())) {
         LOG_DBG("MAIN", "Power-button wake not held for %lu ms, sleeping", WAKE_HOLD_MS);
         Storage.prepareForDeepSleep();
-        wakeForCalendar();
+        wakeForMorning();
         powerManager.startDeepSleep(gpio);
       }
       break;
