@@ -2,6 +2,7 @@
 
 #include <LibraryIndexFile.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -9,6 +10,7 @@
 
 #include "RecentBooksStore.h"
 #include "activities/UiTabListActivity.h"
+#include "components/HomeCoverCache.h"
 #include "components/OptionPopup.h"
 
 // One Library screen: every indexed book on the card shown by recency, title,
@@ -35,6 +37,7 @@ class LibraryListActivity final : public UiTabListActivity {
 
   void onEnter() override;
   void onExit() override;
+  void loop() override;
 
  protected:
   // --- UiListActivity / UiTabListActivity contract ---------------------------
@@ -43,7 +46,9 @@ class LibraryListActivity final : public UiTabListActivity {
   void activateIndex(int index) override;
   void onRowLongPress(int index) override;
 #if FREEINK_CAP_TOUCH
-  bool canSwipeDelete(int index) const override { return !groupsCollapsed && index >= 0 && index < listCount(); }
+  bool canSwipeDelete(int index) const override {
+    return !groupsCollapsed && !gridView() && index >= 0 && index < listCount();
+  }
   void swipeDelete(int index) override;
 #endif
   int tabCount() const override;
@@ -67,6 +72,7 @@ class LibraryListActivity final : public UiTabListActivity {
   static constexpr freeink::ui::ActionId ACTION_SEARCH = ACTION_TAB_USER;
   static constexpr freeink::ui::ActionId ACTION_REBUILD = ACTION_SEARCH + 1;
   static constexpr freeink::ui::ActionId ACTION_BACK = ACTION_REBUILD + 1;
+  static constexpr freeink::ui::ActionId ACTION_VIEW = ACTION_BACK + 1;
 
   // Walk the card and write a fresh index. Blocking, with a popup: at ~70 books
   // it is well under a second, and it only runs when the index is missing or the
@@ -101,9 +107,20 @@ class LibraryListActivity final : public UiTabListActivity {
   void handleBackAction();
   static void searchActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void rebuildActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
+  static void viewActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void backActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
 
+  // --- cover grid --------------------------------------------------------------
+  // Whole pages of covers in place of the list. Collapsed groups stay a list.
+  bool gridView() const;
+  void toggleView();
+  void buildGrid(UiScreen& screen);
+  bool turnGridPage(int direction);
+  // Makes one missing cover of the page on screen, so input is handled between covers.
+  void makeNextCover();
+
   // Data
+  bool pathFor(int entry, std::string& path);
   void applyFilter();
   int bookRowCount() const;
   int rowFor(int entry) const;
@@ -196,4 +213,16 @@ class LibraryListActivity final : public UiTabListActivity {
   // Row options modal (Recent long-press menu); owned here so it outlives the
   // touch event that opened it.
   OptionPopup optionPopup;
+
+  static constexpr int MAX_GRID_CELLS = static_cast<int>(HomeCoverCache::MAX_COVERS);
+  HomeCoverCache gridCovers;
+  // The books on the page on screen, and the thumbnail each cell draws.
+  std::array<std::string, MAX_GRID_CELLS> gridBooks;
+  std::array<std::string, MAX_GRID_CELLS> gridThumbs;
+  int gridColumns = 3;
+  int gridCells = 0;
+  int gridThumbHeight = 0;
+  // The next cell to check for a missing cover, and covers made since the last repaint.
+  int gridNextCell = 0;
+  int gridNewCovers = 0;
 };

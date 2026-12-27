@@ -1,70 +1,292 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>CrossPoint Reader</title>
+    <title>Quindle</title>
+    <link rel="stylesheet" href="/assets/web.css" />
+    <link rel="icon" type="image/svg+xml" href="/assets/crosspoint-icon.svg" />
     <style>
-      .label {
-        font-weight: 600;
-        color: var(--label-color);
-      }
+      /* This page is the menu, so the header keeps only the name. */
+      .home .desktop-nav, .home .mobile-nav { display: none; }
+      .home svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+      .drops { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+      @media (max-width: 600px) { .drops { grid-template-columns: 1fr; } }
+      .drop { display: block; position: relative; padding: 30px 16px 24px; text-align: center; cursor: pointer; background: var(--card-bg); border: 2px dashed var(--control-border); border-radius: 12px; }
+      .drop:hover, .drop.over, .drop:focus-within { border-color: var(--accent-color); background: var(--accent-color-10); }
+      .drop svg { width: 38px; height: 38px; color: var(--accent-color); }
+      .drop b { display: block; margin: 8px 0 14px; font-size: 1.25em; }
+      .drop span, .pick { display: inline-block; padding: 10px 20px; border-radius: 8px; background: var(--button-bg); color: var(--button-text); font-weight: 600; }
+      .drop:hover span { background: var(--button-hover); }
+      .drop input, .pick input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+      .items { list-style: none; margin: 10px 0 0; padding: 0; }
+      .items li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 4px; border-bottom: 1px solid var(--border-color); }
+      .items .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .items .note { flex: none; color: var(--muted-color); }
+      .items .failed { flex: 0 1 auto; color: var(--danger-color); text-align: right; }
+      .more-link { display: block; padding: 10px 4px; color: var(--accent-color); }
+      .more-link[hidden] { display: none; }
+      .go { display: flex; align-items: center; gap: 14px; margin: 20px 0; padding: 16px; color: inherit; text-decoration: none; background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 12px; }
+      .go:hover { border-color: var(--accent-color); }
+      .go[hidden] { display: none; }
+      .go svg { width: 26px; height: 26px; }
+      .go b { flex: 1; }
+      .more summary { padding: 10px 4px; cursor: pointer; font-weight: 600; }
+      .more .links { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 20px; }
+      .more .links a { padding: 10px 16px; color: inherit; text-decoration: none; background: var(--card-bg); border: 1px solid var(--control-border); border-radius: 8px; }
+      .more .links a:hover { border-color: var(--accent-color); }
+      .more p { margin: 16px 0 12px; color: var(--muted-color); }
+      .pick { position: relative; cursor: pointer; }
     </style>
-  <link rel="stylesheet" href="/assets/web.css" />
-  <link rel="icon" type="image/svg+xml" href="/assets/crosspoint-icon.svg" />
   </head>
-  <body class="web-ui">
+  <body class="web-ui home">
     <!--#include file="shared/Header.html.inc" -->
-<main class="page-content">
+    <main class="page-content">
+      <div class="drops">
+        <div>
+          <label class="drop" data-kind="books">
+            <svg viewBox="0 0 24 24"><path d="M4 4h4v16H4zM8 4h4v16H8zM13.5 5l3.8-1 4 15-3.8 1z" /></svg>
+            <b>Books</b><span>Choose files</span>
+            <input type="file" multiple accept=".epub,.txt,.md,.xtc,.xtch" aria-label="Add books" />
+          </label>
+          <ul class="items" id="books"></ul>
+          <a class="more-link" id="all-books" href="/files?path=/Books" hidden>See all books</a>
+        </div>
+        <div>
+          <label class="drop" data-kind="apps">
+            <svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.5" /><rect x="14" y="4" width="6" height="6" rx="1.5" /><rect x="4" y="14" width="6" height="6" rx="1.5" /><path d="M17 14v6M14 17h6" /></svg>
+            <b>Apps</b><span>Choose files</span>
+            <input type="file" multiple accept=".lua" aria-label="Add apps" />
+          </label>
+          <ul class="items" id="apps"></ul>
+          <a class="more-link" id="all-apps" href="/files?path=/Apps" hidden>See all apps</a>
+        </div>
+      </div>
 
+      <a class="go" id="plugins" href="/plugins" hidden>
+        <svg viewBox="0 0 24 24"><path d="M4 11h9v9H4zM4 15.5h9M8.5 11v9M15 3h6v6h-6z" /></svg>
+        <b id="plugins-title">Plugins</b>
+        <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></svg>
+      </a>
 
-    <div class="card">
-      <h2>Device Status</h2>
-      <div class="info-row">
-        <span class="label">Serial #</span>
-        <span class="value" id="serial"></span>
-      </div>
-      <div class="info-row">
-        <span class="label">Version</span>
-        <span class="value" id="version"></span>
-      </div>
-      <div class="info-row">
-        <span class="label">WiFi Status</span>
-        <span class="status">Connected</span>
-      </div>
-      <div class="info-row">
-        <span class="label">IP Address</span>
-        <span class="value" id="ip-address"></span>
-      </div>
-      <div class="info-row">
-        <span class="label">Free Memory</span>
-        <span class="value" id="free-heap"></span>
-      </div>
-    </div>
-
+      <details class="more">
+        <summary>More</summary>
+        <div class="links"><a href="/files">All files</a><a href="/settings">Reader settings</a><a href="/fonts">Fonts</a></div>
+        <label class="pick">Sleep picture<input type="file" accept="image/*" id="sleep" aria-label="Choose a sleep picture" /></label>
+        <p id="device"></p>
+      </details>
     </main>
-<!--#include file="shared/Footer.html.inc" -->
-  <script>
-    async function fetchStatus() {
-      try {
-        const response = await fetch('/api/status');
-        if (!response.ok) {
-          throw new Error('Failed to fetch status: ' + response.status + ' ' + response.statusText);
-        }
-        const data = await response.json();
-        document.getElementById('version').textContent = data.version || 'N/A';
-        document.getElementById('serial').textContent = data.serial;
-        document.getElementById('ip-address').textContent = data.ip || 'N/A';
-        document.getElementById('free-heap').textContent = Number.isFinite(data.freeHeap)
-          ? data.freeHeap.toLocaleString() + ' bytes'
-          : 'N/A';
-      } catch (error) {
-        console.error('Error fetching status:', error);
-      }
-    }
+    <!--#include file="shared/Footer.html.inc" -->
+    <script>
+      const KINDS = {
+        books: { folder: 'Books', types: /\.(epub|txt|md|xtc|xtch)$/i, wrong: 'Not a supported book' },
+        apps: { folder: 'Apps', types: /\.lua$/i, wrong: 'Not an app' },
+      };
+      const SHOWN = 5;
 
-    // Fetch status on page load
-    fetchStatus();
-  </script>
+      function row(kind, name, note) {
+        const li = document.createElement('li');
+        const label = document.createElement('span');
+        const status = document.createElement('span');
+        label.className = 'name';
+        label.textContent = name.replace(KINDS[kind].types, '').replace(/_/g, ' ');
+        label.title = name;
+        status.className = 'note';
+        status.textContent = note;
+        li.append(label, status);
+        return { li, status };
+      }
+
+      function fail(status, message) {
+        status.className = 'note failed';
+        status.textContent = message;
+      }
+
+      function size(bytes) {
+        return bytes < 1e6 ? Math.max(1, Math.round(bytes / 1e3)) + ' KB' : (bytes / 1e6).toFixed(1) + ' MB';
+      }
+
+      async function list(kind) {
+        const response = await fetch('/api/files?path=/' + KINDS[kind].folder);
+        if (!response.ok) return;
+        const files = (await response.json()).filter((f) => !f.isDirectory && KINDS[kind].types.test(f.name) && !f.name.startsWith('.'));
+        const ul = document.getElementById(kind);
+        for (const f of files.slice(0, SHOWN)) ul.append(row(kind, f.name, size(f.size)).li);
+        document.getElementById('all-' + kind).hidden = files.length <= SHOWN;
+      }
+
+      async function fitsApp(file) {
+        const text = file.size > 524288 ? '' : await file.text();
+        const code = text.split('\n-- data', 1)[0].length;
+        return code > 0 && code <= 8192;
+      }
+
+      // Resolves to an error message, or '' when the file is on the card.
+      function send(file, folder, overwrite, onProgress) {
+        return new Promise((resolve) => {
+          const body = new FormData();
+          body.append('file', file);
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/upload?path=' + encodeURIComponent('/' + folder) + (overwrite ? '&overwrite=1' : ''));
+          xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.floor((e.loaded / e.total) * 100)); };
+          xhr.onload = () => resolve(xhr.status === 200 ? '' : xhr.responseText || 'Could not save this file');
+          xhr.onerror = () => resolve('Lost the connection to the reader');
+          xhr.send(body);
+        });
+      }
+
+      // The reader answers 400 when the folder is already there; the upload reports any real problem.
+      function makeFolder(name) {
+        return fetch('/mkdir', { method: 'POST', body: new URLSearchParams({ name, path: '/' }) }).catch(() => {});
+      }
+
+      // One transfer at a time: the reader handles a single upload.
+      let queue = Promise.resolve();
+      let active = 0;
+
+      function add(files, dropped) {
+        for (const file of files) {
+          // A file in the wrong box still goes to the right place.
+          const kind = Object.keys(KINDS).find((k) => KINDS[k].types.test(file.name)) || dropped;
+          let name = file.name;
+          // The reader lists apps whose names use only letters, digits, "-" and "_".
+          if (kind === 'apps') name = name.replace(/\.lua$/i, '').replace(/[^\w-]+/g, '_').slice(0, 32) + '.lua';
+          const { li, status } = row(kind, name, 'Waiting');
+          document.getElementById(kind).prepend(li);
+          if (!KINDS[kind].types.test(file.name)) {
+            fail(status, KINDS[kind].wrong);
+            continue;
+          }
+          active++;
+          queue = queue.then(async () => {
+            if (kind === 'apps' && !(await fitsApp(file))) {
+              fail(status, 'Too large');
+              return;
+            }
+            const upload = name === file.name ? file : new File([file], name);
+            const progress = (p) => { status.textContent = p < 100 ? p + '%' : 'Saving'; };
+            await makeFolder(KINDS[kind].folder);
+            let error = await send(upload, KINDS[kind].folder, false, progress);
+            if (error.startsWith('File already exists') && (await showWebConfirm(name + ' is already on the reader. Replace it?'))) {
+              error = await send(upload, KINDS[kind].folder, true, progress);
+            }
+            if (error) {
+              fail(status, error.startsWith('File already exists') ? 'Already on the reader' : error);
+            } else {
+              status.textContent = 'Added';
+            }
+          }).finally(() => { active--; });
+        }
+      }
+
+      addEventListener('beforeunload', (e) => { if (active) e.preventDefault(); });
+      // A near miss must not make the browser open the file and leave this page.
+      for (const type of ['dragover', 'drop']) addEventListener(type, (e) => e.preventDefault());
+      for (const drop of document.querySelectorAll('.drop')) {
+        const input = drop.querySelector('input');
+        input.addEventListener('change', () => { add([...input.files], drop.dataset.kind); input.value = ''; });
+        drop.addEventListener('dragover', () => drop.classList.add('over'));
+        drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+        drop.addEventListener('drop', (e) => { drop.classList.remove('over'); add([...e.dataTransfer.files], drop.dataset.kind); });
+      }
+
+      // The reader shows 24-bit BMP files, so convert the picture here.
+      async function toBmp(file) {
+        const W = 480, H = 800, stride = W * 3;
+        const image = await createImageBitmap(file);
+        const canvas = document.createElement('canvas');
+        canvas.width = W;
+        canvas.height = H;
+        const context = canvas.getContext('2d');
+        const scale = Math.max(W / image.width, H / image.height);
+        context.fillStyle = '#fff';
+        context.fillRect(0, 0, W, H);
+        context.drawImage(image, (W - image.width * scale) / 2, (H - image.height * scale) / 2, image.width * scale, image.height * scale);
+        const pixels = context.getImageData(0, 0, W, H).data;
+        const bytes = new Uint8Array(54 + stride * H);
+        const view = new DataView(bytes.buffer);
+        bytes.set([66, 77]);
+        view.setUint32(2, bytes.length, true);
+        view.setUint32(10, 54, true);
+        view.setUint32(14, 40, true);
+        view.setInt32(18, W, true);
+        view.setInt32(22, H, true);
+        view.setUint16(26, 1, true);
+        view.setUint16(28, 24, true);
+        view.setUint32(34, stride * H, true);
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            const from = (y * W + x) * 4;
+            const to = 54 + (H - 1 - y) * stride + x * 3;
+            bytes[to] = pixels[from + 2];
+            bytes[to + 1] = pixels[from + 1];
+            bytes[to + 2] = pixels[from];
+          }
+        }
+        return new File([bytes], file.name.replace(/\.[^.]*$/, '').replace(/[^\w-]+/g, '_').slice(0, 40) + '.bmp');
+      }
+
+      // Turns on the sleep pictures. A fixed choice moves to the new picture; "Random" (0) stays.
+      async function showPicture(name) {
+        const settings = await (await fetch('/api/settings')).json();
+        const get = (key) => settings.find((s) => s.key === key);
+        const change = {};
+        // 2 is "My Pictures" and 4 "Cover or Picture".
+        if (![2, 4].includes(get('sleepScreen')?.value)) change.sleepScreen = 2;
+        const picture = get('sleepPicture');
+        if (picture?.value > 0) {
+          change.sleepPicture = Math.max(0, picture.options.indexOf(name.replace(/\.bmp$/, '').replaceAll('_', ' ')));
+        }
+        return fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) });
+      }
+
+      document.getElementById('sleep').addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        e.target.value = '';
+        if (!file) return;
+        let bmp;
+        try {
+          bmp = await toBmp(file);
+        } catch {
+          showWebToast('Not a supported picture', true);
+          return;
+        }
+        active++;
+        queue = queue.then(async () => {
+          showWebToast('Sending picture…');
+          await makeFolder('sleep');
+          const error = await send(bmp, 'sleep', true, () => {});
+          if (error) return showWebToast(error, true);
+          const saved = await showPicture(bmp.name).catch(() => null);
+          if (saved && saved.ok) showWebToast('Added');
+          else showWebToast('Added, but Sleep Screen is not set to My Pictures', true);
+        }).finally(() => { active--; });
+      });
+
+      async function loadPlugins() {
+        if (!document.cookie.split('; ').includes('cpPlugins=1')) return;
+        document.getElementById('plugins').hidden = false;
+        const response = await fetch('/api/plugins');
+        if (!response.ok) return;
+        const names = (await response.json()).map((p) => p.title || p.name);
+        if (names.some((n) => (/libby/i).test(n))) {
+          document.getElementById('plugins-title').textContent = names.length > 1 ? 'Libby and other plugins' : 'Libby';
+        }
+      }
+
+      async function loadDevice() {
+        const response = await fetch('/api/status');
+        if (!response.ok) return;
+        const d = await response.json();
+        document.getElementById('device').textContent = 'Quindle ' + d.displayVersion;
+      }
+
+      // One request after another: the reader answers a single client at a time.
+      (async () => {
+        for (const load of [() => list('books'), () => list('apps'), loadPlugins, loadDevice]) {
+          try { await load(); } catch (error) { console.error(error); }
+        }
+      })();
+    </script>
   </body>
 </html>

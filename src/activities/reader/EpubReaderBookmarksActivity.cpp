@@ -203,14 +203,14 @@ void EpubReaderBookmarksActivity::showDeleteConfirmation() {
     return;
   }
   confirmingDelete = true;
-  const char* options[] = {tr(STR_CANCEL), tr(STR_DELETE)};
-  confirmPopup.show(tr(STR_CONFIRM_DELETE_BOOKMARK), options, 2, 0, [this](int idx) {
-    confirmingDelete = false;
-    if (idx == 1) {
-      deleteSelectedBookmark();
-    }
-    requestUpdate();
-  });
+  confirmPopup.showConfirm(tr(STR_CONFIRM_DELETE_BOOKMARK), "", "", tr(STR_DELETE), tr(STR_CANCEL),
+                           mappedInput.hasTouch(), [this](const bool confirmed) {
+                             confirmingDelete = false;
+                             if (confirmed) {
+                               deleteSelectedBookmark();
+                             }
+                             requestUpdate();
+                           });
   requestUpdate();
 }
 

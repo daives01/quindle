@@ -135,6 +135,8 @@ struct TextSettingsActivity : UiTabListActivity {
   std::vector<fui::ListItem> rowItems_;
   fui::ListNav nav;
   fui::ListNav& activeNav() { return nav; }
+  static bool cursorHidden() { return false; }
+  static void hideListCursor(UiScreen&, fui::ListProps&) {}
   int listCount() const { return rowItems_.size(); }
   void syncListViewport(UiScreen&, fui::ListProps&, int);
   void syncTabListViewport(UiScreen& screen, fui::ListProps& props) {

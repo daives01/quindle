@@ -19,7 +19,7 @@ class HomeActivity final : public Activity {
   bool firstRenderDone = false;
   bool hasOpdsServers = false;
   bool hasPlugins = false;
-  // The home "library" slot (index 2) shows Plugins while the plugin system is
+  // The home slot after Library and Apps shows Plugins while the plugin system is
   // enabled, otherwise OPDS when a server is configured. NONE hides the slot.
   // NetworkModeSelectionActivity lists OPDS in exactly the other cases.
   HomeMenuItem slotItem() const {
@@ -52,6 +52,10 @@ class HomeActivity final : public Activity {
     ++i;
     if (item == HomeMenuItem::LIBRARY) return i;
     ++i;
+    if (HAS_APPS) {
+      if (item == HomeMenuItem::APPS) return i;
+      ++i;
+    }
     if (slot != HomeMenuItem::NONE && item == slot) return i;
     if (item == HomeMenuItem::PLUGINS) return 0;
     if (slot != HomeMenuItem::NONE) ++i;
@@ -67,11 +71,30 @@ class HomeActivity final : public Activity {
     int i = 0;
     if (idx == i++) return HomeMenuItem::FILE_BROWSER;
     if (idx == i++) return HomeMenuItem::LIBRARY;
+    if (HAS_APPS && idx == i++) return HomeMenuItem::APPS;
     if (slot != HomeMenuItem::NONE && idx == i++) return slot;
     if (idx == i++) return HomeMenuItem::FILE_TRANSFER;
     if (idx == i) return HomeMenuItem::SETTINGS_MENU;
     return HomeMenuItem::NONE;
   }
+  // The cover home shows three tabs and a menu button; everything else is a row in that menu.
+  static constexpr int COVER_TAB_COUNT = HAS_APPS ? 3 : 2;
+  static HomeMenuItem coverTabItem(const int tab) {
+    if (tab == 0) return HomeMenuItem::LIBRARY;
+    return HAS_APPS && tab == 1 ? HomeMenuItem::APPS : HomeMenuItem::FILE_TRANSFER;
+  }
+  int menuRowCount() const { return slotItem() == HomeMenuItem::NONE ? 2 : 3; }
+  HomeMenuItem menuRowItem(const int row) const {
+    if (row == 0) return HomeMenuItem::FILE_BROWSER;
+    return row == menuRowCount() - 1 ? HomeMenuItem::SETTINGS_MENU : slotItem();
+  }
+  // Highlighted menu row, or -1 while the menu is closed.
+  int menuRow = -1;
+  bool menuCursor = false;  // the menu is being used with buttons
+  void setMenuRow(int row, bool fromButton = false);
+  void openItem(HomeMenuItem item);
+  void loopCoverHome();
+  int coverSelectionFor(HomeMenuItem item) const;
   void onRecentBookSelected(const std::string& path);
   void onFileBrowserOpen();
   void onLibraryOpen();
@@ -79,17 +102,21 @@ class HomeActivity final : public Activity {
   void onFileTransferOpen();
   void onOpdsBrowserOpen();
   void onPluginsOpen();
+  void onAppsOpen();
 
   int getMenuItemCount() const;
   bool storeCoverBuffer();    // Store frame buffer for cover image
   bool restoreCoverBuffer();  // Restore frame buffer from stored cover
   void freeCoverBuffer();     // Free the stored cover buffer
   void loadRecentBooks(int maxBooks);
-  // Returns whether a cover-grid book's cover changed (made, or found missing).
-  bool loadRecentCovers(int coverHeight);
+  void loadRecentCovers(int coverHeight);
   void fillCoverGridFromLibrary();
   void resolveGridCoverPaths();
-  void loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect);
+  void makeNextCover();
+  // Counts through the books twice: the covers on screen, then the other size of each.
+  int nextCover = 0;
+  bool newCovers = false;
+  unsigned long lastCoverMs = 0;
 
  public:
   explicit HomeActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -102,4 +129,7 @@ class HomeActivity final : public Activity {
   void loop() override;
   void render(RenderLock&&) override;
   bool isHomeActivity() const override { return true; }
+  bool ownsStatusTap(int x, int y) const override {
+    return coverGridUi && (menuRow >= 0 || coverGridUi->isMenuButton(x, y));
+  }
 };

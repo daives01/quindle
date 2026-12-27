@@ -5,6 +5,7 @@
 #include <I18n.h>
 #include <WiFi.h>
 
+#include "Branding.h"
 #include "MappedInputManager.h"
 #include "SilentRestart.h"
 #include "WifiSelectionActivity.h"
@@ -13,7 +14,7 @@
 #include "util/TaskWatchdog.h"
 
 namespace {
-constexpr const char* HOSTNAME = "crosspoint";
+constexpr const char* HOSTNAME = branding::HOSTNAME;
 }  // namespace
 
 void CalibreConnectActivity::onEnter() {
@@ -186,37 +187,25 @@ void CalibreConnectActivity::render(RenderLock&&) {
   } else if (state == CalibreConnectState::ERROR) {
     renderer.drawCenteredText(UI_12_FONT_ID, top, tr(STR_CONNECTION_FAILED), true, EpdFontFamily::BOLD);
   } else if (state == CalibreConnectState::SERVER_RUNNING) {
-    const int headingHeight = renderer.getTextHeight(UI_12_FONT_ID) + metrics.verticalSpacing * 2;
-    const int setupY = metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + metrics.verticalSpacing * 4;
-    const int instructionsY = setupY + headingHeight;
-    const int statusY = instructionsY + height * 3 + metrics.verticalSpacing * 4;
-    const int statusTop = statusY + headingHeight;
+    const int instructionsY =
+        metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + metrics.verticalSpacing * 4;
+    const int statusTop = instructionsY + height * 2 + metrics.verticalSpacing * 4;
     int y = statusTop;
     if (statusOnly) {
       renderer.fillRect(0, statusTop, pageWidth, pageHeight - statusTop, false);
     } else {
       GUI.drawSubHeader(renderer, Rect{0, metrics.topPadding + metrics.headerHeight, pageWidth, metrics.tabBarHeight},
-                        connectedSSID.c_str(), (std::string(tr(STR_IP_ADDRESS_PREFIX)) + connectedIP).c_str());
-
-      renderer.drawText(UI_12_FONT_ID, metrics.contentSidePadding, setupY, tr(STR_CALIBRE_SETUP), true,
-                        EpdFontFamily::BOLD);
+                        connectedSSID.c_str(), connectedIP.c_str());
 
       renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding, instructionsY, tr(STR_CALIBRE_INSTRUCTION_1));
       renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding, instructionsY + height,
-                        tr(STR_CALIBRE_INSTRUCTION_2));
-      renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding, instructionsY + height * 2,
                         tr(STR_CALIBRE_INSTRUCTION_3));
-      renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding, instructionsY + height * 3,
-                        tr(STR_CALIBRE_INSTRUCTION_4));
-
-      renderer.drawText(UI_12_FONT_ID, metrics.contentSidePadding, statusY, tr(STR_CALIBRE_STATUS), true,
-                        EpdFontFamily::BOLD);
     }
 
     if (lastProgressTotal > 0 && lastProgressReceived <= lastProgressTotal) {
       std::string label = tr(STR_CALIBRE_RECEIVING);
       if (!currentUploadName.empty()) {
-        label += ": " + currentUploadName;
+        label += currentUploadName;
         label = renderer.truncatedText(SMALL_FONT_ID, label.c_str(), pageWidth - metrics.contentSidePadding * 2,
                                        EpdFontFamily::REGULAR);
       }

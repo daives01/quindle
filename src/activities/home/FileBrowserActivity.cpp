@@ -16,6 +16,8 @@
 #include "CrossPointState.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
+#include "activities/puzzles/AppsActivity.h"
+#include "activities/puzzles/PuzzleActivity.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
@@ -27,6 +29,10 @@
 namespace fui = freeink::ui;
 
 namespace {
+#ifdef READER_PUZZLES
+bool isAppsDirectory(std::string_view dir) { return dir == "/Apps" || dir == "/Apps/"; }
+
+#endif
 constexpr unsigned long GO_HOME_MS = 1000;
 constexpr size_t NAME_BUFFER_SIZE = 500;
 
@@ -114,6 +120,9 @@ void FileBrowserActivity::loadFiles() {
   for (auto file = root.openNextFile(); file; file = root.openNextFile()) ++entryCount;
   root.rewindDirectory();
   files.reserve(entryCount);
+#ifdef READER_PUZZLES
+  const bool showPuzzles = isAppsDirectory(basepath);
+#endif
 
   for (auto file = root.openNextFile(); file; file = root.openNextFile()) {
     file.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE);
@@ -132,6 +141,10 @@ void FileBrowserActivity::loadFiles() {
         if (FsHelpers::checkFileExtension(filename, ".bin")) {
           files.emplace_back(filename);
         }
+#ifdef READER_PUZZLES
+      } else if (showPuzzles && AppsActivity::isAppFile(filename)) {
+        files.emplace_back(filename);
+#endif
       } else if (FsHelpers::hasReflowableBookExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
                  FsHelpers::hasImageExtension(filename)) {
         files.emplace_back(filename);
@@ -376,6 +389,14 @@ void FileBrowserActivity::activateSelected() {
     lock.unlock();
     requestUpdate();
   } else {
+#ifdef READER_PUZZLES
+    if (isAppsDirectory(dir) && AppsActivity::isAppFile(entry)) {
+      lock.unlock();
+      auto puzzle = makeUniqueNoThrow<PuzzleActivity>(renderer, mappedInput, entry.c_str());
+      if (puzzle) startActivityForResult(std::move(puzzle), [](const ActivityResult&) {});
+      return;
+    }
+#endif
     const std::string fullPath = dir + entry;
     lock.unlock();  // onSelectBook launches an activity; don't hold the lock across it
     onSelectBook(fullPath);
@@ -445,7 +466,7 @@ void FileBrowserActivity::deleteSelected() {
   };
 
   auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_ITEM_CONFIRM),
-                                                              utf8ComposeNfc(entry));
+                                                              utf8ComposeNfc(entry), std::string{}, tr(STR_DELETE));
   if (!confirmation) {
     LOG_ERR("FileBrowser", "OOM: delete confirmation");
     return;
@@ -464,7 +485,10 @@ void FileBrowserActivity::startRename() {
   const std::string oldPath = cleanBasePath + oldEntry;
   const std::string extension = getFileExtension(oldEntry);
   const std::string initialStem = utf8ComposeNfc(oldEntry.substr(0, oldEntry.size() - extension.size()));
-  const size_t maxStemLength = NAME_BUFFER_SIZE - extension.size() - 1;
+  size_t maxStemLength = NAME_BUFFER_SIZE - extension.size() - 1;
+#ifdef READER_PUZZLES
+  if (isAppsDirectory(cleanBasePath) && AppsActivity::isAppFile(oldEntry)) maxStemLength = PuzzleActivity::MAX_STEM;
+#endif
   auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_RENAME), initialStem,
                                                            maxStemLength, InputType::Text);
   if (!keyboard) {
@@ -480,6 +504,9 @@ void FileBrowserActivity::startRename() {
 void FileBrowserActivity::renameSelectedFile(const std::string& oldPath, const std::string& oldEntry,
                                              const std::string& newStem, const std::string& extension) {
   const std::string newEntry = newStem + extension;
+#ifdef READER_PUZZLES
+  if (isAppsDirectory(basepath) && AppsActivity::isAppFile(oldEntry) && !AppsActivity::isAppFile(newEntry)) return;
+#endif
   if (newStem.empty() || newEntry.size() >= NAME_BUFFER_SIZE || !FsHelpers::isSafePathComponent(newEntry)) {
     LOG_ERR("FileBrowser", "Invalid rename target: %s", newEntry.c_str());
     return;

@@ -20,16 +20,14 @@ void ConfirmationActivity::onEnter() {
   // Both texts live inside the dialog: the heading as its caption and the
   // subject (a book title) as the wrapping headline beneath it. No
   // pre-truncation — the dialog wraps both to its own width.
-  const char* options[] = {
-      cancelLabel.empty() ? I18N.get(StrId::STR_CANCEL) : cancelLabel.c_str(),
-      confirmLabel.empty() ? I18N.get(StrId::STR_CONFIRM) : confirmLabel.c_str(),
-  };
-  confirmPopup.show(heading.c_str(), body.c_str(), options, 2, 0, [this](int idx) {
-    ActivityResult res;
-    res.isCancelled = (idx != 1);
-    setResult(std::move(res));
-    finish();
-  });
+  confirmPopup.showConfirm(
+      heading.c_str(), body.c_str(), "", confirmLabel.empty() ? tr(STR_CONFIRM) : confirmLabel.c_str(),
+      cancelLabel.empty() ? tr(STR_CANCEL) : cancelLabel.c_str(), mappedInput.hasTouch(), [this](const bool confirmed) {
+        ActivityResult res;
+        res.isCancelled = !confirmed;
+        setResult(std::move(res));
+        finish();
+      });
 
   requestUpdate(true);
 }

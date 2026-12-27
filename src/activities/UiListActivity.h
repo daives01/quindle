@@ -83,6 +83,8 @@ class UiListActivity : public Activity, protected UiAppHost {
   // SDK resolves fonts, content padding and touch minimum before measuring.
   // selectionOffset reserves leading ring entries such as the tab bar.
   void syncListViewport(UiScreen& screen, freeink::ui::ListProps& props, int selectionOffset = 0);
+  // Touch readers mark the selected row only after a button was used.
+  bool cursorHidden() const;
   // Move the selection to index and pull the viewport to it.
   void moveSelectionTo(int index);
 
@@ -93,6 +95,7 @@ class UiListActivity : public Activity, protected UiAppHost {
   ButtonNavigator buttonNavigator;
 
  private:
+  std::atomic<bool> cursorShown{false};
   static void screenTrampoline(UiScreen& screen, void* user);
   static void rowActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   // Named apart from UiAppHost::routeTouch so the host overload stays visible

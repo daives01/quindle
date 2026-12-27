@@ -138,6 +138,10 @@ inline freeink::ui::BitmapRef listIconFor(const UIIcon icon, const int size = 24
       return freeink::ui::bitmapFromIcon(icon_bookmark_24);
     case UIIcon::Blocks:
       return freeink::ui::bitmapFromIcon(icon_blocks_24);
+    case UIIcon::Apps:
+      return freeink::ui::bitmapFromIcon(icon_apps_24);
+    case UIIcon::Add:
+      return freeink::ui::bitmapFromIcon(icon_add_24);
     default:
       return {};
   }
@@ -187,4 +191,13 @@ inline freeink::ui::InputSnapshot touchSnapshotFrom(const MappedInputManager& ma
     snap.touchY = -1;
   }
   return snap;
+}
+
+// Draws the selected row like the others. The list still scrolls to it.
+template <typename Screen>
+void hideListCursor(Screen& screen, freeink::ui::ListProps& props) {
+  if (props.rowStyles.unset()) props.rowStyles = screen.theme().listRow;
+  props.rowStyles.selected = props.rowStyles.focused = props.rowStyles.normal;
+  props.rowStyles.explicitlySet = true;
+  props.selectionMarker = freeink::ui::SelectionMarker::None;
 }

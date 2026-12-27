@@ -1,2 +1,2 @@
 -r lib/EpdFont/scripts/requirements.txt
--r scripts/requirements.txt
+pillow>=12.2.0

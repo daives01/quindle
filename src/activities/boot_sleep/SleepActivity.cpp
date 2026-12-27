@@ -24,6 +24,7 @@
 #include <limits>
 #include <string>
 
+#include "Branding.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "activities/reader/ReaderUtils.h"
@@ -862,8 +863,8 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
 }
 
 void SleepActivity::renderCustomSleepScreen() const {
-  // /sleep.bmp on the SD root takes priority over both custom sleep directories.
-  if (renderCustomSleepBmp("/sleep.bmp")) return;
+  // The chosen picture, unless it is gone.
+  if (SETTINGS.sleepPicture[0] != '\0' && renderCustomSleepBmp(SETTINGS.sleepPicture)) return;
 
   std::string selectedPath;
   selectRandomSleepFile("/.sleep", "/sleep", SleepRecentKind::Standard, selectedPath);
@@ -871,6 +872,8 @@ void SleepActivity::renderCustomSleepScreen() const {
     delay(100);
     if (renderCustomSleepBmp(selectedPath)) return;
   }
+  // Outside the folders, so it is not part of the random pick.
+  if (renderCustomSleepBmp("/sleep.bmp")) return;
 
   renderDefaultSleepScreen();
 }
@@ -889,8 +892,7 @@ void SleepActivity::renderDefaultSleepScreen() const {
 
   renderer.clearScreen();
   renderer.drawImage(Logo120, (pageWidth - 120) / 2, (pageHeight - 120) / 2, 120, 120);
-  renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 + 70, tr(STR_CROSSPOINT), true, EpdFontFamily::BOLD);
-  renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 95, tr(STR_SLEEPING));
+  renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 + 70, branding::NAME, true, EpdFontFamily::BOLD);
 
   // Make sleep screen dark unless light is selected in settings
   if (SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::LIGHT) {

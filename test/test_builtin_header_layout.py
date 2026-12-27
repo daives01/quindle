@@ -13,7 +13,7 @@ lyra_metrics = source("src/components/themes/lyra/LyraTheme.h")
 
 # The system header's clock/battery location is independent of built-in theme metrics.
 for text in ("HEADER_STATUS_TOP = 10", "HEADER_STATUS_HEIGHT = 20",
-             "HEADER_STATUS_EDGE_INSET = 22"):
+             "HEADER_STATUS_EDGE_INSET = 12"):
     assert text in metrics, text
 assert "status.batteryLeft = false;" in base
 assert "status.clockCentered = false;" in base

@@ -1,6 +1,6 @@
 # Firmware licenses
 
-CrossPoint's original code uses the MIT license in the root `LICENSE` file.
+The original CrossPoint and Quindle code uses the MIT license in the root `LICENSE` file.
 Third-party code and assets keep their own licenses.
 The combined firmware executable uses GPLv3 because it includes wolfSSL.
 
@@ -12,23 +12,17 @@ These notices do not change the original licenses or grant extra permissions.
 
 Corresponding Source means the source and scripts needed to rebuild the firmware.
 GitHub provides a source archive for each release tag.
-That archive contains CrossPoint's code and patches, but it omits submodule contents and downloaded libraries.
+That archive contains this repository's code and patches, but it omits submodule contents and downloaded libraries.
 
 The release `LICENSE` identifies the source revision and the SDK revision.
 It also lists the source packages for the libraries that PlatformIO downloads.
 Keep these sources and this license file available with the firmware downloads.
 
-To build the same source revision:
-
-1. Clone the repository with `git clone --recursive https://github.com/crosspoint-reader/crosspoint-reader.git`.
-2. Select the release tag with `git checkout <release-tag>`.
-3. Download the matching SDK with `git submodule update --init --recursive`.
-4. Follow `docs/contributing/getting-started.md` for the build tools.
-5. Build the required device with `pio run -e <environment>`.
+To rebuild a release, check out its tag with `--recursive` and follow Build in the root `README.md`.
 
 `platformio.ini` selects the platform, dependency versions, build flags, and patch scripts.
 The source packages listed in the release file include third-party code that the GitHub source archive omits.
-The `scripts/` directory contains CrossPoint's changes to those dependencies.
+The `scripts/` directory contains the changes to those dependencies.
 
 ## Third-party material
 
@@ -47,6 +41,9 @@ The `scripts/` directory contains CrossPoint's changes to those dependencies.
 | Copied utilities, browser code, and Unicode data | `borrowed-code.txt`. |
 | Built-in fonts and SD card fonts | `fonts.txt`. |
 | Hyphenation data | `hyphenation.txt`. |
+| Lua | MIT, in `apps/LUA-LICENSE`. |
+| Chess pieces | BSD, in `apps/CBURNETT-LICENSE`. |
+| Simulator setup | MIT, in `simulator/CROSSPLAY-LICENSE`. |
 | Lucide and Feather icons | `freeink-sdk/libs/assets/Icons/lucide/LICENSE`. |
 
 The release file includes the notices from the installed dependency versions.
@@ -57,7 +54,6 @@ If you change third-party code, identify the changes under its license terms.
 
 Font licenses apply to converted fonts and subsets as well as the source fonts.
 Keep `fonts.txt` with font copies that you distribute.
-The font release workflow attaches the same notices as a release asset named `LICENSE`.
 If you update the catalog or source fonts, update `fonts.txt` from the original font notices.
 
 A Reserved Font Name is a name that the font owner protects.
@@ -75,6 +71,4 @@ Run `python3 scripts/build_release_license.py --env <environment> --output <path
 The script reads the installed dependency notices and writes one release `LICENSE` file.
 It does not download packages or create another source archive.
 
-For the final release, the workflow attaches the license file beside the firmware files.
-Manual release candidate builds upload one firmware ZIP per device.
-The web footer links to the license information in this repository.
+Attach that file to the release beside the firmware.

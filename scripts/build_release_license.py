@@ -61,8 +61,8 @@ def build_license(environment: str, repository: str, packages_dir: Path) -> str:
         raise ValueError("The SDK checkout differs from the recorded source revision.")
     source_url = f"https://github.com/{repository}"
     text = (
-        "CrossPoint Reader firmware licenses\n\n"
-        "Original CrossPoint code uses MIT, except where a file states other terms.\n"
+        "Quindle firmware licenses\n\n"
+        "Original CrossPoint and Quindle code uses MIT, except where a file states other terms.\n"
         "Third-party code and assets keep their own licenses.\n"
         "The combined firmware executable uses GPLv3 because it includes wolfSSL.\n\n"
         f"Firmware source revision: {revision}\n"
@@ -79,6 +79,8 @@ def build_license(environment: str, repository: str, packages_dir: Path) -> str:
     for path in sorted((PROJECT_DIR / "licenses").iterdir()):
         if path.is_file():
             text += section(f"licenses/{path.name}", path.read_text(encoding="utf-8"))
+    for name in ("LUA-LICENSE", "CBURNETT-LICENSE"):
+        text += section(f"apps/{name}", (PROJECT_DIR / "apps" / name).read_text(encoding="utf-8"))
 
     dependencies = PROJECT_DIR / ".pio" / "libdeps" / environment
     dependency_sources = []
@@ -172,7 +174,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--repository",
-        default=os.environ.get("GITHUB_REPOSITORY", "crosspoint-reader/crosspoint-reader"),
+        default=os.environ.get("GITHUB_REPOSITORY", "daives01/quindle"),
     )
     args = parser.parse_args()
     text = build_license(args.env, args.repository, args.packages_dir)

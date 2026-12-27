@@ -52,6 +52,17 @@ SettingsSection sectionFor(const SettingInfo& setting);
 bool showOnDevice(const SettingInfo& setting) {
   if (sectionFor(setting) == SettingsSection::End || home_button::isSetting(setting.valuePtr)) return false;
   if (setting.valuePtr == &CrossPointSettings::fadingFix && !CrossPointSettings::fadingFixSupported()) return false;
+  // The button at the top of the Library does this.
+  if (setting.valuePtr == &CrossPointSettings::libraryGridView) return false;
+  // Rows that do nothing for the chosen sleep screen.
+  using Mode = CrossPointSettings::SLEEP_SCREEN_MODE;
+  const auto mode = SETTINGS.sleepScreen;
+  const bool pictures = mode == Mode::CUSTOM || mode == Mode::COVER_CUSTOM;
+  if (setting.key && std::strcmp(setting.key, SLEEP_PICTURE_SETTING_KEY) == 0) return pictures;
+  if (setting.valuePtr == &CrossPointSettings::sleepScreenCoverMode ||
+      setting.valuePtr == &CrossPointSettings::sleepScreenCoverFilter) {
+    return pictures || mode == Mode::COVER || mode == Mode::COVER_TRANSPARENT || mode == Mode::TRANSPARENT_CUSTOM;
+  }
   // Merged into the Text Settings screen.
   if (setting.category == StrId::STR_CAT_READER && setting.inTextSettings) return false;
   return true;
@@ -61,6 +72,7 @@ bool showOnDevice(const SettingInfo& setting) {
 SettingsSection sectionFor(const SettingInfo& setting) {
   if (setting.valuePtr == &CrossPointSettings::libraryUseMetadata ||
       setting.valuePtr == &CrossPointSettings::libraryRecentOpenedOnly ||
+      setting.valuePtr == &CrossPointSettings::libraryGridView ||
       setting.valuePtr == &CrossPointSettings::removeReadBooksFromRecents ||
       setting.valuePtr == &CrossPointSettings::moveFinishedToReadFolder) {
     return SettingsSection::Library;
@@ -204,10 +216,8 @@ void SettingsActivity::rebuildSettings() {
   addAction(SettingsSection::Network, StrId::STR_OPDS_SERVERS, SettingAction::OPDSBrowser);
   addAction(SettingsSection::Network, StrId::STR_PLUGINS, SettingAction::Plugins);
 
-  // OTA fetches this board's own release asset (see OtaUpdater); boards whose
-  // asset isn't published yet just report no update available. The Picco's
-  // stock layout has one app slot (partitions_picco.csv), so it cannot update
-  // itself either way.
+  // OTA installs this fork's own releases (see OtaUpdater), never upstream's.
+  // The Picco's stock layout has one app slot (partitions_picco.csv), so it cannot update itself.
   if (!BoardConfig::isPicco()) {
     addAction(SettingsSection::General, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates);
     addAction(SettingsSection::General, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate);

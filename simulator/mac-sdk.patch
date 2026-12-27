@@ -1,0 +1,41 @@
+diff --git a/lib/Epub/Epub/css/CssParser.cpp b/lib/Epub/Epub/css/CssParser.cpp
+index 1ccde36..8e42c4b 100644
+--- a/lib/Epub/Epub/css/CssParser.cpp
++++ b/lib/Epub/Epub/css/CssParser.cpp
+@@ -9,6 +9,9 @@
+ #include <cctype>
+ #include <charconv>
+ #include <cmath>
++#include <cerrno>
++#include <cstdlib>
++#include <type_traits>
+ #include <cstring>
+ #include <string_view>
+ 
+@@ -273,8 +276,24 @@ bool tryParseNumber(std::string_view s, T& out) {
+   const char* begin = s.data();
+   const char* end = s.data() + s.size();
+   if (begin < end && *begin == '+') ++begin;
+-  const auto r = std::from_chars(begin, end, out);
+-  return r.ec == std::errc{} && r.ptr == end;
++#if defined(SIMULATOR) && defined(__APPLE__) && !__has_include(<__charconv/from_chars_floating_point.h>)
++  // Older Apple simulator SDKs lack floating-point from_chars.
++  if constexpr (std::is_floating_point_v<T>) {
++    if (begin == end || end - begin >= 64 || std::isspace(static_cast<unsigned char>(*begin))) return false;
++    char buf[64] = {};
++    std::memcpy(buf, begin, end - begin);
++    char* next = nullptr;
++    errno = 0;
++    const auto value = std::strtof(buf, &next);
++    if (errno == ERANGE || next != buf + (end - begin) || !std::isfinite(value)) return false;
++    out = value;
++    return true;
++  } else
++#endif
++  {
++    const auto r = std::from_chars(begin, end, out);
++    return r.ec == std::errc{} && r.ptr == end;
++  }
+ }
+ 
+ // Collect up to 4 whitespace-separated tokens for a CSS edge-value shorthand

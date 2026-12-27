@@ -22,6 +22,7 @@
 #include "activities/settings/SettingsActivity.h"
 #include "components/UITheme.h"
 #include "util/DictionaryRegistry.h"
+#include "util/SleepPictures.h"
 #include "util/SlideSwitch.h"
 
 // Build the font family setting dynamically. When registry is non-null, SD card fonts
@@ -165,6 +166,28 @@ inline SettingInfo buildDictionarySetting(const std::vector<DictionaryEntry>& di
     SETTINGS.dictionaryName[sizeof(SETTINGS.dictionaryName) - 1] = '\0';
   };
 
+  return s;
+}
+
+inline constexpr char SLEEP_PICTURE_SETTING_KEY[] = "sleepPicture";
+
+// "Random" plus one option per sleep picture on the card. Stored by path, like the dictionary.
+inline SettingInfo buildSleepPictureSetting(std::vector<std::string> paths) {
+  SettingInfo s;
+  s.nameId = StrId::STR_SLEEP_PICTURE;
+  s.key = SLEEP_PICTURE_SETTING_KEY;
+  s.type = SettingType::ENUM;
+  s.category = StrId::STR_CAT_DISPLAY;
+  s.enumStringValues.reserve(paths.size() + 1);
+  s.enumStringValues.push_back(I18N.get(StrId::STR_SLEEP_PICTURE_RANDOM));
+  for (const auto& path : paths) s.enumStringValues.push_back(sleep_pictures::label(path));
+  s.valueGetter = [paths]() -> uint8_t {
+    const auto found = std::find(paths.begin(), paths.end(), SETTINGS.sleepPicture);
+    return found == paths.end() ? 0 : static_cast<uint8_t>(found - paths.begin() + 1);
+  };
+  s.valueSetter = [paths](uint8_t v) {
+    sleep_pictures::choose(v == 0 || v > paths.size() ? std::string() : paths[v - 1]);
+  };
   return s;
 }
 
@@ -374,9 +397,17 @@ void forEachSetting(const SdCardFontRegistry* registry, const std::vector<Dictio
       visitDictionary();
     }
     if (dictionaryPending && s.category == StrId::STR_CAT_CONTROLS) visitDictionary();
-    if (!wants(s.key)) return;
-    buildFontOptions(s, registry);
-    visit(s);
+    const bool sleepScreen = s.nameId == StrId::STR_SLEEP_SCREEN;
+    if (wants(s.key)) {
+      buildFontOptions(s, registry);
+      visit(s);
+    }
+    if (sleepScreen && wants(SLEEP_PICTURE_SETTING_KEY)) {
+      if (auto paths = sleep_pictures::list(); !paths.empty()) {
+        SettingInfo picture = buildSleepPictureSetting(std::move(paths));
+        visit(picture);
+      }
+    }
   };
   forEachBaseSetting(each);
   if (dictionaryPending) visitDictionary();
@@ -386,8 +417,8 @@ void forEachSetting(const SdCardFontRegistry* registry, const std::vector<Dictio
 inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* registry = nullptr,
                                                 const std::vector<DictionaryEntry>* dictionaries = nullptr) {
   std::vector<SettingInfo> v;
-  // Room for every base entry and the dictionary, so the list never reallocates.
-  v.reserve(countBaseSettings() + (dictionaries && !dictionaries->empty() ? 1 : 0));
+  // Room for every base entry, the sleep picture and the dictionary, so the list never reallocates.
+  v.reserve(countBaseSettings() + 1 + (dictionaries && !dictionaries->empty() ? 1 : 0));
   forEachSetting(
       registry, dictionaries, [](const char*) { return true; }, [&v](SettingInfo& s) { v.push_back(std::move(s)); });
   return v;

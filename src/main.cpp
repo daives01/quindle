@@ -49,6 +49,7 @@
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
 #include "OpdsTokenStore.h"
+#include "OtaHealth.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
 #include "WifiCredentialStore.h"
@@ -593,6 +594,7 @@ static bool holdSleepWhileUsbPowered() {
 void enterDeepSleep(bool fromTimeout = false) {
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
+  APP_STATE.openApp = activityManager.openApp();
 
   // Light off first: plugin delivery and Sync On Sleep below can hold the device
   // awake for a long time. SETTINGS.frontlightOn keeps the preference for wake.
@@ -696,6 +698,9 @@ void setupDisplayAndFonts(bool seamless = false) {
   LOG_DBG("MAIN", "Fonts setup");
 }
 
+// A boot that cannot mount the card must not confirm a new firmware image.
+static bool storageMounted = false;
+
 void setup() {
   BoardConfig::holdPowerRails();
 
@@ -775,6 +780,8 @@ void setup() {
     activityManager.goToFullScreenMessage("SD card error", EpdFontFamily::BOLD);
     return;
   }
+
+  storageMounted = true;
 
   HalSystem::checkPanic();
 
@@ -959,6 +966,15 @@ void setup() {
     // through to the sleep-wake "resume reader" logic, which fires on stale
     // openEpubPath + lastSleepFromReader from a prior session.
     activityManager.goHome();
+#ifdef READER_PUZZLES
+  } else if (!APP_STATE.openApp.empty() &&
+             (isSharedBackPower || !mappedInputManager.isPressed(MappedInputManager::Button::Back))) {
+    // Forget the app first, so one that crashes is opened only once.
+    const auto app = APP_STATE.openApp;
+    APP_STATE.openApp.clear();
+    APP_STATE.saveToFile();
+    activityManager.goToApps(app);
+#endif
   } else if (APP_STATE.openEpubPath.empty() || !APP_STATE.lastSleepFromReader ||
              (!isSharedBackPower && mappedInputManager.isPressed(MappedInputManager::Button::Back)) ||
              APP_STATE.readerActivityLoadCount > 0) {
@@ -1008,6 +1024,7 @@ void loop() {
 
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();
+  otahealth::confirmOnce(storageMounted && activityManager.isForegroundPainted());
 
   // Bluetooth page turner, before the USB drive's early return: a card handed to USB stops the radio
   // before anything else.

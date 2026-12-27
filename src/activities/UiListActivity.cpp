@@ -186,8 +186,17 @@ void UiListActivity::loop() {
     return;
   }
 
+  // The first press only shows where the selection is.
+  if (cursorHidden() && (mappedInput.wasPressed(MappedInputManager::Button::NavNext) ||
+                         mappedInput.wasPressed(MappedInputManager::Button::NavPrevious))) {
+    cursorShown = true;
+    moveSelectionTo(activeNav().selected);
+    return;
+  }
   navigateButtons();
 }
+
+bool UiListActivity::cursorHidden() const { return mappedInput.hasTouch() && !cursorShown; }
 
 void UiListActivity::navigateButtons() {
   buttonNavigator.onNextPress(
@@ -232,6 +241,7 @@ void UiListActivity::syncListViewport(UiScreen& screen, fui::ListProps& props, c
       props.topIndex = static_cast<uint16_t>(prevTop);
     }
   }
+  if (cursorHidden()) hideListCursor(screen, props);
 }
 
 void UiListActivity::drawChrome() {

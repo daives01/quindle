@@ -147,7 +147,9 @@ enum UIIcon {
   Hotspot,
   Bookmark,
   Usb,
-  Blocks
+  Blocks,
+  Apps,
+  Add
 };
 
 // Default theme implementation (Classic Theme)
@@ -286,7 +288,7 @@ class BaseTheme {
   // without changing the header or content height.
   static constexpr int HEADER_STATUS_TOP = 10;
   static constexpr int HEADER_STATUS_HEIGHT = 20;
-  static constexpr int HEADER_STATUS_EDGE_INSET = 22;
+  static constexpr int HEADER_STATUS_EDGE_INSET = 12;
   static int headerStatusInset();
   virtual void drawSubHeader(const GfxRenderer& renderer, Rect rect, const char* label,
                              const char* rightLabel = nullptr) const;

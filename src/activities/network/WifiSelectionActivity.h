@@ -53,13 +53,12 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
 
   WifiSelectionState state = WifiSelectionState::SCANNING;
   size_t selectedNetworkIndex = 0;
+  bool cursorShown = false;  // whether a button moved the selection
   std::vector<WifiNetworkInfo> networks;
-  // Number of real (scanned) networks, excluding the synthetic hidden-network entry
-  size_t realNetworkCount = 0;
 
   // Row buffers derived from `networks`, rebuilt only when it changes
   // (processWifiScanResults()) instead of on every repaint — buildListScreen()
-  // used to re-derive a "+ * ||||" status string per network on every render
+  // used to re-derive a "Saved ||||" status string per network on every render
   // (cursor move, tap flash, ...).
   std::vector<std::string> networkStatuses;
   std::vector<freeink::ui::ListItem> networkRowItems;
@@ -75,9 +74,6 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
 
   // Password to potentially save (from keyboard or saved credentials)
   std::string enteredPassword;
-
-  // Cached MAC address string for display
-  std::string cachedMacAddress;
 
   // Whether network was connected using a saved password (skip save prompt)
   bool usedSavedPassword = false;

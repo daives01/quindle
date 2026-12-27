@@ -18,6 +18,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
+#include "util/SleepPictures.h"
 
 namespace {
 constexpr char CUSTOM_SLEEP_ROOT_BMP[] = "/sleep.bmp";
@@ -399,7 +400,10 @@ void BmpViewerActivity::doSetSleepCover() {
   const char* destination =
       transparentMode ? (FsHelpers::hasPngExtension(filePath) ? TRANSPARENT_SLEEP_ROOT_PNG : TRANSPARENT_SLEEP_ROOT_BMP)
                       : CUSTOM_SLEEP_ROOT_BMP;
-  bool success = filePath == destination;
+  // A picture from the sleep folders is chosen where it is.
+  const bool listed = !transparentMode && !jpeg && filePath.size() < sizeof(SETTINGS.sleepPicture) &&
+                      (filePath.rfind("/sleep/", 0) == 0 || filePath.rfind("/.sleep/", 0) == 0);
+  bool success = listed || filePath == destination;
 
   if (jpeg) {
     success = saveJpegSleepCover();
@@ -431,7 +435,12 @@ void BmpViewerActivity::doSetSleepCover() {
 
   if (success) {
     sleepImageChanged(destination);
-    if (!transparentMode) SETTINGS.sleepScreen = CrossPointSettings::SLEEP_SCREEN_MODE::CUSTOM;
+    if (!transparentMode) {
+      if (SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::COVER_CUSTOM) {
+        SETTINGS.sleepScreen = CrossPointSettings::SLEEP_SCREEN_MODE::CUSTOM;
+      }
+      sleep_pictures::choose(listed ? filePath : destination);
+    }
     SETTINGS.saveToFile();
     GUI.drawPopup(renderer, tr(STR_DONE));
   } else {

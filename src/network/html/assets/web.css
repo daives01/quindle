@@ -426,61 +426,9 @@ body.web-ui  {
 }
 
 .web-ui .site-footer  {
-  background: color-mix(in srgb, var(--bg) 75%, var(--border-color));
+  padding: 20px 32px;
   border-top: 1px solid var(--border-color);
-}
-
-.footer-inner  {
-  max-width: 1216px;
-  margin: 0 auto;
-  padding: 40px 32px 28px;
-}
-
-.footer-main  {
-  display: flex;
-  justify-content: space-between;
-  gap: 32px;
-  padding-bottom: 32px;
-}
-
-.footer-brand {
-  max-width: 20rem;
-}
-
-.footer-brand .brand-link  {
-  font-family: Georgia, serif;
-  font-size: 16px;
-  font-weight: 400;
-  color: var(--font-color);
-}
-
-.footer-brand p  {
-  color: var(--muted-color);
-  margin: 16px 0 0;
-}
-
-.footer-project  {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 140px;
-}
-
-.footer-label  {
-  text-transform: uppercase;
-  letter-spacing: .15em;
   font-size: 12px;
-  color: var(--label-color);
-}
-
-.footer-bottom  {
-  border-top: 1px solid var(--border-color);
-  padding-top: 24px;
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  font-size: 12px;
-  color: var(--muted-color);
 }
 
 .site-footer a  {
@@ -701,11 +649,6 @@ body.web-ui  {
   backdrop-filter: blur(8px);
 }
 
-.web-ui .web-dialog h2 {
-  margin: 0 0 12px;
-  font-size: 1.2em;
-}
-
 .web-ui .web-dialog p {
   margin: 0;
   white-space: pre-wrap;
@@ -782,15 +725,6 @@ body.web-ui  {
 @media (max-width: 640px)  {
   .web-ui .page-content  {
     padding: 24px 16px 0;
-  }
-  .footer-inner  {
-    padding: 32px 16px 24px;
-  }
-  .footer-main  {
-    flex-wrap: wrap;
-  }
-  .footer-bottom  {
-    flex-direction: column;
   }
   .web-ui .brand-inner  {
     display: block;

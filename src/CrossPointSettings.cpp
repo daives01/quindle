@@ -112,6 +112,7 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   if (uiFontFamilyName[0] != '\0') {
     doc["uiFontFamilyName"] = uiFontFamilyName;
   }
+  if (sleepPicture[0] != '\0') doc["sleepPicture"] = sleepPicture;
   // Dictionary folder name — uses dynamic getter/setter in SettingsList, save manually
   if (dictionaryName[0] != '\0') {
     doc["dictionaryName"] = dictionaryName;
@@ -311,6 +312,7 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     }
   }
   if (storedFontFamily != STORED_NOTOSANS) needsResave = true;
+  copyToField(sleepPicture, doc["sleepPicture"] | "", sizeof(sleepPicture));
   // Dictionary folder name — uses dynamic getter/setter in SettingsList, load manually
   copyToField(dictionaryName, doc["dictionaryName"] | "", sizeof(dictionaryName));
   // Language -- stored as code string for stability across enum reorders.

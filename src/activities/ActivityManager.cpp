@@ -28,6 +28,7 @@
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
 #include "plugins/PluginCatalogActivity.h"
+#include "puzzles/AppsActivity.h"
 #include "reader/ReaderActivity.h"
 #include "reader/RemoteTurnGate.h"
 #include "settings/OpdsServerListActivity.h"
@@ -149,7 +150,8 @@ void ActivityManager::loop() {
       int tx = 0;
       int ty = 0;
       // The header back button shares this band; its taps stay Back.
-      statusBarTap = mappedInput.wasScreenTapped(tx, ty) && ty < 44 && !HeaderBackTapTarget::contains(tx, ty);
+      statusBarTap = mappedInput.wasScreenTapped(tx, ty) && ty < 44 && !HeaderBackTapTarget::contains(tx, ty) &&
+                     !currentActivity->ownsStatusTap(tx, ty);
     }
     if (mappedInput.hasTouch() && currentActivity->name != "FrontlightPanel" &&
         (statusBarTap || mappedInput.wasLightPanelGesture())) {
@@ -284,9 +286,21 @@ void ActivityManager::replaceActivity(std::unique_ptr<Activity>&& newActivity) {
   }
 }
 
-void ActivityManager::goToFileTransfer() {
-  replaceActivity(std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput));
+void ActivityManager::goToFileTransfer(const bool addingApps) {
+  replaceActivity(
+      std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput, /*startInJoinNetwork=*/false, addingApps));
 }
+
+#ifdef READER_PUZZLES
+void ActivityManager::goToApps(std::string openFile) {
+  auto activity = makeUniqueNoThrow<AppsActivity>(renderer, mappedInput, std::move(openFile));
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: apps activity");
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
+#endif
 
 void ActivityManager::goToJoinNetwork() {
   // Post heap-defrag reboot: enter the web-server activity straight in Join
@@ -379,6 +393,8 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
       initialMenuItem = HomeMenuItem::FILE_BROWSER;
     } else if (activityName == "Library") {
       initialMenuItem = HomeMenuItem::LIBRARY;
+    } else if (activityName == "Apps") {
+      initialMenuItem = HomeMenuItem::APPS;
     } else if (activityName == "PluginCatalog") {
       initialMenuItem = HomeMenuItem::PLUGINS;
     } else if (activityName == "OpdsBookBrowser") {
@@ -429,6 +445,14 @@ bool ActivityManager::isReaderActivity() const {
          (currentActivity && currentActivity->isReaderActivity());
 }
 
+std::string ActivityManager::openApp() const {
+  // The app may sit below a panel such as the control center.
+  for (const auto& activity : stackActivities) {
+    if (auto app = activity->openApp(); !app.empty()) return app;
+  }
+  return currentActivity ? currentActivity->openApp() : std::string();
+}
+
 bool ActivityManager::isForegroundReader() const {
   return pendingAction == PendingAction::None && currentActivity && currentActivity->isReaderActivity();
 }
@@ -444,6 +468,11 @@ bool ActivityManager::remoteClick(const RemoteButton button) {
 
 bool ActivityManager::isForegroundHomeShown() const {
   return pendingAction == PendingAction::None && currentActivity && currentActivity->name == "Home" &&
+         paintedVisit.load(std::memory_order_acquire) == screenVisit;
+}
+
+bool ActivityManager::isForegroundPainted() const {
+  return pendingAction == PendingAction::None && currentActivity && currentActivity->name != "Boot" &&
          paintedVisit.load(std::memory_order_acquire) == screenVisit;
 }
 

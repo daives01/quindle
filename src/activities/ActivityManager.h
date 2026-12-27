@@ -18,7 +18,14 @@
 class Activity;    // forward declaration
 class RenderLock;  // forward declaration
 
-enum class HomeMenuItem { NONE, FILE_BROWSER, LIBRARY, PLUGINS, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU };
+enum class HomeMenuItem { NONE, FILE_BROWSER, LIBRARY, APPS, PLUGINS, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU };
+
+// Whether this build runs Lua apps and lists them on Home.
+#ifdef READER_PUZZLES
+inline constexpr bool HAS_APPS = true;
+#else
+inline constexpr bool HAS_APPS = false;
+#endif
 
 /**
  * ActivityManager
@@ -84,7 +91,11 @@ class ActivityManager {
   void replaceActivity(std::unique_ptr<Activity>&& newActivity);
 
   // goTo... functions are convenient wrapper for replaceActivity()
-  void goToFileTransfer();
+  // addingApps: the upload page opens the Apps folder and Back returns to Apps.
+  void goToFileTransfer(bool addingApps = false);
+#ifdef READER_PUZZLES
+  void goToApps(std::string openFile = {});
+#endif
   void goToJoinNetwork();  // File Transfer straight into Join Network (post heap-defrag reboot)
   void goToUsbDrive();
   // openSection jumps straight into one group (End = the section list).
@@ -110,6 +121,7 @@ class ActivityManager {
   bool preventAutoSleep() const;
   bool requiresExclusiveStorageLoop() const;
   bool isReaderActivity() const;
+  std::string openApp() const;
   // Bluetooth page turner (lib/BlePageTurner): the book in front, whether it has painted a page, and
   // a page or chapter turn from a remote. False when no book in front took the turn.
   bool isForegroundReader() const;
@@ -117,6 +129,8 @@ class ActivityManager {
   bool remoteClick(RemoteButton button);
   // Home is in front and has painted a frame of its own (not one left from the screen before).
   bool isForegroundHomeShown() const;
+  // The current activity (not the splash) has finished painting at least once.
+  bool isForegroundPainted() const;
   uint32_t visit() const { return screenVisit; }
   bool remoteTurn(bool forward, bool chapter);
   // A remote button mapped to the reader menu (true) or to a new clipping (false).

@@ -2,15 +2,17 @@
 
 #include <BoardConfig.h>
 
+#include <string>
+
 #include "activities/UiListActivity.h"
 
 enum class NetworkMode { JOIN_NETWORK, CONNECT_CALIBRE, CREATE_HOTSPOT, USB_DRIVE, OPDS_BROWSER };
 
 /**
  * NetworkModeSelectionActivity presents the user with a choice:
- * - "Join a Network" - Connect to an existing WiFi network (STA mode)
+ * - "Wi-Fi" - Connect to an existing WiFi network (STA mode)
+ * - "Hotspot" - Create an Access Point that others can connect to (AP mode)
  * - "Calibre Wireless" - Use Calibre wireless device transfers
- * - "Create Hotspot" - Create an Access Point that others can connect to (AP mode)
  * - "OPDS Browser" - Browse OPDS catalogs, or add a server when none is configured.
  *   Hidden while Home shows it (plugins off and a server configured).
  * - "USB Drive" - Expose the SD card over USB (boards with USB mass storage)
@@ -40,10 +42,13 @@ class NetworkModeSelectionActivity final : public UiListActivity {
   void onBackButton() override { onCancel(); }
   const char* headerTitle() const override;
 
-  // Row storage: built once in the constructor instead of every buildScreen()
+  void buildRows();
+
+  // Row storage: built by buildRows() instead of every buildScreen()
   // call, into fixed-capacity storage that avoids any heap allocation for the
   // row list. actionValue is the row index; rowModes_ maps it to a mode.
   freeink::ui::ListItem rowItems_[MAX_ITEM_COUNT]{};
   NetworkMode rowModes_[MAX_ITEM_COUNT]{};
   int rowCount_ = 0;
+  std::string wifiText_;
 };

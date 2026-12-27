@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Files - CrossPoint Reader</title>
+  <title>Files - Quindle</title>
   <style>
     .page-header {
       display: flex;
@@ -918,10 +918,10 @@
     <button class="modal-close" aria-label="Close upload dialog" id="uploadModalClose" onclick="closeUploadModal()">&times;</button>
     <h3 id="uploadModalTitle"><svg class="icon"><use href="/assets/icons.svg#upload"></use></svg> Upload file</h3>
     <div class="upload-form">
-      <p class="file-info">Select a file to upload to <strong id="uploadPathDisplay"></strong></p>
+      <p class="file-info">Upload to <strong id="uploadPathDisplay"></strong></p>
       <div class="drop-zone" id="dropZone">
         <input type="file" id="fileInput" onchange="validateFile()" multiple>
-        <p class="drop-zone-hint">⬇ Drop files here — or click to browse</p>
+        <p class="drop-zone-hint">Choose files</p>
       </div>
       <div class="picker-columns" id="pickerColumns">
         <div class="convert-options" id="convertOptions" style="display:none;">
@@ -1133,7 +1133,7 @@
     <button class="modal-close" aria-label="Close folder dialog" onclick="closeFolderModal()">&times;</button>
     <h3 id="folderModalTitle"><svg class="icon"><use href="/assets/icons.svg#folder"></use></svg> New Folder</h3>
     <div class="folder-form">
-      <p class="file-info">Create a new folder in <strong id="folderPathDisplay"></strong></p>
+      <p class="file-info">In <strong id="folderPathDisplay"></strong></p>
       <input type="text" id="folderName" class="folder-input" placeholder="Folder name..." oninput="document.getElementById('createFolderBtn').disabled = !this.value.trim();">
       <div class="modal-actions">
         <button class="delete-btn-cancel" onclick="closeFolderModal()">Cancel</button>
@@ -1147,10 +1147,9 @@
 <dialog class="modal-overlay" id="deleteModal" aria-labelledby="deleteModalTitle">
   <div class="modal">
     <button class="modal-close" aria-label="Close delete dialog" onclick="closeDeleteModal()">&times;</button>
-    <h3 id="deleteModalTitle"><svg class="icon"><use href="/assets/icons.svg#trash"></use></svg> Delete Item(s)</h3>
+    <h3 id="deleteModalTitle"><svg class="icon"><use href="/assets/icons.svg#trash"></use></svg> Delete</h3>
     <div class="folder-form">
-      <p class="delete-warning"><svg class="icon"><use href="/assets/icons.svg#warning"></use></svg> This action cannot be undone!</p>
-      <p class="file-info">Are you sure you want to delete the following item(s)?</p>
+      <p class="delete-warning"><svg class="icon"><use href="/assets/icons.svg#warning"></use></svg> This cannot be undone</p>
       <div id="deleteItemList" style="max-height:240px; overflow:auto; margin-bottom:10px;"></div>
       <div class="modal-actions">
         <button class="delete-btn-cancel" onclick="closeDeleteModal()">Cancel</button>
@@ -1166,7 +1165,7 @@
     <button class="modal-close" aria-label="Close rename dialog" onclick="closeRenameModal()">&times;</button>
     <h3 id="renameModalTitle"><svg class="icon"><use href="/assets/icons.svg#edit"></use></svg> Rename File</h3>
     <div class="folder-form">
-      <p class="file-info">Renaming <strong id="renameItemName"></strong></p>
+      <p class="file-info"><strong id="renameItemName"></strong></p>
       <input type="text" id="renameNewName" class="folder-input" placeholder="New file name...">
       <input type="hidden" id="renameItemPath">
       <div class="modal-actions">
@@ -1183,7 +1182,7 @@
     <button class="modal-close" aria-label="Close move dialog" onclick="closeMoveModal()">&times;</button>
     <h3 id="moveModalTitle"><svg class="icon"><use href="/assets/icons.svg#move"></use></svg> Move File</h3>
     <div class="folder-form">
-      <p class="file-info">Moving <strong id="moveItemName"></strong></p>
+      <p class="file-info"><strong id="moveItemName"></strong></p>
       <input type="text" id="moveDestPath" class="folder-input" list="moveFolderOptions" placeholder="/Destination/Folder">
       <datalist id="moveFolderOptions"></datalist>
       <input type="hidden" id="moveItemPath">
@@ -1217,7 +1216,7 @@
 
   if (currentPath !== '/') {
     const leaf = currentPath.split('/').filter(Boolean).pop();
-    if (leaf) document.title = leaf + ' - Files - CrossPoint Reader';
+    if (leaf) document.title = leaf + ' - Files - Quindle';
   }
 
   // Network status monitoring
@@ -3196,7 +3195,7 @@ function exportLogToFile(filename = null, isBatch = false) {
   }
   // Extract text from log entries
   const entries = logContainer.querySelectorAll('.log-entry');
-  let logText = `CrossPoint Reader ${crosspointVersion} - EPUB Conversion Log\n`;
+  let logText = `Quindle (CrossPoint ${crosspointVersion}) - EPUB Conversion Log\n`;
   logText += `Generated: ${new Date().toLocaleString()}\n`;
   logText += `${'='.repeat(60)}\n\n`;
 

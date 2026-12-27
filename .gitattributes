@@ -1,2 +1,5 @@
 # Preserve the original whitespace in copied license texts.
 licenses/*.txt -whitespace
+# Puzzle records are padded to one length
+apps/built/*.lua -whitespace
+apps/*-puzzles.txt -whitespace

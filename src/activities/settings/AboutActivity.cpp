@@ -12,6 +12,7 @@
 
 #include <cstdio>
 
+#include "Branding.h"
 #include "MappedInputManager.h"
 #include "activities/RenderLock.h"
 #include "components/UITheme.h"
@@ -22,6 +23,7 @@ namespace {
 enum MenuItem {
   ITEM_DEVICE = 0,
   ITEM_FIRMWARE,
+  ITEM_BASE,
   ITEM_CHIP,
   ITEM_FLASH,
   ITEM_SD_SIZE,
@@ -50,6 +52,7 @@ static_assert(ITEM_ENUM_COUNT == AboutActivity::ITEM_COUNT, "About rows and ITEM
 const char* const menuNames[AboutActivity::ITEM_COUNT] = {
     "Device",
     "Firmware",
+    "Based On",
     "Chip",
     "Flash",
     "SD Size",
@@ -157,7 +160,8 @@ void AboutActivity::onEnter() {
     rowValues_[ITEM_UID] = "Error.";
   }
 #endif
-  rowValues_[ITEM_FIRMWARE] = CROSSPOINT_VERSION;
+  rowValues_[ITEM_FIRMWARE] = std::string(branding::NAME) + " " + branding::VERSION;
+  rowValues_[ITEM_BASE] = "CrossPoint " CROSSPOINT_VERSION;
   snprintf(buf, sizeof(buf), "%s rev %u", ESP.getChipModel(), static_cast<unsigned>(ESP.getChipRevision()));
   rowValues_[ITEM_CHIP] = buf;
   snprintf(buf, sizeof(buf), "%u MB", static_cast<unsigned>(ESP.getFlashChipSize() / (1024u * 1024u)));

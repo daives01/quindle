@@ -64,6 +64,17 @@ class OptionPopup {
     message = messageStr ? messageStr : "";
   }
 
+  // A yes/no question: the action as a filled button above an outlined Cancel. Empty texts are left out.
+  // startOnAction puts the button cursor on the action. Pass false when a repeated press must not confirm.
+  void showConfirm(const char* titleStr, const char* headlineStr, const char* messageStr, const char* action,
+                   const char* cancel, const bool startOnAction, std::function<void(bool)> onAnswer) {
+    const char* options[] = {action, cancel};
+    show(titleStr, headlineStr, options, 2, startOnAction ? 0 : 1,
+         [answer = std::move(onAnswer)](const int index) { answer(index == 0); });
+    message = messageStr;
+    buttonStyle = true;
+  }
+
   void show(StrId titleId, std::vector<std::string> options, int currentIndex, std::function<void(int)> onSelect) {
     title = I18N.get(titleId);
     headline.clear();
@@ -229,6 +240,22 @@ class OptionPopup {
       props.buttonStyles.focused = props.buttonStyles.selected;
       fui::setStyleRadius(props.buttonStyles, theme.listRowRadius);
     }
+    if (buttonStyle) {
+      const auto ink = fui::Paint::solid(fui::Color::Black);
+      const auto paper = fui::Paint::solid(fui::Color::White);
+      props.buttonStyles = fui::defaultButtonStyles();
+      props.buttonStyles.normal.background = paper;
+      props.buttonStyles.normal.foreground = ink;
+      props.buttonStyles.normal.border = ink;
+      props.buttonStyles.normal.borderWidth = 2;
+      props.buttonStyles.focused = props.buttonStyles.normal;
+      props.buttonStyles.focused.background = ink;
+      props.buttonStyles.focused.foreground = paper;
+      props.buttonStyles.selected = props.buttonStyles.focused;
+      props.buttonStyles.active = props.buttonStyles.focused;
+      fui::setStyleRadius(props.buttonStyles, 6);
+      props.gap = std::max<int16_t>(props.gap, 12);
+    }
     // defaultPopupStyles() has no border, so opt in using the per-theme frame metrics.
     props.styles = fui::defaultPopupStyles();
     props.styles.normal.border = fui::Paint::solid(fui::Color::Black);
@@ -326,11 +353,13 @@ class OptionPopup {
     followSelection = true;
     onSelectCallback = std::move(onSelect);
     message.clear();
+    buttonStyle = false;
     uiReady = false;
     active = count > 0;
   }
 
   bool active = false;
+  bool buttonStyle = false;
   std::string title;
   std::string headline;
   std::string message;

@@ -10,7 +10,6 @@
 #include <LibraryBuilder.h>
 #include <LibraryIndexFile.h>
 #include <Memory.h>
-#include <Txt.h>
 #include <Utf8.h>
 #include <Xtc.h>
 
@@ -26,10 +25,12 @@
 #include "RecentBooksStore.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/BookCovers.h"
 #include "util/BookProgress.h"
 
 int HomeActivity::getMenuItemCount() const {
-  int count = 4;  // File Browser, Library, File transfer, Settings
+  if (coverGridUi) return static_cast<int>(recentBooks.size()) + COVER_TAB_COUNT + 1;  // the tabs, then the menu button
+  int count = HAS_APPS ? 5 : 4;  // File Browser, Library, Apps, File transfer, Settings
   if (!recentBooks.empty()) {
     count += recentBooks.size();
   }
@@ -99,120 +100,50 @@ void HomeActivity::fillCoverGridFromLibrary() {
   }
 }
 
-// Books whose cover could not be made this boot; not tried again on every
-// return to Home.
-static std::vector<std::string> gridCoverFailures;
-
-static bool gridCoverFailed(const std::string& path) {
-  return std::find(gridCoverFailures.begin(), gridCoverFailures.end(), path) != gridCoverFailures.end();
-}
-
 void HomeActivity::resolveGridCoverPaths() {
-  for (auto& book : recentBooks) {
-    if (gridCoverFailed(book.path)) {
-      book.coverBmpPath.clear();
-      continue;
+  for (auto& book : recentBooks) book.coverBmpPath = book_covers::thumbTemplate(book.path);
+}
+
+// Home shows at once and its covers follow, one per call so taps still get through.
+// Then every book gets the other size as well, so opening another book needs no new cover.
+void HomeActivity::makeNextCover() {
+  constexpr unsigned long REFRESH_GAP_MS = 50, SPARE_GAP_MS = 1500;
+  const int count = static_cast<int>(recentBooks.size());
+  if (menuRow >= 0 || nextCover >= 2 * count) return;
+  if (millis() - lastCoverMs < (nextCover < count ? REFRESH_GAP_MS : SPARE_GAP_MS)) return;
+  RenderLock lock(*this);
+  if (!firstRenderDone) return;
+  while (nextCover < 2 * count) {
+    const bool spare = nextCover >= count;
+    const int index = nextCover++ % count;
+    RecentBook& book = recentBooks[index];
+    const int height = coverGridUi->thumbHeightFor(index, spare);
+    if (book_covers::thumbState(book.path, height) != book_covers::State::Missing) continue;
+    book_covers::makeThumb(book.path, height);
+    if (!spare) {
+      book.coverBmpPath = book_covers::thumbTemplate(book.path);
+      coverGridUi->refreshCoverPath(index);
+      newCovers = true;
     }
-    if (!book.coverBmpPath.empty()) continue;
-    // Constructors only derive cache paths; no metadata parsing or image generation.
-    // Keep these large objects off the task stack and release each before the next book.
-    if (FsHelpers::hasReflowableBookExtension(book.path)) {
-      auto epub = makeUniqueNoThrow<Epub>(book.path, "/.crosspoint");
-      if (!epub) {
-        LOG_ERR("HOME", "OOM: EPUB thumbnail path");
-        continue;
-      }
-      book.coverBmpPath = epub->getThumbBmpPath();
-    } else if (FsHelpers::hasXtcExtension(book.path)) {
-      auto xtc = makeUniqueNoThrow<Xtc>(book.path, "/.crosspoint");
-      if (!xtc) {
-        LOG_ERR("HOME", "OOM: XTC thumbnail path");
-        continue;
-      }
-      book.coverBmpPath = xtc->getThumbBmpPath();
-    }
+    break;
+  }
+  lastCoverMs = millis();
+  // One refresh for the large cover and one for the row below it.
+  if (newCovers && (nextCover == 1 || nextCover >= count)) {
+    newCovers = false;
+    requestUpdate();
   }
 }
 
-void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect) {
-  if (gridCoverFailed(book.path)) {
-    book.coverBmpPath.clear();
-    return;
-  }
-  if (!book.coverBmpPath.empty() && Storage.exists(UITheme::getCoverThumbPath(book.coverBmpPath, height).c_str()))
-    return;
-
-  const auto showLoadingOnce = [&] {
-    if (showingLoading) return;
-    showingLoading = true;
-    popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
-    GUI.fillPopupProgress(renderer, popupRect, 0);
-  };
-
-  // Only one parser lives at a time; EPUB/XTC objects exceed the stack budget.
-  if (FsHelpers::hasReflowableBookExtension(book.path)) {
-    auto epub = makeUniqueNoThrow<Epub>(book.path, "/.crosspoint");
-    if (!epub) {
-      LOG_ERR("HOME", "OOM: cover EPUB");
-      return;
-    }
-    book.coverBmpPath = epub->getThumbBmpPath();
-    const auto thumbPath = epub->getThumbBmpPath(height);
-    if (Storage.exists(thumbPath.c_str())) return;
-
-    const bool isTextBook = Txt::isTxtOrMd(book.path);
-    const auto companionCover = isTextBook ? Txt::findCompanionCoverImage(book.path) : std::string();
-    if (isTextBook && companionCover.empty()) {
-      gridCoverFailures.push_back(book.path);
-      book.coverBmpPath.clear();
-      return;
-    }
-
-    showLoadingOnce();
-    if (isTextBook) {
-      epub->setupCacheDir();
-      if (Txt::convertCoverImageToBmp(companionCover, thumbPath, height)) return;
-    } else if (epub->generateThumbBmpFromSource(height)) {
-      return;
-    }
-  } else if (FsHelpers::hasXtcExtension(book.path)) {
-    auto xtc = makeUniqueNoThrow<Xtc>(book.path, "/.crosspoint");
-    if (!xtc) {
-      LOG_ERR("HOME", "OOM: cover XTC");
-      return;
-    }
-    book.coverBmpPath = xtc->getThumbBmpPath();
-    if (Storage.exists(xtc->getThumbBmpPath(height).c_str())) return;
-    if (xtc->load()) {
-      showLoadingOnce();
-      if (xtc->generateThumbBmp(height)) return;
-    }
-  }
-  gridCoverFailures.push_back(book.path);
-  book.coverBmpPath.clear();
-}
-
-bool HomeActivity::loadRecentCovers(int coverHeight) {
+void HomeActivity::loadRecentCovers(int coverHeight) {
   recentsLoading = true;
-  bool gridChanged = false;
   bool showingLoading = false;
   Rect popupRect;
 
   int progress = 0;
   for (RecentBook& book : recentBooks) {
-    // The cover grid shares one slot size; generating at any other height
-    // would rescale the dithered thumb at draw time and alias badly.
-    const int thumbHeight = coverGridUi ? coverGridUi->thumbHeightFor() : coverHeight;
-    if (coverGridUi) {
-      const bool hadPath = !book.coverBmpPath.empty();
-      loadGridCover(book, thumbHeight, showingLoading, popupRect);
-      gridChanged = gridChanged || showingLoading || hadPath != !book.coverBmpPath.empty();
-      ++progress;
-      if (showingLoading) GUI.fillPopupProgress(renderer, popupRect, progress * 100 / recentBooks.size());
-      continue;
-    }
     if (!book.coverBmpPath.empty()) {
-      std::string coverPath = UITheme::getCoverThumbPath(book.coverBmpPath, thumbHeight);
+      std::string coverPath = UITheme::getCoverThumbPath(book.coverBmpPath, coverHeight);
       if (!Storage.exists(coverPath.c_str())) {
         // If epub/txt/md, try to load the metadata for title/author and cover
         if (FsHelpers::hasReflowableBookExtension(book.path)) {
@@ -229,7 +160,7 @@ bool HomeActivity::loadRecentCovers(int coverHeight) {
           // Without a book cache (e.g. after "Delete Book Cache") there is no cached metadata,
           // so read the cover location straight from the EPUB.
           bool success =
-              cacheLoaded ? epub.generateThumbBmp(thumbHeight) : epub.generateThumbBmpFromSource(thumbHeight);
+              cacheLoaded ? epub.generateThumbBmp(coverHeight) : epub.generateThumbBmpFromSource(coverHeight);
           // A cache moved from older firmware leaves the stored path stale.
           book.coverBmpPath = success ? epub.getThumbBmpPath() : "";
           RECENT_BOOKS.updateBook(book.path, book.title, book.author, book.coverBmpPath);
@@ -245,7 +176,7 @@ bool HomeActivity::loadRecentCovers(int coverHeight) {
               popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
             }
             GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
-            bool success = xtc.generateThumbBmp(thumbHeight);
+            bool success = xtc.generateThumbBmp(coverHeight);
             if (!success) {
               RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
               book.coverBmpPath = "";
@@ -261,7 +192,6 @@ bool HomeActivity::loadRecentCovers(int coverHeight) {
 
   recentsLoaded = true;
   recentsLoading = false;
-  return gridChanged;
 }
 
 void HomeActivity::onEnter() {
@@ -286,9 +216,9 @@ void HomeActivity::onEnter() {
     resolveGridCoverPaths();
     const HomeMenuItem slot = slotItem();
     coverGridUi->begin(recentBooks,
-                       slot == HomeMenuItem::PLUGINS        ? CoverGridHomeUi::SlotTab::PLUGINS
-                       : slot == HomeMenuItem::OPDS_BROWSER ? CoverGridHomeUi::SlotTab::OPDS
-                                                            : CoverGridHomeUi::SlotTab::NONE,
+                       slot == HomeMenuItem::PLUGINS        ? CoverGridHomeUi::SlotRow::PLUGINS
+                       : slot == HomeMenuItem::OPDS_BROWSER ? CoverGridHomeUi::SlotRow::OPDS
+                                                            : CoverGridHomeUi::SlotRow::NONE,
                        hasContinueReading);
   } else if (hasContinueReading &&
              (SETTINGS.uiTheme == CrossPointSettings::LYRA || SETTINGS.uiTheme == CrossPointSettings::COVER_GRID)) {
@@ -296,7 +226,15 @@ void HomeActivity::onEnter() {
   }
 
   const auto base = static_cast<int>(recentBooks.size());
-  selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : base + menuItemToIndex(initialMenuItem, slotItem());
+  menuRow = -1;
+  if (initialMenuItem == HomeMenuItem::NONE) {
+    selectorIndex = 0;
+  } else if (coverGridUi) {
+    // Touch boards start without a visible cursor.
+    selectorIndex = mappedInput.hasTouch() ? 0 : coverSelectionFor(initialMenuItem);
+  } else {
+    selectorIndex = base + menuItemToIndex(initialMenuItem, slotItem());
+  }
 
   // Trigger first update
   requestUpdate();
@@ -348,7 +286,135 @@ void HomeActivity::freeCoverBuffer() {
   coverBufferStored = false;
 }
 
+int HomeActivity::coverSelectionFor(const HomeMenuItem item) const {
+  const int base = static_cast<int>(recentBooks.size());
+  // Items inside the menu come back to its button.
+  for (int tab = 0; tab < COVER_TAB_COUNT; ++tab) {
+    if (coverTabItem(tab) == item) return base + tab;
+  }
+  return base + COVER_TAB_COUNT;
+}
+
+void HomeActivity::setMenuRow(const int row, const bool fromButton) {
+  {
+    RenderLock lock(*this);
+    menuRow = row;
+    menuCursor = fromButton;
+  }
+  requestUpdate();
+}
+
+void HomeActivity::openItem(const HomeMenuItem item) {
+  switch (item) {
+    case HomeMenuItem::FILE_BROWSER:
+      onFileBrowserOpen();
+      break;
+    case HomeMenuItem::LIBRARY:
+      onLibraryOpen();
+      break;
+    case HomeMenuItem::APPS:
+      onAppsOpen();
+      break;
+    case HomeMenuItem::PLUGINS:
+      onPluginsOpen();
+      break;
+    case HomeMenuItem::OPDS_BROWSER:
+      onOpdsBrowserOpen();
+      break;
+    case HomeMenuItem::FILE_TRANSFER:
+      onFileTransferOpen();
+      break;
+    case HomeMenuItem::SETTINGS_MENU:
+      onSettingsOpen();
+      break;
+    default:
+      break;
+  }
+}
+
+void HomeActivity::loopCoverHome() {
+  const int bookCount = static_cast<int>(recentBooks.size());
+  const int menuButton = bookCount + COVER_TAB_COUNT;
+  const auto activate = [this, bookCount, menuButton](const int index, const bool fromButton) {
+    if (index < bookCount) {
+      onRecentBookSelected(recentBooks[index].path);
+    } else if (index < menuButton) {
+      openItem(coverTabItem(index - bookCount));
+    } else {
+      setMenuRow(0, fromButton);
+    }
+  };
+
+  const int touched = coverGridUi->selectedAction(mappedInput);
+  if (menuRow >= 0) {
+    if (touched >= CoverGridHomeUi::MENU_ROW_BASE) {
+      const int row = touched - CoverGridHomeUi::MENU_ROW_BASE;
+      if (row < menuRowCount()) openItem(menuRowItem(row));
+      return;
+    }
+    if (touched == CoverGridHomeUi::DISMISS_MENU || mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+        mappedInput.wasSwipe() != MappedInputManager::SwipeDir::None) {
+      setMenuRow(-1);
+      return;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      openItem(menuRowItem(menuRow));
+      return;
+    }
+    buttonNavigator.onNext([this] { setMenuRow(ButtonNavigator::nextIndex(menuRow, menuRowCount()), true); });
+    buttonNavigator.onPrevious([this] { setMenuRow(ButtonNavigator::previousIndex(menuRow, menuRowCount()), true); });
+    return;
+  }
+
+  // Back is otherwise unused here: reopen the most recently read book.
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back) && hasContinueReading && !recentBooks.empty()) {
+    onRecentBookSelected(recentBooks[0].path);
+    return;
+  }
+  if (touched >= 0 && touched <= menuButton) {
+    activate(touched, /*fromButton=*/false);
+    return;
+  }
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    activate(selectorIndex, /*fromButton=*/true);
+    return;
+  }
+  // Side page buttons walk the covers, front Left/Right walk the tabs and the
+  // menu button. A press while the selection sits in the other band jumps into
+  // this band first.
+  const auto cycleBand = [this](const int base, const int count, const int dir) {
+    if (count <= 0) return;
+    int idx = selectorIndex - base;
+    if (idx < 0 || idx >= count) {
+      idx = dir > 0 ? 0 : count - 1;
+    } else {
+      idx = (idx + count + dir) % count;
+    }
+    selectorIndex = base + idx;
+    requestUpdate();
+  };
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up},
+                                       [&cycleBand, bookCount] { cycleBand(0, bookCount, -1); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down},
+                                       [&cycleBand, bookCount] { cycleBand(0, bookCount, +1); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left},
+                                       [&cycleBand, bookCount] { cycleBand(bookCount, COVER_TAB_COUNT + 1, -1); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right},
+                                       [&cycleBand, bookCount] { cycleBand(bookCount, COVER_TAB_COUNT + 1, +1); });
+  // Last, so a tap goes first. A finger on the screen also holds covers back.
+  int x, y;
+  if (mappedInput.isScreenTouchHeld(x, y)) {
+    lastCoverMs = millis();
+  } else {
+    makeNextCover();
+  }
+}
+
 void HomeActivity::loop() {
+  if (coverGridUi) {
+    loopCoverHome();
+    return;
+  }
   const int menuCount = getMenuItemCount();
   const auto& metrics = UITheme::getInstance().getMetrics();
 
@@ -357,44 +423,18 @@ void HomeActivity::loop() {
       onRecentBookSelected(recentBooks[selectorIndex].path);
       return;
     }
-    const int menuIndex = selectorIndex - static_cast<int>(recentBooks.size());
-    switch (indexToMenuItem(menuIndex, slotItem())) {
-      case HomeMenuItem::FILE_BROWSER:
-        onFileBrowserOpen();
-        break;
-      case HomeMenuItem::LIBRARY:
-        onLibraryOpen();
-        break;
-      case HomeMenuItem::PLUGINS:
-        onPluginsOpen();
-        break;
-      case HomeMenuItem::OPDS_BROWSER:
-        onOpdsBrowserOpen();
-        break;
-      case HomeMenuItem::FILE_TRANSFER:
-        onFileTransferOpen();
-        break;
-      case HomeMenuItem::SETTINGS_MENU:
-        onSettingsOpen();
-        break;
-      default:
-        break;
-    }
+    openItem(indexToMenuItem(selectorIndex - static_cast<int>(recentBooks.size()), slotItem()));
   };
 
-  // Cover grid home splits navigation by button group (see below); the flat
-  // next/previous cycle is for the classic list home only.
-  if (!coverGridUi) {
-    buttonNavigator.onNext([this, menuCount] {
-      selectorIndex = ButtonNavigator::nextIndex(selectorIndex, menuCount);
-      requestUpdate();
-    });
+  buttonNavigator.onNext([this, menuCount] {
+    selectorIndex = ButtonNavigator::nextIndex(selectorIndex, menuCount);
+    requestUpdate();
+  });
 
-    buttonNavigator.onPrevious([this, menuCount] {
-      selectorIndex = ButtonNavigator::previousIndex(selectorIndex, menuCount);
-      requestUpdate();
-    });
-  }
+  buttonNavigator.onPrevious([this, menuCount] {
+    selectorIndex = ButtonNavigator::previousIndex(selectorIndex, menuCount);
+    requestUpdate();
+  });
 
   const auto swipe = mappedInput.wasSwipe();
   if (swipe == MappedInputManager::SwipeDir::Up) {
@@ -413,47 +453,6 @@ void HomeActivity::loop() {
   // files missing from the SD card).
   if (mappedInput.wasReleased(MappedInputManager::Button::Back) && hasContinueReading && !recentBooks.empty()) {
     onRecentBookSelected(recentBooks[0].path);
-    return;
-  }
-
-  if (coverGridUi) {
-    const int touched = coverGridUi->selectedAction(mappedInput);
-    if (touched >= 0 && touched < menuCount) {
-      selectorIndex = touched;
-      activateSelection();
-      return;
-    }
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      activateSelection();
-      return;
-    }
-    // Side page buttons walk the covers, front Left/Right walk the tabs
-    // (selectorIndex is flat: books first, then the tab items). A press while
-    // selection sits in the other band jumps into this band first.
-    const int bookCount = static_cast<int>(recentBooks.size());
-    const auto cycleBand = [this](const int base, const int count, const int dir) {
-      if (count <= 0) return;
-      int idx = selectorIndex - base;
-      if (idx < 0 || idx >= count) {
-        idx = dir > 0 ? 0 : count - 1;
-      } else {
-        idx = (idx + count + dir) % count;
-      }
-      selectorIndex = base + idx;
-      requestUpdate();
-    };
-    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up},
-                                         [&cycleBand, bookCount] { cycleBand(0, bookCount, -1); });
-    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down},
-                                         [&cycleBand, bookCount] { cycleBand(0, bookCount, +1); });
-    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this, &cycleBand] {
-      const int bookCount = static_cast<int>(recentBooks.size());
-      cycleBand(bookCount, getMenuItemCount() - bookCount, -1);
-    });
-    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this, &cycleBand] {
-      const int bookCount = static_cast<int>(recentBooks.size());
-      cycleBand(bookCount, getMenuItemCount() - bookCount, +1);
-    });
     return;
   }
 
@@ -518,6 +517,7 @@ void HomeActivity::render(RenderLock&&) {
     const auto drawGrid = [&] {
       renderer.clearScreen();
       coverGridUi->setSelection(selectorIndex);
+      coverGridUi->setMenuRow(menuRow, menuCursor);
       UITheme::getInstance().drawCoverGridHome(*coverGridUi);
       // Front Left/Right walk the tabs, so their hints read Left/Right; the
       // side page buttons (unhinted) walk the covers.
@@ -526,25 +526,11 @@ void HomeActivity::render(RenderLock&&) {
       GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     };
     drawGrid();
-    // Slot heights are recorded during the draw above; a change (first layout
-    // pass, orientation switch) means the paths must point at those sizes and
-    // any missing thumbs must be generated. Resolve the covers before the
-    // panel is touched and redraw into the framebuffer, so Home paints once
-    // instead of three e-ink refreshes (placeholder, placeholder, covers).
-    const bool heightChanged = coverGridUi->takeThumbHeightChanged();
-    if (heightChanged) {
-      coverGridUi->refreshCoverPaths();
-      recentsLoaded = false;
-    }
-    // Redraw only when the covers changed: the draw above already used them.
-    if (!recentsLoaded && !recentsLoading && (loadRecentCovers(CoverGridHomeUi::THUMB_HEIGHT) || heightChanged)) {
-      coverGridUi->refreshCoverPaths();
+    // The draw above measured the covers. When their size changed (first draw,
+    // rotation), draw again with covers of that size before the panel refreshes.
+    if (coverGridUi->takeThumbHeightChanged()) {
       drawGrid();
-      if (coverGridUi->takeThumbHeightChanged()) {
-        coverGridUi->refreshCoverPaths();
-        recentsLoaded = false;
-        requestUpdate();
-      }
+      nextCover = 0;
     }
     renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
                                                                    : HalDisplay::FAST_REFRESH);
@@ -587,6 +573,11 @@ void HomeActivity::render(RenderLock&&) {
   if (slotItem() != HomeMenuItem::NONE) {
     menuItems.insert(menuItems.begin() + 2, hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
     menuIcons.insert(menuIcons.begin() + 2, hasPlugins ? Plugins : Book);
+  }
+
+  if (HAS_APPS) {
+    menuItems.insert(menuItems.begin() + 2, tr(STR_APPS));
+    menuIcons.insert(menuIcons.begin() + 2, Apps);
   }
 
   if (metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
@@ -632,3 +623,9 @@ void HomeActivity::onFileTransferOpen() { activityManager.goToFileTransfer(); }
 void HomeActivity::onOpdsBrowserOpen() { activityManager.goToBrowser(); }
 
 void HomeActivity::onPluginsOpen() { activityManager.goToPlugins(); }
+
+void HomeActivity::onAppsOpen() {
+#ifdef READER_PUZZLES
+  activityManager.goToApps();
+#endif
+}

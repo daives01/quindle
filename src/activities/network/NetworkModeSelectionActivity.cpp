@@ -6,6 +6,7 @@
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
+#include "WifiCredentialStore.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
 
@@ -15,35 +16,46 @@ namespace {
 struct ModeRow {
   NetworkMode mode;
   StrId label;
-  StrId desc;
+  StrId desc;  // STR_NONE_OPT for a name that says enough
   UIIcon icon;
 };
 
 constexpr ModeRow MODE_ROWS[] = {
-    {NetworkMode::JOIN_NETWORK, StrId::STR_JOIN_NETWORK, StrId::STR_JOIN_DESC, UIIcon::Wifi},
-    {NetworkMode::CONNECT_CALIBRE, StrId::STR_CALIBRE_WIRELESS, StrId::STR_CALIBRE_DESC, UIIcon::Library},
-    {NetworkMode::CREATE_HOTSPOT, StrId::STR_CREATE_HOTSPOT, StrId::STR_HOTSPOT_DESC, UIIcon::Hotspot},
-    {NetworkMode::OPDS_BROWSER, StrId::STR_OPDS_BROWSER, StrId::STR_OPDS_DESC, UIIcon::Book},
+    {NetworkMode::JOIN_NETWORK, StrId::STR_TRANSFER_WIFI, StrId::STR_TRANSFER_WIFI_DESC, UIIcon::Wifi},
 #if FREEINK_CAP_USB_MSC
-    {NetworkMode::USB_DRIVE, StrId::STR_USB_DRIVE, StrId::STR_USB_DRIVE_DESC, UIIcon::Usb},
+    {NetworkMode::USB_DRIVE, StrId::STR_TRANSFER_USB, StrId::STR_TRANSFER_USB_DESC, UIIcon::Usb},
 #endif
+    {NetworkMode::CREATE_HOTSPOT, StrId::STR_TRANSFER_HOTSPOT, StrId::STR_TRANSFER_HOTSPOT_DESC, UIIcon::Hotspot},
+    {NetworkMode::CONNECT_CALIBRE, StrId::STR_CALIBRE_WIRELESS, StrId::STR_NONE_OPT, UIIcon::Library},
+    {NetworkMode::OPDS_BROWSER, StrId::STR_OPDS_BROWSER, StrId::STR_NONE_OPT, UIIcon::Book},
 };
 static_assert(sizeof(MODE_ROWS) / sizeof(MODE_ROWS[0]) == NetworkModeSelectionActivity::MAX_ITEM_COUNT);
 }  // namespace
 
 NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : UiListActivity("NetworkModeSelection", renderer, mappedInput) {
+  buildRows();
+}
+
+void NetworkModeSelectionActivity::buildRows() {
+  rowCount_ = 0;
+  // The network used last is tried first, so its name says where this leads.
+  const std::string network = WIFI_STORE.getLastConnectedSsid();
+  if (!network.empty() && WIFI_STORE.hasSavedCredential(network)) {
+    char text[96];
+    snprintf(text, sizeof(text), tr(STR_TRANSFER_WIFI_NAMED), network.c_str());
+    wifiText_ = text;
+  }
   // Home shows OPDS in its Plugins slot while plugins are off and a server
   // exists, so the row is listed here only in the other cases.
   const bool opdsOnHome = !SETTINGS.pluginsEnabled && OPDS_STORE.hasServers();
-  // Static for the screen's lifetime, so built once here rather than every
-  // buildScreen() call.
   for (const ModeRow& row : MODE_ROWS) {
     if (row.mode == NetworkMode::OPDS_BROWSER && opdsOnHome) continue;
     fui::ListItem item;
     item.label = I18N.get(row.label);
-    item.subtitle = I18N.get(row.desc);
-    item.icon = listIconFor(row.icon, 32);  // subtitle rows carry the larger icon
+    if (row.desc != StrId::STR_NONE_OPT) item.subtitle = I18N.get(row.desc);
+    if (row.mode == NetworkMode::JOIN_NETWORK && !wifiText_.empty()) item.subtitle = wifiText_.c_str();
+    item.icon = listIconFor(row.icon, 32);
     item.actionValue = static_cast<int16_t>(rowCount_);
     rowModes_[rowCount_] = row.mode;
     rowItems_[rowCount_++] = item;
@@ -52,7 +64,7 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
 
 int NetworkModeSelectionActivity::listCount() const { return rowCount_; }
 
-const char* NetworkModeSelectionActivity::headerTitle() const { return tr(STR_FILE_TRANSFER); }
+const char* NetworkModeSelectionActivity::headerTitle() const { return tr(STR_TRANSFER); }
 
 void NetworkModeSelectionActivity::activateIndex(const int index) {
   // Selection leaves this screen; a lingering flash would gray an unrelated
@@ -70,8 +82,6 @@ void NetworkModeSelectionActivity::buildScreen(UiScreen& screen) {
                                                 static_cast<int16_t>(metrics.buttonHintsHeight), 0});
   screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
 
-  // rowItems_ was built once in the constructor and is reused here on every
-  // repaint.
   fui::ListProps props;
   props.items = rowItems_;
   props.count = static_cast<uint16_t>(rowCount_);

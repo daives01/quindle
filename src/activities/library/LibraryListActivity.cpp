@@ -24,8 +24,10 @@
 #include "components/icons/headerIcons.h"
 #include "components/icons/listIcons.h"
 #include "components/icons/search32.h"
+#include "components/icons/viewIcons.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
+#include "util/BookCovers.h"
 
 namespace fui = freeink::ui;
 
@@ -74,7 +76,7 @@ const char* tabLabelFor(const int tab) {
 }  // namespace
 
 LibraryListActivity::LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-    : UiTabListActivity("Library", renderer, mappedInput, true) {
+    : UiTabListActivity("Library", renderer, mappedInput, true), gridCovers(renderer) {
   // Three short tab labels: a full-slot pill would stretch across a third of
   // the screen, so cap it at the label plus padding (slots stay put).
   tabPillMaxPad = 16;
@@ -91,6 +93,8 @@ void LibraryListActivity::onEnter() {
   app.on(ACTION_SEARCH, &LibraryListActivity::searchActionTrampoline, this);
   app.on(ACTION_REBUILD, &LibraryListActivity::rebuildActionTrampoline, this);
   app.on(ACTION_BACK, &LibraryListActivity::backActionTrampoline, this);
+  app.on(ACTION_VIEW, &LibraryListActivity::viewActionTrampoline, this);
+  if (gridView()) gridCovers.begin();
 
   // Recent is backed by the resident store. Prune before opening the index so
   // its persistence write never overlaps the long-lived index reader.
@@ -213,24 +217,28 @@ void LibraryListActivity::refreshOverlap() {
   std::sort(overlapRows, overlapRows + overlapCount);
 }
 
+bool LibraryListActivity::pathFor(const int entry, std::string& path) {
+  if (entry < pinnedCount()) {
+    const RecentBook* book = storeBook(entry);
+    if (!book) return false;
+    path = book->path;
+    return true;
+  }
+  if (!index.isOpen()) return false;
+  const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+  if (ordinal == 0xFFFF) return false;
+
+  library::ClixRecord record{};
+  if (!index.readRecord(ordinal, record) || !index.readPath(record, path)) {
+    LOG_ERR("LIB", "cannot resolve path for row %d", entry);
+    return false;
+  }
+  return true;
+}
+
 void LibraryListActivity::openSelectedBook() {
   std::string path;
-  if (selectedEntry() < pinnedCount()) {
-    const RecentBook* book = storeBook(selectedEntry());
-    if (!book) return;
-    path = book->path;
-  } else {
-    if (!index.isOpen()) return;
-    const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(selectedEntry())));
-    if (ordinal == 0xFFFF) return;
-
-    library::ClixRecord record{};
-    if (!index.readRecord(ordinal, record) || !index.readPath(record, path)) {
-      LOG_ERR("LIB", "cannot resolve path for row %d", selectedEntry());
-      return;
-    }
-  }
-  openBookByPath(path);
+  if (pathFor(selectedEntry(), path)) openBookByPath(path);
 }
 
 // Shared by row activation and the options menu: the reader screen this opens
@@ -254,8 +262,10 @@ void LibraryListActivity::activateIndex(const int index) {
 // Row long-press prompts delete wherever grouping does not own the gesture:
 // an active search is already a flat list the reader narrowed down on purpose
 // ("find it, hold it, delete it"). Unfiltered Title/Author lists keep
-// collapse-to-groups. The Recent shelf always opens the row options menu.
-bool LibraryListActivity::deleteEligible() const { return !groupsCollapsed && (!query.empty() || !groupable()); }
+// collapse-to-groups. The Recent shelf always opens the row options menu. Covers have no groups.
+bool LibraryListActivity::deleteEligible() const {
+  return !groupsCollapsed && (!query.empty() || !groupable() || gridView());
+}
 
 void LibraryListActivity::onRowLongPress(const int index) {
   if (isRecentSort(sortOrder)) {
@@ -416,8 +426,8 @@ void LibraryListActivity::promptDeleteBook(const int entry) {
 void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const std::string& title) {
   // The dialog and the delete both want the card; reopen when we resume.
   index.close();
-  auto confirmation =
-      makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_ITEM_CONFIRM), title);
+  auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_ITEM_CONFIRM), title,
+                                                              std::string{}, tr(STR_DELETE));
   if (!confirmation) {
     LOG_ERR("LIB", "OOM: delete confirmation");
     if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
@@ -752,6 +762,19 @@ bool LibraryListActivity::rowTextFor(const int entry, std::string& title, std::s
 bool LibraryListActivity::handleCustomInput() {
   if (optionPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return true;
 
+  if (gridView()) {
+    switch (mappedInput.wasSwipe()) {
+      case MappedInputManager::SwipeDir::Up:
+      case MappedInputManager::SwipeDir::Left:
+        return turnGridPage(1);
+      case MappedInputManager::SwipeDir::Down:
+      case MappedInputManager::SwipeDir::Right:
+        return turnGridPage(-1);
+      default:
+        break;
+    }
+  }
+
   if (lockNextConfirmRelease && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     lockNextConfirmRelease = false;
     return true;
@@ -841,6 +864,152 @@ void LibraryListActivity::navigateButtons() {
       moveRingTo(ButtonNavigator::previousPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
     }
   });
+}
+
+void LibraryListActivity::viewActionTrampoline(const fui::ActionEvent&, void* user) {
+  static_cast<LibraryListActivity*>(user)->toggleView();
+}
+
+bool LibraryListActivity::gridView() const { return SETTINGS.libraryGridView != 0 && !groupsCollapsed; }
+
+void LibraryListActivity::toggleView() {
+  app.clearTapFlash();
+#if FREEINK_CAP_TOUCH
+  closeSwipeDelete();
+#endif
+  {
+    RenderLock lock(*this);
+    restoreExpandedList();
+    SETTINGS.libraryGridView = SETTINGS.libraryGridView ? 0 : 1;
+    if (gridView()) gridCovers.begin();
+    // Each view measures its own page; the first book in view stays in view.
+    auto& nav = activeNav();
+    nav.drawnRows = 0;
+    nav.followPending = false;
+  }
+  if (!SETTINGS.saveToFile()) LOG_ERR("LIB", "cannot save the view");
+  requestUpdate();
+}
+
+bool LibraryListActivity::turnGridPage(const int direction) {
+  RenderLock lock(*this);
+  auto& nav = activeNav();
+  const int top = nav.top + direction * gridCells;
+  if (gridCells > 0 && top >= 0 && top < listCount()) {
+    nav.top = top;
+    requestUpdate();
+  }
+  return true;
+}
+
+void LibraryListActivity::loop() {
+  UiTabListActivity::loop();
+  makeNextCover();
+}
+
+void LibraryListActivity::makeNextCover() {
+  if (!gridView() || optionPopup.isActive() || gridNextCell >= gridCells) return;
+  RenderLock lock(*this);
+  while (gridNextCell < gridCells) {
+    const int cell = gridNextCell++;
+    const std::string& book = gridBooks[cell];
+    if (book.empty() || book_covers::thumbState(book, gridThumbHeight) != book_covers::State::Missing) continue;
+    // The index and the book reader do not share the card.
+    index.close();
+    const bool made = book_covers::makeThumb(book, gridThumbHeight);
+    if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
+    if (made) {
+      gridCovers.invalidate(cell);
+      ++gridNewCovers;
+    }
+    break;
+  }
+  // One refresh for each row of covers, not for each cover.
+  if (gridNewCovers >= gridColumns || (gridNewCovers > 0 && gridNextCell >= gridCells)) {
+    gridNewCovers = 0;
+    requestUpdate();
+  }
+}
+
+void LibraryListActivity::buildGrid(UiScreen& screen) {
+  constexpr int GAP = 12;
+  constexpr int LABEL_GAP = 6;
+  auto& nav = activeNav();
+  const int count = listCount();
+  const auto side = static_cast<int16_t>(UITheme::getInstance().getMetrics().headerSidePadding);
+  const fui::Rect body = screen.body().inset(fui::Insets{0, side, 0, side});
+  const int labelHeight = screen.target().lineHeight(screen.theme().smallText.font);
+
+  // Covers follow the width, then shrink when that fits another row.
+  gridColumns = body.width > body.height ? 5 : 3;
+  const int width = (body.width - (gridColumns - 1) * GAP) / gridColumns;
+  const int full = width * 3 / 2 + LABEL_GAP + labelHeight;
+  const int rows = std::clamp((body.height + GAP + full * 2 / 3) / (full + GAP), 1, MAX_GRID_CELLS / gridColumns);
+  const int rowHeight = (body.height - (rows - 1) * GAP) / rows;
+  const int coverHeight = std::max(1, std::min(width * 3 / 2, rowHeight - LABEL_GAP - labelHeight));
+  gridCells = gridColumns * rows;
+
+  if (nav.followOnBuild.exchange(false)) nav.top = selectedEntry();
+  nav.top = std::clamp(nav.top, 0, count - 1) / gridCells * gridCells;
+  nav.visibleRows = nav.drawnRows = gridCells;
+  nav.drawnCount = count;
+
+  // The surplus lets the art shift right without showing the slot's left edge (see CoverGridHomeUi).
+  const int thumbHeight = coverHeight + 8;
+  const bool resized = gridThumbHeight != thumbHeight;
+  gridThumbHeight = thumbHeight;
+  gridCovers.prepare();
+  if (winTitles.size() < static_cast<size_t>(gridCells)) winTitles.resize(gridCells);
+  std::string path;
+  std::string author;
+  for (int cell = 0; cell < gridCells; ++cell) {
+    const int entry = nav.top + cell;
+    path.clear();
+    if (entry < count) {
+      rowTextFor(entry, winTitles[cell], author);
+      pathFor(entry, path);
+    }
+    if (path != gridBooks[cell] || resized) {
+      gridBooks[cell] = path;
+      gridCovers.invalidate(cell);
+      gridNextCell = 0;
+    }
+    const std::string thumb = path.empty() ? std::string() : book_covers::thumbTemplate(path);
+    gridThumbs[cell] = thumb.empty() ? thumb : UITheme::getCoverThumbPath(thumb, thumbHeight);
+  }
+
+  fui::CoverGridProps grid;
+  grid.count = static_cast<uint16_t>(count);
+  grid.topIndex = static_cast<uint16_t>(nav.top);
+  grid.selectedIndex = cursorHidden() ? -1 : static_cast<int16_t>(ringPos() - 1);
+  grid.action = ACTION_ROW;
+  grid.inputMask = fui::InputTouch | fui::InputLongPress;
+  grid.columns = static_cast<uint8_t>(gridColumns);
+  grid.coverSize = fui::Size{static_cast<int16_t>(coverHeight * 2 / 3), static_cast<int16_t>(coverHeight)};
+  grid.rowHeight = static_cast<int16_t>(rowHeight);
+  grid.gap = grid.rowGap = GAP;
+  grid.titleText = screen.theme().smallText;
+  grid.titleText.maxLines = 1;
+  grid.labelHeight = static_cast<int16_t>(labelHeight);
+  grid.labelGap = LABEL_GAP;
+  grid.scrollIndicator = false;
+  grid.selectionIndicator = fui::CoverGridSelectionIndicator::CoverFrame;
+  grid.cellStyles = screen.theme().listRow;
+  grid.cellStyles.selected.foreground = fui::Paint::solid(fui::Color::Black);
+  grid.cellStyles.selected.border = fui::Paint::solid(fui::Color::Black);
+  grid.cellStyles.active = grid.cellStyles.normal;
+  grid.itemProviderUserData = grid.coverPainterUserData = this;
+  grid.itemProvider = [](const uint16_t entry, void* user) {
+    auto& self = *static_cast<LibraryListActivity*>(user);
+    return fui::coverGridItem(self.winTitles[entry - self.activeNav().top].c_str(), entry);
+  };
+  grid.coverPainter = [](fui::DrawTarget&, const fui::Rect rect, const fui::CoverGridItem&, const uint16_t entry,
+                         void* user) {
+    auto& self = *static_cast<LibraryListActivity*>(user);
+    const size_t cell = entry - self.activeNav().top;
+    return self.gridCovers.paint(rect, cell, self.gridThumbs[cell]);
+  };
+  fui::coverGrid(screen.frame(), body, grid);
 }
 
 void LibraryListActivity::buildRows(UiScreen& screen) {
@@ -997,7 +1166,22 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
                                                fui::Rect{frameRect.x, static_cast<int16_t>(metrics.topPadding),
                                                          frameRect.width, static_cast<int16_t>(metrics.headerHeight)},
                                                header);
+  const int16_t button = header.trailingSize > 0 ? header.trailingSize : static_cast<int16_t>(band.height - 8);
+  const bool showViewSwitch = !degraded && mappedInput.hasTouch();
+  if (showViewSwitch) header.rightReserve = static_cast<int16_t>(button + 4);
   fui::header(screen.frame(), band, header);
+  if (showViewSwitch) {
+    // Left of the header's own two buttons, showing the view it switches to.
+    fui::ButtonProps view;
+    view.icon = fui::bitmapFromIcon(SETTINGS.libraryGridView ? icon_list_view_32 : icon_grid_view_32);
+    view.action = ACTION_VIEW;
+    view.styles = header.trailingStyles;
+    view.minTouchSize = header.minTouchSize;
+    fui::button(screen.frame(),
+                fui::Rect{static_cast<int16_t>(band.right() - 12 - 3 * button - 8),
+                          static_cast<int16_t>(band.y + 4 + header.actionOffsetY), button, button},
+                view);
+  }
 }
 
 void LibraryListActivity::buildScreen(UiScreen& screen) {
@@ -1026,10 +1210,15 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
     screen.centeredText(message);
     return;
   }
-  buildRows(screen);
+  if (gridView()) {
+    buildGrid(screen);
+  } else {
+    buildRows(screen);
+  }
 }
 
-// "12/69 books" at the bottom right: which book is selected, out of how many.
+// "12/69" at the bottom right: which book is selected, out of how many. Only for
+// covers that do not all fit: rows have a scroll bar.
 //
 // NOT a page count. How many rows fit varies with the view (author headings
 // consume band height), so a page total grows and shrinks as you scroll. The
@@ -1037,11 +1226,13 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
 // reader actually has: how far in am I, and how much is left.
 void LibraryListActivity::drawPositionReadout() const {
   const int count = listCount();
-  if (count <= 0) return;
+  const auto& nav = tabNavs[activeTab()];
+  if (count <= 0 || !gridView() || (nav.top == 0 && nav.drawnRows >= count)) return;
 
   char buf[32];
-  const char* positionFormat = groupsCollapsed ? tr(STR_LIBRARY_GROUP_POSITION) : tr(STR_LIBRARY_POSITION);
-  snprintf(buf, sizeof(buf), positionFormat, selectedEntry() + 1, count);
+  // Without a selection, a page of covers counts from its first book.
+  const int entry = cursorHidden() || tabsFocused() ? nav.top : selectedEntry();
+  snprintf(buf, sizeof(buf), "%d/%d", entry + 1, count);
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int width = renderer.getTextWidth(SMALL_FONT_ID, buf);
   // Bottom-right of the viewable area, clear of the bezel and rounded corner.
