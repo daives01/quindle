@@ -124,6 +124,7 @@ class EpubReaderActivity final : public ReaderActivity {
   std::vector<PageLink> currentPageLinks;
   int currentPageLinkMarginLeft = 0;
   int currentPageLinkMarginTop = 0;
+  std::optional<ProgressChangeResult> firstPassage;
   ReturnStack returnStack;  // changed only under RenderLock: the toolbar draws from it
   // Followed links outlive the reader (sleep, home) in links.bin so Back
   // still returns to where one was tapped.
@@ -282,6 +283,9 @@ class EpubReaderActivity final : public ReaderActivity {
                               bool allowFastInitialRefresh)
       : ReaderActivity("EpubReader", renderer, mappedInput, std::move(bookPath), allowFastInitialRefresh) {}
   ~EpubReaderActivity() override;
+
+  // Open at this passage; the saved position becomes the place to return to.
+  void openAt(const ProgressChangeResult& passage) { firstPassage = passage; }
 
   void loop() override;
   void prepareForSleep() override;

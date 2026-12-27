@@ -25,6 +25,7 @@
 
 #include "Branding.h"
 #include "CalendarScreen.h"
+#include "ClippingScreen.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "activities/reader/ReaderUtils.h"
@@ -713,6 +714,9 @@ void SleepActivity::onEnter() {
       }
     case (CrossPointSettings::SLEEP_SCREEN_MODE::CALENDAR):
       if (!calendarscreen::draw(renderer)) return renderDefaultSleepScreen();
+      return renderer.displayBuffer(kSleepClean);
+    case (CrossPointSettings::SLEEP_SCREEN_MODE::CLIPPING):
+      if (!clippingscreen::draw(renderer)) return renderDefaultSleepScreen();
       return renderer.displayBuffer(kSleepClean);
     default:
       return renderDefaultSleepScreen();

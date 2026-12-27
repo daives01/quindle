@@ -2,6 +2,8 @@
 #include <HalStorage.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 namespace {
 using Result = ClippingStore::AddResult;
 Result add(ClippingStore& store, const std::string& text = "one", const char* title = "Chapter") {
@@ -291,4 +293,31 @@ TEST(ClippingStore, MoveRefusesExistingDestinationHistoryAndDeleteCleansSidecars
   EXPECT_FALSE(Storage.exists((path + ".deleted").c_str()));
   EXPECT_FALSE(Storage.exists((path + ".bak").c_str()));
   EXPECT_FALSE(Storage.exists((path + ".tmp").c_str()));
+}
+
+TEST(ClippingStore, ListsEveryBookWithClippings) {
+  fake::reset();
+  EXPECT_TRUE(ClippingStore::books().empty());
+  ClippingStore store;
+  ASSERT_TRUE(store.loadForBook("/b.epub", "B", "Author", "epub"));
+  ASSERT_EQ(add(store), Result::Added);
+  ASSERT_EQ(add(store, "two"), Result::Added);
+  ASSERT_TRUE(store.loadForBook("/a.epub", "", "", "epub"));
+  ASSERT_EQ(add(store), Result::Added);
+  // Emptied, unreadable and leftover files are not books.
+  ASSERT_TRUE(store.loadForBook("/empty.epub", "Empty", "", "epub"));
+  ASSERT_EQ(add(store), Result::Added);
+  ASSERT_TRUE(store.removeClippingAt(0));
+  store.unload();
+  fake::add("/.crosspoint/clippings/epub_1.bin", "c");
+  fake::add("/.crosspoint/clippings/epub_2.bin.bak");
+
+  auto books = ClippingStore::books();
+  std::sort(books.begin(), books.end(), [](const auto& a, const auto& b) { return a.path < b.path; });
+  ASSERT_EQ(books.size(), 2u);
+  EXPECT_EQ(books[0].path, "/a.epub");
+  EXPECT_EQ(books[0].count, 1);
+  EXPECT_EQ(books[1].title, "B");
+  EXPECT_EQ(books[1].author, "Author");
+  EXPECT_EQ(books[1].count, 2);
 }

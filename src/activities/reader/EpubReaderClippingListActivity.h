@@ -8,7 +8,8 @@
 
 class EpubReaderClippingListActivity final : public UiListActivity {
  public:
-  EpubReaderClippingListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  // Without the book on the card, clippings can only be read.
+  EpubReaderClippingListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool hasBook = true);
 
   void onEnter() override;
   void render(RenderLock&&) override;
@@ -38,4 +39,5 @@ class EpubReaderClippingListActivity final : public UiListActivity {
   OptionPopup confirmPopup;
   bool confirmingDelete = false;
   bool initialListRender = true;
+  const bool hasBook;
 };

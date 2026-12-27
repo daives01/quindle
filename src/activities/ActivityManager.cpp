@@ -29,6 +29,7 @@
 #include "network/UsbDriveActivity.h"
 #include "news/NewsActivity.h"
 #include "puzzles/AppsActivity.h"
+#include "reader/EpubReaderActivity.h"
 #include "reader/ReaderActivity.h"
 #include "reader/RemoteTurnGate.h"
 #include "settings/OpdsServerListActivity.h"
@@ -409,6 +410,16 @@ void ActivityManager::goToReader(std::string path, const bool allowFastInitialRe
   if (activity) {
     replaceActivity(std::move(activity));
   }
+}
+
+void ActivityManager::goToPassage(std::string path, const ProgressChangeResult& passage) {
+  auto activity = makeUniqueNoThrow<EpubReaderActivity>(renderer, mappedInput, std::move(path), false);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: reader activity");
+    return;
+  }
+  activity->openAt(passage);
+  replaceActivity(std::move(activity));
 }
 
 void ActivityManager::goToSleep(bool fromTimeout) {

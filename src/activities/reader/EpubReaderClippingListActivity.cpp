@@ -23,8 +23,9 @@ constexpr int ENTER_DELETE_MODE_MS = 700;
 
 }  // namespace
 
-EpubReaderClippingListActivity::EpubReaderClippingListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-    : UiListActivity("EpubReaderClippings", renderer, mappedInput, /*wantsTouchLongPress=*/true) {}
+EpubReaderClippingListActivity::EpubReaderClippingListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                                               const bool hasBook)
+    : UiListActivity("EpubReaderClippings", renderer, mappedInput, /*wantsTouchLongPress=*/true), hasBook(hasBook) {}
 
 void EpubReaderClippingListActivity::onEnter() {
   UiListActivity::onEnter();
@@ -73,7 +74,7 @@ void EpubReaderClippingListActivity::openSelected() {
   const Clipping* clipping = CLIPPINGS.clippingAt(static_cast<size_t>(nav.selected));
   if (!clipping) return;
   static constexpr StrId OPTIONS[] = {StrId::STR_OPEN, StrId::STR_GO_TO_PASSAGE};
-  const bool anchored = clipping->startOffset != UINT32_MAX && clipping->endOffset != UINT32_MAX;
+  const bool anchored = hasBook && clipping->startOffset != UINT32_MAX && clipping->endOffset != UINT32_MAX;
   confirmPopup.show(StrId::STR_CLIPPINGS, OPTIONS, anchored ? 2 : 1, 0, [this](const int index) {
     if (index == 0) {
       readSelected();

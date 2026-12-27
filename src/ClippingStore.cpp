@@ -88,6 +88,13 @@ bool moveStoreFiles(const std::string& from, const std::string& to, const MovePh
   });
 }
 
+bool readHeader(HalFile& f, uint8_t& version, ClippingBook& book) {
+  return serialization::tryReadPod(f, version) && version >= LEGACY_VERSION && version <= VERSION &&
+         serialization::tryReadPod(f, book.count) && serialization::tryReadString(f, book.title, HEADER_STRING_MAX) &&
+         serialization::tryReadString(f, book.author, HEADER_STRING_MAX) &&
+         serialization::tryReadString(f, book.path, HEADER_STRING_MAX);
+}
+
 struct MoveDirectory {
   HalFile file;
   std::string from;
@@ -441,25 +448,20 @@ bool ClippingStore::readFromFile() {
   }
 
   uint8_t version = 0;
-  uint16_t count = 0;
-  std::string title;
-  std::string author;
-  std::string storedPath;
-  if (!serialization::tryReadPod(f, version) || (version < LEGACY_VERSION || version > VERSION) ||
-      !serialization::tryReadPod(f, count) || !serialization::tryReadString(f, title, HEADER_STRING_MAX) ||
-      !serialization::tryReadString(f, author, HEADER_STRING_MAX) ||
-      !serialization::tryReadString(f, storedPath, HEADER_STRING_MAX)) {
+  ClippingBook book;
+  if (!readHeader(f, version, book)) {
     LOG_ERR("CLIP", "Failed to read clipping header: %s", path.c_str());
     return false;
   }
 
+  const uint16_t count = book.count;
   if (count > CLIPPING_MAX_PER_BOOK) {
     LOG_ERR("CLIP", "Clipping count %u exceeds max, file may be corrupt: %s", count, path.c_str());
     return false;
   }
 
-  if (bookTitle.empty()) bookTitle = std::move(title);
-  if (bookAuthor.empty()) bookAuthor = std::move(author);
+  if (bookTitle.empty()) bookTitle = std::move(book.title);
+  if (bookAuthor.empty()) bookAuthor = std::move(book.author);
   if (!reserveClippings(count)) return false;
   for (uint16_t i = 0; i < count; ++i) {
     Clipping clipping;
@@ -649,6 +651,26 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
     clippingRef(i).textOffset = newTextOffsets[i];
   }
   return true;
+}
+
+std::vector<ClippingBook> ClippingStore::books() {
+  std::vector<ClippingBook> books;
+  HalFile dir = Storage.open(CLIPPINGS_DIR);
+  if (!dir || !dir.isDirectory()) return books;
+  // Store names are "epub_<hash>.bin"; the backups and journals beside them have more after it.
+  char name[48];
+  for (HalFile file = dir.openNextFile(); file; file = dir.openNextFile()) {
+    const size_t length = file.getName(name, sizeof(name));
+    if (file.isDirectory() || length < 4 || length >= sizeof(name) || strcmp(name + length - 4, ".bin") != 0) continue;
+    uint8_t version = 0;
+    ClippingBook book;
+    if (!readHeader(file, version, book)) {
+      LOG_ERR("CLIP", "Skipping unreadable clipping file: %s", name);
+      continue;
+    }
+    if (book.count > 0 && !book.path.empty()) books.push_back(std::move(book));
+  }
+  return books;
 }
 
 bool ClippingStore::deleteForFilePath(const std::string& filePath, const std::string& bookType) {

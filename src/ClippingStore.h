@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #if defined(ARDUINO_ARCH_ESP32)
 #include <sdkconfig.h>
@@ -42,6 +43,14 @@ struct Clipping {
   char chapterTitle[CLIPPING_CHAPTER_TITLE_MAX] = {};
 };
 
+// A book with saved clippings.
+struct ClippingBook {
+  std::string path;
+  std::string title;
+  std::string author;
+  uint16_t count = 0;
+};
+
 class ClippingStore {
  public:
   enum class AddResult : uint8_t {
@@ -75,6 +84,8 @@ class ClippingStore {
   bool readClippingText(size_t index, std::string& out) const;
   bool readClippingText(const Clipping& clipping, std::string& out) const;
 
+  // Every book with clippings, in no particular order.
+  static std::vector<ClippingBook> books();
   static bool deleteForFilePath(const std::string& filePath, const std::string& bookType);
   // Move a book or folder together with its clipping stores and deletion journals.
   static bool moveBook(const std::string& from, const std::string& to);

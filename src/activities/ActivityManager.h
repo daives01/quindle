@@ -16,8 +16,9 @@
 #include "settings/SettingsSection.h"
 #include "util/ScreenshotInfo.h"
 
-class Activity;    // forward declaration
-class RenderLock;  // forward declaration
+class Activity;
+struct ProgressChangeResult;  // forward declaration
+class RenderLock;             // forward declaration
 
 enum class HomeMenuItem { NONE, FILE_BROWSER, LIBRARY, APPS, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU };
 
@@ -107,6 +108,7 @@ class ActivityManager {
   void goToBrowser();
   void goToTab(NavTab tab);
   void goToReader(std::string path, bool allowFastInitialRefresh = false);
+  void goToPassage(std::string path, const ProgressChangeResult& passage);
   void goToSleep(bool fromTimeout = false);
   void goToBoot();
   void goToFullScreenMessage(std::string message, EpdFontFamily::Style style = EpdFontFamily::REGULAR);

@@ -299,6 +299,10 @@ bool EpubReaderActivity::loadBook() {
   if (!CLIPPINGS.loadForBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), "epub")) {
     LOG_ERR("CLIP", "Failed to load clippings for %s", epub->getPath().c_str());
   }
+  if (firstPassage) {
+    jumpTo(*firstPassage);
+    firstPassage.reset();
+  }
   return true;
 }
 
