@@ -7,8 +7,8 @@ ctest --test-dir build/test -R '^(ImageCacheReplayTest|GifFramebufferTest|ImageS
 ```
 
 The tests use the production converters and cache replay on the host, with
-scalar ImageOps. CMake reuses the host AnimatedGIF target and fetches the
-firmware-pinned PNGdec and JPEGDEC sources without patching them.
+scalar ImageOps. CMake reuses the host AnimatedGIF target, applies the firmware
+JPEGDEC patches to a private copy and uses the X4 Pro's PNGdec byte-copy path.
 
 Small encoded fixtures and a synthetic cache exercise sampling, clipping,
 transparency, ordered dithering, RAM/stream replay, and allocation and write

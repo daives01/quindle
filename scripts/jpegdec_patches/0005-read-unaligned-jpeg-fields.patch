@@ -1,0 +1,35 @@
+Subject: [PATCH] fix: load JPEG fields at arbitrary byte offsets
+
+Use fixed-size copies so the compiler can choose an unaligned load on
+targets that support it without assuming the input is word-aligned.
+
+diff --git a/src/JPEGDEC.h b/src/JPEGDEC.h
+--- a/src/JPEGDEC.h
++++ b/src/JPEGDEC.h
+@@ -312,12 +312,19 @@
+ #ifndef MOTOLONG
+-#ifdef ALLOWS_UNALIGNED
++#if defined(ALLOWS_UNALIGNED) && defined(__cplusplus)
+-#define INTELSHORT(p) (*(uint16_t *)p)
+-#define INTELLONG(p) (*(uint32_t *)p)
+-#define MOTOSHORT(p) __builtin_bswap16(*(uint16_t *)p)
++// Markers and entropy data may start at any byte offset.
++template <typename T>
++static inline T jpegRead(const void *p) {
++    T value;
++    memcpy(&value, p, sizeof(value));
++    return value;
++}
++#define INTELSHORT(p) jpegRead<uint16_t>(p)
++#define INTELLONG(p) jpegRead<uint32_t>(p)
++#define MOTOSHORT(p) __builtin_bswap16(jpegRead<uint16_t>(p))
+ #if REGISTER_WIDTH == 64
+-#define MOTOLONG(p) __builtin_bswap64(*(uint64_t *)p)
+-#else
+-#define MOTOLONG(p) __builtin_bswap32(*(uint32_t *)p)
++#define MOTOLONG(p) __builtin_bswap64(jpegRead<uint64_t>(p))
++#else
++#define MOTOLONG(p) __builtin_bswap32(jpegRead<uint32_t>(p))
+ #endif
+ #else
+ // Due to unaligned memory causing an exception, we have to do these macros the slow way

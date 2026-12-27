@@ -1,5 +1,5 @@
 """
-PlatformIO pre-build script: apply CrossPoint's JPEGDEC patches via `git apply`.
+Apply JPEGDEC patches to the firmware and host test builds via `git apply`.
 
 The upstream JPEGDEC pin still has progressive grayscale bugs in
 JPEGDecodeMCU_P, including unsafe MCU_SKIP writes and attempts to consume
@@ -16,13 +16,9 @@ Patches live in `scripts/jpegdec_patches/` as one-commit-per-fix files
 (see the file headers for context). Applied in lexical order.
 """
 
-Import("env")  # noqa: F821 (SCons-injected global)
 import os
 import subprocess
 import sys
-
-
-PATCH_DIR = os.path.join(env["PROJECT_DIR"], "scripts", "jpegdec_patches")  # noqa: F821
 
 
 def patch_jpegdec(env):
@@ -89,4 +85,14 @@ def _git_apply_succeeds(jpeg_dir, patch_path, *, reverse):
     ).returncode == 0
 
 
-patch_jpegdec(env)  # noqa: F821
+if "Import" in globals():
+    Import("env")  # noqa: F821 (SCons-injected global)
+    PATCH_DIR = os.path.join(env["PROJECT_DIR"], "scripts", "jpegdec_patches")  # noqa: F821
+    patch_jpegdec(env)  # noqa: F821
+elif __name__ == "__main__":
+    PATCH_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jpegdec_patches")
+    # The host build patches a private copy without a .git directory.
+    host_dir = os.path.realpath(sys.argv[1])
+    os.environ["GIT_CEILING_DIRECTORIES"] = os.path.dirname(host_dir)
+    for patch_path in _patch_files():
+        _apply_one(host_dir, patch_path)

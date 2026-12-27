@@ -1,4 +1,4 @@
-# Match the firmware decoder pins, but build only their unmodified host sources.
+# Match the firmware decoder pins.
 FetchContent_Declare(pngdec
   GIT_REPOSITORY https://github.com/bitbank2/PNGdec.git
   GIT_TAG 9a9c585fd39d148c5517597b02ce490e0fdb1bb4
@@ -14,14 +14,30 @@ else()
   FetchContent_MakeAvailable(pngdec jpegdec)
 endif()
 
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(jpeg_dir "${CMAKE_CURRENT_BINARY_DIR}/jpegdec")
+file(COPY "${jpegdec_SOURCE_DIR}/src" DESTINATION "${jpeg_dir}")
+execute_process(
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/scripts/patch_jpegdec.py ${jpeg_dir}
+  RESULT_VARIABLE jpeg_patch_result)
+if(NOT jpeg_patch_result EQUAL 0)
+  message(FATAL_ERROR "JPEGDEC host dependency patch failed")
+endif()
+set(jpeg_src "${jpeg_dir}/src")
 set(png_src "${pngdec_SOURCE_DIR}/src")
-set(jpeg_src "${jpegdec_SOURCE_DIR}/src")
+# PNGdec's 64-bit host path copies past the end of short runs. Use the
+# same byte-copy loop the X4 Pro builds for these two C translation units.
+foreach(file IN ITEMS inffast.c inflate.c)
+  file(READ "${png_src}/${file}" code)
+  string(REPLACE "#define ALLOWS_UNALIGNED" "" code "${code}")
+  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${file}" CONTENT "${code}")
+endforeach()
 add_library(image_decoders_host STATIC
   ${png_src}/PNGdec.cpp
   ${png_src}/adler32.c
   ${png_src}/crc32.c
-  ${png_src}/inffast.c
-  ${png_src}/inflate.c
+  ${CMAKE_CURRENT_BINARY_DIR}/inffast.c
+  ${CMAKE_CURRENT_BINARY_DIR}/inflate.c
   ${png_src}/inftrees.c
   ${png_src}/zutil.c
   ${jpeg_src}/JPEGDEC.cpp)
