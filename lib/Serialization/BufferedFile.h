@@ -173,24 +173,10 @@ bool readFields(BufferedFileReader& in, T&... values) {
   return (tryReadPod(in, values) && ...);
 }
 
-template <typename T>
-void readPod(BufferedFileReader& in, T& value) {
-  in.read(&value, sizeof(T));
-}
-
 inline void writeString(BufferedFileWriter& out, const std::string& s) {
   const uint32_t len = s.size();
   writePod(out, len);
   out.write(s.data(), len);
-}
-
-inline void readString(BufferedFileReader& in, std::string& s) {
-  uint32_t len;
-  readPod(in, len);
-  s.resize(len);
-  if (len > 0) {
-    in.read(&s[0], len);
-  }
 }
 
 inline bool tryReadString(BufferedFileReader& in, std::string& s, const size_t maxLength) {
