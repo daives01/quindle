@@ -53,8 +53,9 @@ class LibbyActivity final : public CatalogActivity {
   struct Row {
     std::string title;
     std::string author;
-    std::string due;
+    std::string due;   // or the wait for a hold
     std::string path;  // empty unless the book is on the reader
+    bool hold = false;
   };
 
   void begin(Task next);

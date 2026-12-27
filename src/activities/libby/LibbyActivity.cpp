@@ -166,7 +166,7 @@ void LibbyActivity::startWork(std::function<Status()> work) {
 Status LibbyActivity::refresh() {
   std::vector<libby::Loan> loans;
   if (const Status status = device->libby.sync(loans); !status.ok()) return status;
-  if (!shelf->update(std::move(loans))) return Error::Card;
+  if (!shelf->update(std::move(loans), device->libby.holds())) return Error::Card;
   shelf->adopt(accountReady ? &device->store.account() : nullptr, device->adept);
   return {};
 }
@@ -193,7 +193,7 @@ Status LibbyActivity::link() {
       claiming = true;
       std::vector<libby::Loan> loans;
       if (const Status linked = device->libby.finishLink(loans); !linked.ok()) return linked;
-      if (!shelf->update(std::move(loans))) return Error::Card;
+      if (!shelf->update(std::move(loans), device->libby.holds())) return Error::Card;
       shelf->adopt(accountReady ? &device->store.account() : nullptr, device->adept);
       return {};
     }
@@ -227,6 +227,18 @@ void LibbyActivity::showList() {
     for (const libby::Loan& loan : shelf->loans()) {
       rows.push_back({loan.title, loan.author, dayOf(loan.due), shelf->onReader(loan) ? loan.path : std::string()});
     }
+    // Holds follow the loans. Borrowing one is done in Libby.
+    const size_t firstHold = rows.size();
+    for (const libby::Hold& hold : shelf->holds()) {
+      char wait[32] = "";
+      if (hold.ready) {
+        snprintf(wait, sizeof(wait), "%s", tr(STR_LIBBY_HOLD_READY));
+      } else if (hold.waitDays >= 0) {
+        snprintf(wait, sizeof(wait), hold.waitDays == 1 ? tr(STR_LIBBY_HOLD_DAY) : tr(STR_LIBBY_HOLD_DAYS),
+                 hold.waitDays);
+      }
+      rows.push_back({hold.title, hold.author, wait, {}, true});
+    }
     const fui::BitmapRef ON_READER = fui::bitmapFromIcon(icon_book_open_24);
     const fui::BitmapRef TO_DOWNLOAD = fui::bitmapFromIcon(icon_download_24);
     for (const Row& row : rows) {
@@ -234,7 +246,8 @@ void LibbyActivity::showList() {
       item.label = row.title.c_str();
       item.subtitle = row.author.empty() ? nullptr : row.author.c_str();
       item.value = row.due.empty() ? nullptr : row.due.c_str();
-      item.icon = row.path.empty() ? TO_DOWNLOAD : ON_READER;
+      if (!row.hold) item.icon = row.path.empty() ? TO_DOWNLOAD : ON_READER;
+      if (items.size() == firstHold) item.sectionHeading = tr(STR_LIBBY_HOLDS);
       item.actionValue = static_cast<int16_t>(items.size());
       items.push_back(item);
     }
@@ -244,7 +257,7 @@ void LibbyActivity::showList() {
 }
 
 void LibbyActivity::activateIndex(const int index) {
-  if (state != State::BROWSING || index < 0 || index >= listCount()) return;
+  if (state != State::BROWSING || index < 0 || index >= listCount() || rows[index].hold) return;
   app.clearTapFlash();
   if (!rows[index].path.empty()) return onSelectBook(rows[index].path);
   downloadIndex = index;
@@ -471,7 +484,7 @@ void LibbyActivity::drawFooter() {
   const char* down = "";
   if (state == State::BROWSING) {
     const int selected = nav.selected;
-    if (selected >= 0 && selected < listCount())
+    if (selected >= 0 && selected < listCount() && !rows[selected].hold)
       confirm = rows[selected].path.empty() ? tr(STR_DOWNLOAD) : tr(STR_OPEN);
     up = selected == 0 ? tr(STR_REFRESH) : tr(STR_DIR_UP);
     down = listCount() > 1 ? tr(STR_DIR_DOWN) : "";

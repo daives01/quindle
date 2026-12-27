@@ -42,6 +42,10 @@ bool Shelf::load() {
     loan.path = text(item["path"]);
     if (!loan.id.empty()) loans_.push_back(std::move(loan));
   }
+  holds_.clear();
+  for (const JsonVariantConst item : doc["holds"].as<JsonArrayConst>()) {
+    holds_.push_back({text(item["title"]), text(item["author"]), item["wait"] | -1, item["ready"] | false});
+  }
   return true;
 }
 
@@ -59,19 +63,28 @@ bool Shelf::save() const {
     item["due"] = loan.due;
     if (!loan.path.empty()) item["path"] = loan.path;
   }
+  const JsonArray holds = doc["holds"].to<JsonArray>();
+  for (const Hold& hold : holds_) {
+    const JsonObject item = holds.add<JsonObject>();
+    item["title"] = hold.title;
+    item["author"] = hold.author;
+    item["wait"] = hold.waitDays;
+    item["ready"] = hold.ready;
+  }
   if (doc.overflowed()) return false;
   std::string json;
   serializeJson(doc, json);
   return platform_.files.write(CACHE_PATH, json);
 }
 
-bool Shelf::update(std::vector<Loan> loans) {
+bool Shelf::update(std::vector<Loan> loans, std::vector<Hold> holds) {
   for (Loan& loan : loans) {
     for (const Loan& known : loans_) {
       if (known.id == loan.id && known.card == loan.card) loan.path = known.path;
     }
   }
   loans_ = std::move(loans);
+  holds_ = std::move(holds);
   return save();
 }
 

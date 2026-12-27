@@ -256,7 +256,7 @@ Status LibbyClient::finishLink(std::vector<Loan>& loans) {
   return save() ? Status() : Status(Error::Card);
 }
 
-Status LibbyClient::parseSync(const std::string& json, std::vector<Loan>& loans,
+Status LibbyClient::parseSync(const std::string& json, std::vector<Loan>& loans, std::vector<Hold>& holds,
                               std::vector<std::pair<std::string, std::string>>& cards) {
   JsonDocument filter;
   JsonObject card = filter["cards"].add<JsonObject>();
@@ -269,6 +269,9 @@ Status LibbyClient::parseSync(const std::string& json, std::vector<Loan>& loans,
   JsonObject format = loan["formats"].add<JsonObject>();
   format["id"] = true;
   format["isLockedIn"] = true;
+  JsonObject hold = filter["holds"].add<JsonObject>();
+  for (const char* key : {"title", "firstCreatorName", "estimatedWaitDays", "isAvailable"}) hold[key] = true;
+  hold["type"]["id"] = true;
 
   // With a filter the parser skips over an HTML page without an error. Such a
   // page must not look like an account without cards.
@@ -299,6 +302,19 @@ Status LibbyClient::parseSync(const std::string& json, std::vector<Loan>& loans,
     if (!parseTime(text(item["expireDate"]), entry.due)) entry.due = 0;
     loans.push_back(std::move(entry));
   }
+
+  holds.clear();
+  for (const JsonVariantConst item : doc["holds"].as<JsonArrayConst>()) {
+    if (holds.size() == MAX_LOANS) break;
+    if (!item["type"].isNull() && text(item["type"]["id"]) != "ebook") continue;
+    Hold entry;
+    entry.title = clip(text(item["title"]));
+    if (entry.title.empty()) continue;
+    entry.author = clip(text(item["firstCreatorName"]));
+    entry.ready = item["isAvailable"] | false;
+    entry.waitDays = std::max(-1, item["estimatedWaitDays"] | -1);
+    holds.push_back(std::move(entry));
+  }
   return {};
 }
 
@@ -307,7 +323,7 @@ Status LibbyClient::sync(std::vector<Loan>& loans) {
   if (const Status status = call("GET", base_ + "/chip/sync", "", "application/json", reply); !status.ok()) {
     return status;
   }
-  return parseSync(reply.body, loans, cards_);
+  return parseSync(reply.body, loans, holds_, cards_);
 }
 
 Status LibbyClient::fulfillmentUrl(const Loan& loan, std::string& url) {

@@ -18,7 +18,13 @@ constexpr char SYNC[] = R"({"result":"synchronized",
   {"id":"4","cardId":"9","title":"Audiobook","type":{"id":"audiobook"},"formats":[{"id":"ebook-epub-adobe"}]},
   {"id":"5","cardId":"9","title":"PDF only","formats":[{"id":"ebook-pdf-adobe"}]},
   {"id":"6","cardId":"9","title":"No type","formats":[{"id":"ebook-epub-adobe"}]},
-  {"cardId":"9","title":"No id","formats":[{"id":"ebook-epub-adobe"}]}]})";
+  {"cardId":"9","title":"No id","formats":[{"id":"ebook-epub-adobe"}]}],
+ "holds":[
+  {"id":"7","title":"Waiting","firstCreatorName":"B. Writer","estimatedWaitDays":14,"isAvailable":false,
+   "type":{"id":"ebook"}},
+  {"id":"8","title":"Here","isAvailable":true,"type":{"id":"ebook"}},
+  {"id":"9","title":"Spoken","type":{"id":"audiobook"}},
+  {"id":"10"}]})";
 
 const std::string* header(const Request& request, const std::string& name) {
   for (const auto& [key, value] : request.headers) {
@@ -40,8 +46,9 @@ struct LibbyTest : testing::Test {
 
 TEST_F(LibbyTest, KeepsOnlyReadableLoans) {
   std::vector<Loan> loans;
+  std::vector<Hold> holds;
   std::vector<std::pair<std::string, std::string>> cards;
-  ASSERT_TRUE(LibbyClient::parseSync(SYNC, loans, cards).ok());
+  ASSERT_TRUE(LibbyClient::parseSync(SYNC, loans, holds, cards).ok());
   ASSERT_EQ(loans.size(), 3u);
   EXPECT_EQ(loans[0].format, "ebook-epub-open");
   EXPECT_EQ(loans[0].author, "A. Writer");
@@ -52,14 +59,23 @@ TEST_F(LibbyTest, KeepsOnlyReadableLoans) {
   EXPECT_EQ(loans[1].due, 0);
   EXPECT_EQ(loans[2].title, "No type");
   EXPECT_EQ(cards[0].second, "City Library");
+  ASSERT_EQ(holds.size(), 2u);
+  EXPECT_EQ(holds[0].title, "Waiting");
+  EXPECT_EQ(holds[0].author, "B. Writer");
+  EXPECT_EQ(holds[0].waitDays, 14);
+  EXPECT_FALSE(holds[0].ready);
+  EXPECT_EQ(holds[1].waitDays, -1);
+  EXPECT_TRUE(holds[1].ready);
 }
 
 TEST_F(LibbyTest, RejectsBadSync) {
   std::vector<Loan> loans;
+  std::vector<Hold> holds;
   std::vector<std::pair<std::string, std::string>> cards;
-  EXPECT_EQ(LibbyClient::parseSync("<html>", loans, cards).error, Error::Reply);
-  EXPECT_EQ(LibbyClient::parseSync(R"({"cards":[{"advantageKey":"x"}],"loans":[)", loans, cards).error, Error::Reply);
-  EXPECT_EQ(LibbyClient::parseSync(R"({"cards":[]})", loans, cards).error, Error::NotLinked);
+  EXPECT_EQ(LibbyClient::parseSync("<html>", loans, holds, cards).error, Error::Reply);
+  EXPECT_EQ(LibbyClient::parseSync(R"({"cards":[{"advantageKey":"x"}],"loans":[)", loans, holds, cards).error,
+            Error::Reply);
+  EXPECT_EQ(LibbyClient::parseSync(R"({"cards":[]})", loans, holds, cards).error, Error::NotLinked);
 }
 
 TEST_F(LibbyTest, AcceptLanguage) {

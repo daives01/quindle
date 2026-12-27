@@ -20,6 +20,13 @@ struct Loan {
   bool isOpenFormat() const { return format == "ebook-epub-open"; }
 };
 
+struct Hold {
+  std::string title;
+  std::string author;
+  int waitDays = -1;  // Libby's estimate, -1 when unknown
+  bool ready = false;
+};
+
 // The session file, shared with the Libby plugin.
 inline constexpr char LIBBY_SESSION_PATH[] = "/.crosspoint/libby.json";
 
@@ -37,13 +44,15 @@ class LibbyClient {
   Status pollLink(const std::string& code, bool& entered);
   Status finishLink(std::vector<Loan>& loans);
 
+  // Also updates holds().
   Status sync(std::vector<Loan>& loans);
+  const std::vector<Hold>& holds() const { return holds_; }
   // The short-lived address of the book or its ACSM file.
   Status fulfillmentUrl(const Loan& loan, std::string& url);
   Status fetchAcsm(const Loan& loan, std::string& acsm);
 
-  // Reads the loans from a sync reply. For tests.
-  static Status parseSync(const std::string& json, std::vector<Loan>& loans,
+  // Reads a sync reply. For tests.
+  static Status parseSync(const std::string& json, std::vector<Loan>& loans, std::vector<Hold>& holds,
                           std::vector<std::pair<std::string, std::string>>& cards);
   static std::string acceptLanguage(const std::string& identity, const std::string& chipId);
 
@@ -59,7 +68,8 @@ class LibbyClient {
   std::string chipId_;
   std::string blessing_;
   std::vector<std::pair<std::string, std::string>> cards_;  // name, library
-  bool persist_ = true;                                     // false while linking, until the new session is good
+  std::vector<Hold> holds_;
+  bool persist_ = true;  // false while linking, until the new session is good
 };
 
 }  // namespace libby

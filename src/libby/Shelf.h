@@ -19,10 +19,12 @@ class Shelf {
 
   const std::vector<Loan>& loans() const { return loans_; }
 
+  const std::vector<Hold>& holds() const { return holds_; }
+
   // The list from the last refresh. False when there is none.
   bool load();
-  // Takes a fresh list, keeping the known files. False if it could not be saved.
-  bool update(std::vector<Loan> loans);
+  // Takes fresh lists, keeping the known files. False if it could not be saved.
+  bool update(std::vector<Loan> loans, std::vector<Hold> holds = {});
 
   // True when the loan's book is on the card and opens until about its due date.
   bool onReader(const Loan& loan) const;
@@ -41,6 +43,7 @@ class Shelf {
   Platform& platform_;
   std::string folder_;
   std::vector<Loan> loans_;
+  std::vector<Hold> holds_;
 };
 
 }  // namespace libby

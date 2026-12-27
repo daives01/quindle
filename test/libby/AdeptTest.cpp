@@ -375,6 +375,15 @@ TEST_F(ShelfTest, SavesOnlyTheEncryptedBookItsLicenseAndWrappedKey) {
   EXPECT_TRUE(restarted.onReader(restarted.loans()[0]));
 }
 
+TEST_F(ShelfTest, KeepsHoldsAcrossARestart) {
+  ASSERT_TRUE(shelf.update({}, {{"Waiting", "B. Writer", 14, false}, {"Here", "", -1, true}}));
+  Shelf restarted(world.platform, "/Books");
+  ASSERT_TRUE(restarted.load());
+  ASSERT_EQ(restarted.holds().size(), 2u);
+  EXPECT_EQ(restarted.holds()[0].waitDays, 14);
+  EXPECT_TRUE(restarted.holds()[1].ready);
+}
+
 TEST_F(ShelfTest, SignsInToTheDistributorAgainOnce) {
   refuseOnce("E_ADEPT_DISTRIBUTOR_AUTH https://x");
   ASSERT_TRUE(download().ok());
