@@ -82,6 +82,7 @@ TEST(LibraryBookFileTest, RejectsFirmwareWrittenTextFiles) {
 
 TEST(LibraryBookFileTest, RejectsSystemFoldersWithoutHidingOrdinaryTextBooks) {
   EXPECT_FALSE(isLibraryBookFile("/XTCache/fontPos.txt"));
+  EXPECT_FALSE(isLibraryBookFile("/XTData/ime/notices/zh-Hans/1/NOTICE.txt"));
   EXPECT_FALSE(isLibraryBookFile("/Backup/XTCache/epub/book/language.txt"));
   EXPECT_FALSE(isLibraryBookFile("/System Volume Information/notes.txt"));
   EXPECT_TRUE(isLibraryBookFile("/fontPos.txt"));
@@ -91,6 +92,7 @@ TEST(LibraryBookFileTest, RejectsSystemFoldersWithoutHidingOrdinaryTextBooks) {
 
 TEST_F(LibraryBuilderTest, SkipsSystemFolderContents) {
   fake::add("/XTCache/fontPos.txt");
+  fake::add("/XTData/ime/notices/zh-Hans/1/NOTICE.txt");
   fake::add("/XTCache/epub/book/language.txt");
   fake::add("/System Volume Information/notes.txt");
   fake::add("/fontPos.txt");
