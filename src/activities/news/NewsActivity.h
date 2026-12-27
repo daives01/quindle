@@ -51,6 +51,7 @@ class NewsActivity final : public UiTabListActivity {
   bool showsFeeds() const { return tab == FEEDS && openFeed == 0; }
   void showTab(int index);
   void rebuild();
+  void saveAndRebuild();
   void openArticle(uint32_t id);
   void articleMenu(uint32_t id);
   void feedMenu(uint32_t id);
@@ -81,6 +82,7 @@ class NewsActivity final : public UiTabListActivity {
   news::Sync::Result result = news::Sync::Result::Ok;
   std::string status;
   int shownPosition = -1;
+  size_t refreshCount = 0;
 
   BackgroundTask worker;  // last: it stops before anything it uses goes away
 };

@@ -43,9 +43,11 @@ bool saveArticle(const SavedArticle& article, const FeedItem& item, const std::s
   const bool saved =
       writeArticleEpub({item.title, source, byline(item), articleBody(item.html)}, article.id,
                        [&](const void* data, const size_t length) { return file.write(data, length) == length; });
-  file.close();
-  if (!saved) Storage.remove(path.c_str());
-  return saved;
+  if (!file.close() || !saved) {
+    Storage.remove(path.c_str());
+    return false;
+  }
+  return true;
 }
 
 }  // namespace

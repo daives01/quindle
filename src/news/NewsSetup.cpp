@@ -10,6 +10,10 @@ void Setup::describe(JsonDocument& doc) const {
     doc["busy"] = true;
     return;
   }
+  if (!store.available()) {
+    doc["error"] = "Could not read the news list";
+    return;
+  }
   const JsonArray feeds = doc["feeds"].to<JsonArray>();
   for (const Feed& feed : store.feeds) {
     const JsonObject to = feeds.add<JsonObject>();
@@ -41,7 +45,7 @@ void Setup::describe(JsonDocument& doc) const {
 }
 
 bool Setup::change(const JsonDocument& request) {
-  if (worker.running()) return false;
+  if (worker.running() || !store.available()) return false;
   result = Sync::Result::Ok;
   choices.clear();
   if (request["import"].is<JsonArrayConst>()) return import(request["import"]);

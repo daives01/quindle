@@ -15,15 +15,17 @@ namespace news {
 namespace {
 
 constexpr char INDEX[] = "/.crosspoint/news/news.json";
+constexpr size_t MAX_INDEX_BYTES = 1024 * 1024;
 
-void removeFile(const SavedArticle& article) {
-  const std::string path = article.path();
-  if (Storage.exists(path.c_str()) && !removeBookFile(path)) LOG_ERR("NEWS", "Could not remove %s", path.c_str());
+std::string articlePath(const uint32_t id) {
+  char name[sizeof(FOLDER) + 16];
+  snprintf(name, sizeof(name), "%s/%08lx.epub", FOLDER, static_cast<unsigned long>(id));
+  return name;
 }
 
 }  // namespace
 
-bool isArticle(const std::string& path) {
+bool isArticle(const std::string_view path) {
   return path.compare(0, sizeof(FOLDER) - 1, FOLDER) == 0 && path.size() > sizeof(FOLDER) &&
          path[sizeof(FOLDER) - 1] == '/';
 }
@@ -33,17 +35,19 @@ uint32_t hashOf(const std::string& text, uint32_t hash) {
   return hash ? hash : 1;
 }
 
-std::string SavedArticle::path() const {
-  char name[sizeof(FOLDER) + 16];
-  snprintf(name, sizeof(name), "%s/%08lx.epub", FOLDER, static_cast<unsigned long>(id));
-  return name;
-}
+std::string SavedArticle::path() const { return articlePath(id); }
 
 void Store::load() {
+  loaded = false;
+  removed.clear();
   feeds.clear();
   articles.clear();
   JsonDocument doc;
-  if (!PersistableStoreBase::readDocFromFile(INDEX, doc)) return;
+  if (!PersistableStoreBase::readDocFromFile(INDEX, doc, MAX_INDEX_BYTES)) {
+    loaded = !Storage.exists(INDEX) && !Storage.exists((std::string(INDEX) + ".bak").c_str());
+    return;
+  }
+  if (!doc["feeds"].is<JsonArrayConst>() || !doc["articles"].is<JsonArrayConst>()) return;
   for (JsonObjectConst from : doc["feeds"].as<JsonArrayConst>()) {
     Feed feed;
     feed.id = from["id"] | 0u;
@@ -69,9 +73,25 @@ void Store::load() {
     article.starred = from["star"] | false;
     if (article.id != 0 && feed(article.feed)) articles.push_back(std::move(article));
   }
+  loaded = true;
 }
 
-bool Store::save() const {
+bool Store::save() {
+  if (!loaded) return false;
+  if (!writeIndex()) {
+    load();
+    return false;
+  }
+  // A failed index write must leave every article in the previous list readable.
+  for (const uint32_t id : removed) {
+    const std::string path = articlePath(id);
+    if (Storage.exists(path.c_str()) && !removeBookFile(path)) LOG_ERR("NEWS", "Could not remove %s", path.c_str());
+  }
+  removed.clear();
+  return true;
+}
+
+bool Store::writeIndex() const {
   JsonDocument doc;
   const JsonArray toFeeds = doc["feeds"].to<JsonArray>();
   for (const Feed& feed : feeds) {
@@ -94,13 +114,9 @@ bool Store::save() const {
     if (article.read) to["read"] = true;
     if (article.starred) to["star"] = true;
   }
-  if (doc.overflowed()) {
-    LOG_ERR("NEWS", "Out of memory saving the article list");
-    return false;
-  }
   Storage.mkdir("/.crosspoint");
   Storage.mkdir(FOLDER);
-  return PersistableStoreBase::writeDocToFile(INDEX, doc);
+  return PersistableStoreBase::writeDocToFile(INDEX, doc, MAX_INDEX_BYTES);
 }
 
 Feed* Store::feed(const uint32_t id) {
@@ -114,9 +130,9 @@ SavedArticle* Store::article(const uint32_t id) {
 }
 
 void Store::removeFeed(const uint32_t id) {
-  std::erase_if(articles, [id](const SavedArticle& article) {
+  std::erase_if(articles, [this, id](const SavedArticle& article) {
     if (article.feed != id) return false;
-    removeFile(article);
+    removed.push_back(article.id);
     return true;
   });
   std::erase_if(feeds, [id](const Feed& feed) { return feed.id == id; });
@@ -128,7 +144,7 @@ void Store::prune(const uint32_t feed, const size_t limit) {
   size_t kept = 0;
   std::erase_if(articles, [&](const SavedArticle& article) {
     if (article.feed != feed || article.starred || ++kept <= limit) return false;
-    removeFile(article);
+    removed.push_back(article.id);
     return true;
   });
 }

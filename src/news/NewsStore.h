@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace news {
@@ -9,7 +10,7 @@ namespace news {
 inline constexpr char FOLDER[] = "/.crosspoint/news";
 
 // True for articles saved by News. The reader keeps them out of the recent books.
-bool isArticle(const std::string& path);
+bool isArticle(std::string_view path);
 
 struct Feed {
   uint32_t id = 0;
@@ -38,7 +39,9 @@ class Store {
   std::vector<SavedArticle> articles;  // newest first
 
   void load();
-  bool save() const;
+  bool available() const { return loaded; }
+  // On failure reloads the previous index. Callers must discard pointers into the store.
+  bool save();
 
   Feed* feed(uint32_t id);
   SavedArticle* article(uint32_t id);
@@ -47,6 +50,11 @@ class Store {
   // Sorts, then drops the oldest unstarred articles over the limit of each feed.
   void prune(uint32_t feed, size_t limit);
   int unread(uint32_t feed) const;
+
+ private:
+  bool writeIndex() const;
+  bool loaded = false;
+  std::vector<uint32_t> removed;
 };
 
 uint32_t hashOf(const std::string& text, uint32_t seed = 2166136261u);

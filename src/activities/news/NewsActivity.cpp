@@ -111,6 +111,11 @@ void NewsActivity::rebuild() {
   closeRouting();
   rows.clear();
   items.clear();
+  if (!store.available()) {
+    status = tr(STR_FILE_OPEN_FAILED);
+    requestUpdate();
+    return;
+  }
   if (showsFeeds()) {
     for (const news::Feed& feed : store.feeds) {
       const int unread = store.unread(feed.id);
@@ -144,6 +149,12 @@ void NewsActivity::rebuild() {
   requestUpdate();
 }
 
+void NewsActivity::saveAndRebuild() {
+  const bool saved = store.save();
+  rebuild();
+  if (!saved) message(StrId::STR_CARD_WRITE_ERROR, false);
+}
+
 void NewsActivity::activateIndex(const int index) {
   if (index < 0 || index >= listCount()) return;
   app.clearTapFlash();
@@ -162,12 +173,21 @@ void NewsActivity::activateIndex(const int index) {
 void NewsActivity::openArticle(const uint32_t id) {
   news::SavedArticle* article = store.article(id);
   if (!article) return;
-  if (!article->read) {
-    article->read = true;
-    store.save();
-  }
   lastPlace = {tab, openFeed, activeNav().top};
-  onSelectBook(article->path());
+  const std::string path = article->path();
+  if (!article->read) {
+    RenderLock lock(*this);
+    article->read = true;
+    if (!store.save()) {
+      rebuild();
+      popup.showConfirm("", "", tr(STR_CARD_WRITE_ERROR), tr(STR_OPEN), tr(STR_CANCEL), true, [this, path](bool open) {
+        if (open) onSelectBook(path);
+      });
+      requestUpdate();
+      return;
+    }
+  }
+  onSelectBook(path);
 }
 
 void NewsActivity::onRowLongPress(const int index) {
@@ -189,11 +209,10 @@ void NewsActivity::articleMenu(const uint32_t id) {
   popup.show("", article->title.c_str(), options, 2, 0, [this, id](const int choice) {
     news::SavedArticle* chosen = store.article(id);
     if (!chosen) return;
+    RenderLock lock(*this);
     bool& flag = choice == 0 ? chosen->starred : chosen->read;
     flag = !flag;
-    store.save();
-    RenderLock lock(*this);
-    rebuild();
+    saveAndRebuild();
   });
   requestUpdate();
 }
@@ -205,10 +224,9 @@ void NewsActivity::feedMenu(const uint32_t id) {
   popup.show("", feed->title.c_str(), options, 3, 0, [this, id](const int choice) {
     if (choice == 1) return renameFeed(id);
     if (choice == 2) return removeFeed(id);
-    for (news::SavedArticle& article : store.articles) article.read = article.read || article.feed == id;
-    store.save();
     RenderLock lock(*this);
-    rebuild();
+    for (news::SavedArticle& article : store.articles) article.read = article.read || article.feed == id;
+    saveAndRebuild();
   });
   requestUpdate();
 }
@@ -222,10 +240,9 @@ void NewsActivity::renameFeed(const uint32_t id) {
     if (answer.isCancelled || !feed) return;
     const std::string& name = std::get<KeyboardResult>(answer.data).text;
     if (name.empty()) return;
-    feed->title = name;
-    store.save();
     RenderLock lock(*this);
-    rebuild();
+    feed->title = name;
+    saveAndRebuild();
   });
 }
 
@@ -235,8 +252,7 @@ void NewsActivity::removeFeed(const uint32_t id) {
                       if (!remove) return;
                       RenderLock lock(*this);
                       store.removeFeed(id);
-                      store.save();
-                      rebuild();
+                      saveAndRebuild();
                     });
   requestUpdate();
 }
@@ -278,11 +294,14 @@ void NewsActivity::message(const StrId text, const bool canEdit) {
 }
 
 void NewsActivity::begin(const Job next) {
-  if (worker.running() || (next == Job::Refresh && store.feeds.empty())) return;
-  job = next;
-  if (wifiConnected()) return startWork();
+  if (worker.running() || !store.available() || (next == Job::Refresh && store.feeds.empty())) return;
+  if (wifiConnected()) {
+    job = next;
+    return startWork();
+  }
   auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput);
-  if (!wifi) return LOG_ERR("NEWS", "OOM: Wi-Fi selection");
+  if (!wifi) return message(StrId::STR_MEMORY_ERROR, false);
+  job = next;
   startActivityForResult(std::move(wifi), [this](const ActivityResult& answer) {
     if (!answer.isCancelled) startWork();
   });
@@ -295,11 +314,15 @@ void NewsActivity::startWork() {
     if (auto* fonts = renderer.getFontCacheManager()) fonts->releaseSdFontCaches();
     status = tr(STR_LOADING);
     shownPosition = -1;
+    refreshCount = store.feeds.size();
   }
   const bool started =
       worker.start([this] { result = job == Job::Refresh ? sync.refresh() : sync.add(typed, choices); });
   if (!started) {
+    RenderLock lock(*this);
     job = Job::None;
+    status.clear();
+    rebuild();
     return message(StrId::STR_MEMORY_ERROR, false);
   }
   requestUpdate();
@@ -309,7 +332,7 @@ void NewsActivity::updateStatus() {
   if (job != Job::Refresh || shownPosition == sync.position() || worker.cancelled()) return;
   shownPosition = sync.position();
   RenderLock lock(*this);
-  status = std::to_string(shownPosition + 1) + "/" + std::to_string(store.feeds.size());
+  status = std::to_string(shownPosition + 1) + "/" + std::to_string(refreshCount);
   requestUpdate();
 }
 
