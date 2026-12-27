@@ -162,6 +162,25 @@ class BitmapPackedRowTest : public ::testing::Test {
   }
 };
 
+TEST_F(BitmapPackedRowTest, RejectsInvalidDimensionsAndIncompletePalettes) {
+  auto bytes = image(2, 8, 2, true, {0, 85, 170, 255});
+  Bitmap bitmap(file);
+  bytes[25] = 0x80;
+  bytes[22] = bytes[23] = bytes[24] = 0;
+  save(bytes);
+  EXPECT_EQ(bitmap.parseHeaders(), BmpReaderError::BadDimensions);
+
+  bytes = image(2, 8, 2, true, {0, 85, 170, 255});
+  bytes[10] = 54;  // pixel data would overlap the palette
+  save(bytes);
+  EXPECT_EQ(bitmap.parseHeaders(), BmpReaderError::FileInvalid);
+
+  bytes[10] = 70;
+  bytes.resize(69);
+  save(bytes);
+  EXPECT_EQ(bitmap.parseHeaders(), BmpReaderError::FileInvalid);
+}
+
 #ifdef BMP_ROW_TEST_FULL
 TEST_F(BitmapPackedRowTest, EveryByteAndPaletteLevelMapping) {
   for (bool dithering : {false, true}) {
