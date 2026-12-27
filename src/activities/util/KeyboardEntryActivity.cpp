@@ -549,6 +549,7 @@ fui::Rect KeyboardEntryActivity::keyboardRect() const {
 }
 
 void KeyboardEntryActivity::loop() {
+  std::lock_guard<std::mutex> textLock(textMutex);
   int tx = 0;
   int ty = 0;
 
@@ -589,9 +590,7 @@ void KeyboardEntryActivity::loop() {
       }
       return;
     }
-    if (result.activeChanged) {
-      requestUpdate();
-    }
+    // Do not redraw for activeChanged: a refresh for the pressed key would delay the letter.
     if (pressedDown || tapped) {
       return;
     }
@@ -741,8 +740,7 @@ void KeyboardEntryActivity::loop() {
   }
 
   if (hintVisible && !cursorMode && millis() - hintShowTime > 4000) {
-    hintVisible = false;
-    requestUpdate();
+    hintVisible = false;  // drawn only in cursor mode, so nothing to repaint
   }
 }
 
@@ -760,7 +758,14 @@ void KeyboardEntryActivity::render(RenderLock&&) {
                           metrics.verticalSpacing * 4 + metrics.keyboardVerticalOffset;
   int inputHeight = 0;
 
-  std::string displayText = displayTextForCurrentState();
+  std::string text, displayText;
+  size_t cursorPos;
+  {
+    std::lock_guard<std::mutex> textLock(textMutex);
+    text = this->text;
+    cursorPos = this->cursorPos;
+    displayText = displayTextForCurrentState();
+  }
 
   const bool isPassword = (inputType == InputType::Password);
   // Field text/cursor share the bezel-safe content box the underline and
@@ -1012,6 +1017,9 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   props.labelText.font = layoutId == fui::KeyboardLayoutId::ArabicAr && !symbols ? fui::GfxRendererTarget::FONT_SMALL
                                                                                  : fui::GfxRendererTarget::FONT_BODY;
   props.altText.font = fui::GfxRendererTarget::FONT_SMALL;
+  // A key held while an earlier letter is drawn stays plain.
+  props.keyStyles = fui::defaultKeyStyles();
+  props.keyStyles.active = props.keyStyles.normal;
   props.gap = props.rowGap = static_cast<int16_t>(keyboardGap(metrics));
   if (urlPanel) props.uniformKeyWidth = false;  // Shortcut rows stretch independently.
   if (!mappedInput.hasTouch()) props.background = fui::Paint::none();

@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -35,6 +36,8 @@ class KeyboardEntryActivity : public Activity {
 
  private:
   std::string title;
+  // Typing goes on while a frame is drawn: loop() holds this, render() copies the text under it.
+  std::mutex textMutex;
   std::string text;
   size_t maxLength;
   InputType inputType;
