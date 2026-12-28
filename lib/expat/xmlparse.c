@@ -3034,6 +3034,13 @@ static enum XML_Error doContent(XML_Parser parser, int startTagLevel, const ENCO
            if yes, check that the entity exists, and that it is internal,
            otherwise call the skipped entity or default handler.
         */
+#if XML_GE == 0
+        /* EPUB text handlers recognize HTML names without loading a DTD. */
+        if (!entity && parser->m_defaultHandler) {
+          reportDefault(parser, enc, s, next);
+          break;
+        }
+#endif
         if (!dtd->hasParamEntityRefs || dtd->standalone) {
           if (!entity)
             return XML_ERROR_UNDEFINED_ENTITY;

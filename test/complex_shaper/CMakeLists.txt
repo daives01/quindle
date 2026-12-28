@@ -1,8 +1,8 @@
 add_executable(ComplexShaperTest
   ComplexShaperTest.cpp
   ${REPO_ROOT}/lib/EpdFont/ComplexShaper.cpp
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
-  ${OT_SHAPER_SOURCES}
+  $<TARGET_OBJECTS:test_utf8>
+  $<TARGET_OBJECTS:test_shaper>
 )
 
 target_include_directories(ComplexShaperTest PRIVATE

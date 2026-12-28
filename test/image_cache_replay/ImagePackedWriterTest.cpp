@@ -37,15 +37,16 @@ class ImagePackedWriterTest : public ImageTest {
     return bytes;
   }
 
-  glyphBitmap::Target target() const {
-    const bool inverted = renderer.orientation == GfxRenderer::PortraitInverted;
+  glyphBitmap::Target target() {
+    DirectPixelWriter pixels;
+    pixels.init(renderer);
     return {renderer.target,
             renderer.physicalWidth,
             renderer.getDisplayWidthBytes(),
             renderer.originY,
             renderer.rows,
-            {inverted ? renderer.physicalWidth - 1 : 0, inverted ? config.x : renderer.physicalHeight - 1 - config.x, 0,
-             inverted ? 1 : -1, inverted ? -1 : 1, 0}};
+            {pixels.phyXBase + config.x * pixels.phyXStepX, pixels.phyYBase + config.x * pixels.phyYStepX,
+             pixels.phyXStepX, pixels.phyYStepX, pixels.phyXStepY, pixels.phyYStepY}};
   }
 
   glyphBitmap::Plane plane() const {
@@ -84,8 +85,9 @@ class ImagePackedWriterTest : public ImageTest {
     {
       imagePacked::Writer writer(target(), width, first, end, top, bottom, plane(), renderer.absolute, transparent,
                                  true);
-      bool hasColumns = false;
-      for (int x = first; x < end; ++x) {
+      const bool landscape = target().frame.dxX != 0;
+      bool hasColumns = landscape && config.x + end > 0;
+      for (int x = first; x < end && !landscape; ++x) {
         const int physicalY = renderer.orientation == GfxRenderer::PortraitInverted
                                   ? config.x + x
                                   : renderer.physicalHeight - 1 - config.x - x;
@@ -136,9 +138,10 @@ class ImagePackedWriterTest : public ImageTest {
 
 TEST_F(ImagePackedWriterTest, BmpRowsMatchScalarAcrossOrdersPlanesTransparencyAndClipping) {
   config.maxHeight = BMP_HEIGHT;
-  for (int width : {1, 7, 9, 17}) {
+  for (int width : {1, 7, 9, 17, 37}) {
     config.maxWidth = width;
-    for (const auto orientation : {GfxRenderer::Portrait, GfxRenderer::PortraitInverted}) {
+    for (const auto orientation : {GfxRenderer::Portrait, GfxRenderer::PortraitInverted,
+                                   GfxRenderer::LandscapeClockwise, GfxRenderer::LandscapeCounterClockwise}) {
       renderer.orientation = orientation;
       for (int x : {-2, 5}) {
         config.x = x;

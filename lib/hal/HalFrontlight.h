@@ -10,6 +10,11 @@ class HalFrontlight {
 
   void begin(uint8_t brightness, uint8_t warmth, bool on);
 
+  void prepareForDeepSleep() {
+    manager.prepareForDeepSleep();
+    lit = false;
+  }
+
   bool present() const { return manager.present(); }
   bool hasColorTemperature() const { return manager.hasColorTemperature(); }
 

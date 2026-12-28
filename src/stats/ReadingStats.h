@@ -2,10 +2,8 @@
 
 #include <array>
 #include <cstdint>
-#include <map>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace stats {
 
@@ -35,8 +33,8 @@ class ReadingStats {
   uint32_t secondsThisWeek() const;
   // Days in a row with some reading. A day without reading yet does not end it.
   int streak() const;
-  // Books read to the end, latest last.
-  const std::vector<std::string>& finished() const { return finishedTitles; }
+  size_t finishedCount() const { return finished; }
+  bool limited() const { return overflow; }
   // The book read last, and the time left in it at the pace so far; 0 when unknown.
   const std::string& currentTitle() const { return lastTitle; }
   const std::string& currentPath() const { return lastPath; }
@@ -44,6 +42,7 @@ class ReadingStats {
 
  private:
   struct Book {
+    uint64_t hash = 0;
     uint32_t seconds = 0;   // spent moving forward
     uint32_t progress = 0;  // made in that time
     bool finished = false;
@@ -57,11 +56,15 @@ class ReadingStats {
   int runLength = 0;
   uint32_t runDaySeconds = 0;
   int64_t runDay = -1;
-  std::map<std::string, Book> books;
+  // ReadingStats is allocated fallibly off the task stack. Leave headroom for probing.
+  std::array<Book, 4096> books{};
+  size_t tracked = 0;
+  size_t current = 0;
+  size_t finished = 0;
+  bool overflow = false;
   std::string lastPath;
   std::string lastTitle;
   uint16_t at = 0;
-  std::vector<std::string> finishedTitles;
 };
 
 }  // namespace stats

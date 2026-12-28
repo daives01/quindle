@@ -1,7 +1,9 @@
 #include "ImageBlock.h"
 
 #include <FontCacheManager.h>
+#include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalMemory.h>
 #include <ImageOpsConfig.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -17,6 +19,7 @@
 
 #if CROSSPOINT_ACCELERATED_IMAGES
 #include <ImagePackedBand.h>
+#include <ImagePackedWriter.h>
 
 #include "Epub/converters/PortraitImageWriter.h"
 #endif
@@ -31,10 +34,12 @@ ImageBlock::ImageBlock(const std::string& imagePath, const std::string& srcPath,
 
 void* ImageBlock::extractCtx = nullptr;
 ImageBlock::ExtractFn ImageBlock::extractFn = nullptr;
+ImageBlock::LoadFn ImageBlock::loadFn = nullptr;
 
-void ImageBlock::setExtractor(void* ctx, ExtractFn fn) {
+void ImageBlock::setExtractor(void* ctx, ExtractFn fn, LoadFn load) {
   extractCtx = ctx;
   extractFn = fn;
+  loadFn = load;
 }
 
 namespace {
@@ -70,6 +75,7 @@ bool readValidCacheHeader(HalFile& cacheFile, const int expectedWidth, const int
 constexpr size_t MAX_RENDER_IMAGE_FAILURES = 16;
 uint64_t failedImageHashes[MAX_RENDER_IMAGE_FAILURES];
 size_t failedImageCount = 0;
+bool cacheOnly = false;
 
 uint64_t imagePathHash(const std::string& path) {
   uint64_t hash = 14695981039346656037ull;
@@ -100,26 +106,25 @@ void rememberImageFailure(const std::string& path) {
 // Column clipping cannot reduce the SD traffic: the row stride (~100 B) is
 // smaller than an SD sector, so every sector is touched regardless of the band
 // window. Instead the first pass loads the payload into RAM and later passes
-// render from it. Chunked allocation because a single full-image block (up to
-// 96 KB) rarely fits the fragmented mid-render heap; each chunk is heap-gated
-// and any failure falls back to the streaming path unchanged. The reader
+// render from it. The chunks are in PSRAM; without room there every pass
+// streams from the card. The reader
 // releases the slot when the page render completes, so nothing stays resident
 // across page turns.
 constexpr size_t PXC_CHUNK_SHIFT = 14;  // 16 KB chunks
 constexpr size_t PXC_CHUNK_SIZE = 1u << PXC_CHUNK_SHIFT;
 constexpr size_t PXC_MAX_CHUNKS = 6;  // 96 KB: a full-screen 2bpp image
-constexpr size_t PXC_HEAP_RESERVE = 24 * 1024;
-constexpr size_t PXC_MAX_ALLOC_RESERVE = 8 * 1024;
 // Rows can straddle a chunk boundary; they are reassembled into a stack
 // buffer. (screenWidth + 3) / 4 caps at 200 B for an 800px panel.
 constexpr int PXC_MAX_BYTES_PER_ROW = 208;
 
-std::unique_ptr<uint8_t[]> pxcChunks[PXC_MAX_CHUNKS];
+HalMemory::PsramBuffer decodedPixels;
+HalMemory::PsramBuffer pxcChunks[PXC_MAX_CHUNKS];
 uint64_t pxcSlotHash = 0;
 uint16_t pxcSlotWidth = 0;
 uint16_t pxcSlotHeight = 0;
 
 void releasePxcSlot() {
+  decodedPixels.reset();
   for (auto& chunk : pxcChunks) chunk.reset();
   pxcSlotHash = 0;
   pxcSlotWidth = 0;
@@ -127,6 +132,7 @@ void releasePxcSlot() {
 }
 
 const uint8_t* pxcRowPtr(size_t rowStart, int bytesPerRow, uint8_t* tempRow) {
+  if (decodedPixels) return decodedPixels.get() + rowStart;
   const size_t chunk = rowStart >> PXC_CHUNK_SHIFT;
   const size_t offset = rowStart & (PXC_CHUNK_SIZE - 1);
   if (offset + bytesPerRow <= PXC_CHUNK_SIZE) {
@@ -169,6 +175,10 @@ int replayStablePxcRows(DirectPixelWriter& pixels, int row, int bytesPerRow, int
   imagePacked::BandRows rows{};
   for (int r = 0; r < count; ++r) {
     const size_t start = static_cast<size_t>(row + r) * bytesPerRow;
+    if (decodedPixels) {
+      rows[replayLane(pixels, y + row + r)] = decodedPixels.get() + start;
+      continue;
+    }
     const size_t offset = start & (PXC_CHUNK_SIZE - 1);
     // Split rows need the legacy scratch; do not retain pointers to that scratch.
     if (offset + bytesPerRow > PXC_CHUNK_SIZE) {
@@ -203,11 +213,7 @@ bool loadPxcSlot(uint64_t cacheHash, HalFile& cacheFile, uint16_t cachedWidth, u
   }
   for (size_t i = 0; i < chunkCount; i++) {
     const size_t want = remaining < PXC_CHUNK_SIZE ? remaining : PXC_CHUNK_SIZE;
-    if (ESP.getFreeHeap() < remaining + PXC_HEAP_RESERVE || ESP.getMaxAllocHeap() < want + PXC_MAX_ALLOC_RESERVE) {
-      releasePxcSlot();
-      return false;
-    }
-    pxcChunks[i] = makeUniqueNoThrow<uint8_t[]>(want);
+    pxcChunks[i] = HalMemory::allocatePsram(want);
     if (!pxcChunks[i] || cacheFile.read(pxcChunks[i].get(), want) != static_cast<int>(want)) {
       releasePxcSlot();
       return false;
@@ -218,6 +224,22 @@ bool loadPxcSlot(uint64_t cacheHash, HalFile& cacheFile, uint16_t cachedWidth, u
   pxcSlotWidth = cachedWidth;
   pxcSlotHeight = cachedHeight;
   return true;
+}
+
+void replayRow(DirectPixelWriter& pw, const uint8_t* row, int width, int x, int y, int screenWidth) {
+  pw.beginRow(y);
+  int first, end;
+  pw.bandColRange(x, width, first, end);
+  if (first >= end) return;
+#if CROSSPOINT_ACCELERATED_IMAGES
+  if (!pw.ditherBw && pw.phyXStepX != 0 && x >= 0 && x + width <= screenWidth) {
+    imagePacked::drawLandscape(row, first, end, pw.fb + (pw.rowPhyYBase - pw.originY) * pw.displayWidthBytes,
+                               pw.rowPhyXBase + x * pw.phyXStepX, pw.phyXStepX, portraitImage::planeFor(pw.mode),
+                               pw.absolute, false);
+    return;
+  }
+#endif
+  for (int col = first; col < end; ++col) pw.writePixel(x + col, (row[col >> 2] >> (6 - (col & 3) * 2)) & 3);
 }
 
 void renderRowsFromPxcSlot(GfxRenderer& renderer, int x, int y) {
@@ -241,15 +263,7 @@ void renderRowsFromPxcSlot(GfxRenderer& renderer, int x, int y) {
     }
 #endif
     const uint8_t* rowBuffer = pxcRowPtr((size_t)row * bytesPerRow, bytesPerRow, tempRow);
-    pw.beginRow(y + row);
-    int colStart, colEnd;
-    pw.bandColRange(x, pxcSlotWidth, colStart, colEnd);
-    for (int col = colStart; col < colEnd; col++) {
-      const int byteIdx = col >> 2;            // col / 4
-      const int bitShift = 6 - (col & 3) * 2;  // MSB first within byte
-      const uint8_t pixelValue = (rowBuffer[byteIdx] >> bitShift) & 0x03;
-      pw.writePixel(x + col, pixelValue);
-    }
+    replayRow(pw, rowBuffer, pxcSlotWidth, x, y + row, renderer.getScreenWidth());
   }
 }
 
@@ -258,7 +272,8 @@ bool renderFromCache(GfxRenderer& renderer, const std::string& cachePath, int x,
   // A later pass of the same page render: the payload is already in RAM, skip
   // the file entirely.
   const uint64_t cacheHash = imagePathHash(cachePath);
-  if (pxcSlotHash == cacheHash && pxcSlotWidth != 0) {
+  if (pxcSlotHash == cacheHash && pxcSlotWidth != 0 && abs(pxcSlotWidth - expectedWidth) <= 1 &&
+      abs(pxcSlotHeight - expectedHeight) <= 1) {
     renderRowsFromPxcSlot(renderer, x, y);
     return true;
   }
@@ -355,19 +370,7 @@ bool renderFromCache(GfxRenderer& renderer, const std::string& cachePath, int x,
     const uint8_t* rowBuffer = readBuffer + (size_t)bufferRow * bytesPerRow;
     bufferRow++;
 
-    const int destY = y + row;
-    pw.beginRow(destY);
-    // On a grayscale strip pass only a narrow column window of the image is in
-    // the active band; skip the rest instead of unpacking+clipping every pixel.
-    int colStart, colEnd;
-    pw.bandColRange(x, cachedWidth, colStart, colEnd);
-    for (int col = colStart; col < colEnd; col++) {
-      const int byteIdx = col >> 2;            // col / 4
-      const int bitShift = 6 - (col & 3) * 2;  // MSB first within byte
-      uint8_t pixelValue = (rowBuffer[byteIdx] >> bitShift) & 0x03;
-
-      pw.writePixel(x + col, pixelValue);
-    }
+    replayRow(pw, rowBuffer, cachedWidth, x, y + row, renderer.getScreenWidth());
   }
 
   free(readBuffer);
@@ -390,9 +393,17 @@ bool ImageBlock::hasValidCache() const {
 
 bool ImageBlock::needsDecode() const { return !imageFailedThisRender(imagePath) && !hasValidCache(); }
 
-void ImageBlock::clearRenderFailures() { failedImageCount = 0; }
+void ImageBlock::clearRenderFailures(bool onlyCached) {
+  failedImageCount = 0;
+  cacheOnly = onlyCached;
+}
 
-void ImageBlock::releaseRenderCache() { releasePxcSlot(); }
+bool ImageBlock::hasRenderFailures() { return failedImageCount != 0; }
+
+void ImageBlock::releaseRenderCache() {
+  cacheOnly = false;
+  releasePxcSlot();
+}
 
 void ImageBlock::renderPlaceholder(GfxRenderer& renderer, const int x, const int y) const {
   renderer.fillRect(x, y, width, height, true);
@@ -444,9 +455,22 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
     return;  // Successfully rendered from cache
   }
 
+  // A cache read can still fail after the idle preflight check.
+  if (cacheOnly) {
+    rememberImageFailure(imagePath);
+    return;
+  }
+
   // The build only header-probed the image for dimensions; pull the actual
-  // file out of the book now, on first visit to the page.
-  if (!srcPath.empty() && extractFn && !Storage.exists(imagePath.c_str())) {
+  // file out of the book now, on first visit to the page. In memory that saves
+  // writing it to the card and reading it back.
+  std::unique_ptr<uint8_t, decltype(&free)> data(nullptr, &free);
+  size_t fileSize = 0;
+  const bool inBook = !srcPath.empty() && extractFn && !Storage.exists(imagePath.c_str());
+  if (inBook && loadFn && (FsHelpers::hasJpgExtension(imagePath) || FsHelpers::hasPngExtension(imagePath))) {
+    data.reset(loadFn(extractCtx, srcPath.c_str(), &fileSize));
+  }
+  if (inBook && !data) {
     LOG_DBG("IMG", "Lazy-extracting %s -> %s", srcPath.c_str(), imagePath.c_str());
     if (!extractFn(extractCtx, srcPath.c_str(), imagePath.c_str())) {
       LOG_ERR("IMG", "Lazy extraction failed: %s", srcPath.c_str());
@@ -455,15 +479,17 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
 
   // No cache - need to decode the image
   // Check if image file exists
-  HalFile file;
-  if (!Storage.openFileForRead("IMG", imagePath, file)) {
-    LOG_ERR("IMG", "Image file not found: %s", imagePath.c_str());
-    rememberImageFailure(imagePath);
-    renderPlaceholder(renderer, x, y);
-    return;
+  if (!data) {
+    HalFile file;
+    if (!Storage.openFileForRead("IMG", imagePath, file)) {
+      LOG_ERR("IMG", "Image file not found: %s", imagePath.c_str());
+      rememberImageFailure(imagePath);
+      renderPlaceholder(renderer, x, y);
+      return;
+    }
+    fileSize = file.size();
+    file.close();
   }
-  size_t fileSize = file.size();
-  file.close();
 
   if (fileSize == 0) {
     LOG_ERR("IMG", "Image file is empty: %s", imagePath.c_str());
@@ -474,7 +500,11 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
 
   LOG_DBG("IMG", "Decoding and caching: %s", imagePath.c_str());
 
+  HalMemory::PsramBuffer replay;
   RenderConfig config;
+  if (!pxcSlotWidth && (width + 3) / 4 <= PXC_MAX_BYTES_PER_ROW &&
+      static_cast<size_t>((width + 3) / 4) * height <= PXC_MAX_CHUNKS * PXC_CHUNK_SIZE)
+    config.replayPixels = &replay;
   config.x = x;
   config.y = y;
   config.maxWidth = width;
@@ -483,7 +513,9 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
   config.useDithering = true;
   config.performanceMode = false;
   config.useExactDimensions = true;  // Use pre-calculated dimensions to avoid rounding mismatches
-  config.cachePath = cachePath;      // Enable caching during decode
+  config.data = data.get();
+  config.dataSize = fileSize;
+  config.cachePath = cachePath;  // Enable caching during decode
 
   ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(imagePath);
   if (!decoder) {
@@ -504,6 +536,12 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
   }
 
   renderer.preserveImagePolarity(x, y, width, height);
+  if (replay) {
+    decodedPixels = std::move(replay);
+    pxcSlotHash = imagePathHash(cachePath);
+    pxcSlotWidth = width;
+    pxcSlotHeight = height;
+  }
   LOG_DBG("IMG", "Decode successful");
 }
 

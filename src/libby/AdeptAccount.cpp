@@ -261,10 +261,29 @@ bool AccountStore::saveCheckpoint(const Checkpoint& checkpoint) {
   return true;
 }
 
+bool AccountStore::saveCaches() const {
+  for (const auto& path : credentialPaths_) {
+    std::string data;
+    const auto result = files_.read(path, MAX_ACCOUNT_BYTES, data);
+    if (result == Files::Read::Missing) continue;
+    Account saved;
+    if (result != Files::Read::Ok || !parseCredential(data, saved) || saved.deviceUuid != account_.deviceUuid ||
+        saved.userUuid != account_.userUuid)
+      return false;
+    if (saved.operatorUrls == account_.operatorUrls && saved.licenseServiceCerts == account_.licenseServiceCerts)
+      return true;
+    saved.operatorUrls = account_.operatorUrls;
+    saved.licenseServiceCerts = account_.licenseServiceCerts;
+    data = formatCredential(saved);
+    return !data.empty() && data.size() <= MAX_ACCOUNT_BYTES && files_.write(path, data);
+  }
+  return false;
+}
+
 bool AccountStore::saveCredential(const Account& account) {
   account_ = account;
   const std::string data = formatCredential(account);
-  if (data.empty()) return false;
+  if (data.empty() || data.size() > MAX_ACCOUNT_BYTES) return false;
   std::string path = credentialPaths_.back();
   for (const std::string& candidate : credentialPaths_) {
     if (!files_.exists(candidate)) continue;

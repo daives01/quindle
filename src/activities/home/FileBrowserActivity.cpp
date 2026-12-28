@@ -6,11 +6,14 @@
 #include <HalStorage.h>
 #include <HiddenItems.h>
 #include <I18n.h>
+#include <LibraryBuilder.h>
+#include <LibraryIndexFile.h>
 #include <Memory.h>
 #include <Utf8.h>
+#include <Xtc.h>
 
 #include <algorithm>
-#include <functional>
+#include <vector>
 
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
@@ -37,16 +40,16 @@ bool isAppsDirectory(std::string_view dir) { return dir == "/Apps" || dir == "/A
 constexpr unsigned long GO_HOME_MS = 1000;
 constexpr size_t NAME_BUFFER_SIZE = 500;
 
-std::string getBookCachePath(const std::string& path) {
-  const char* prefix = nullptr;
+std::string getBookCachePath(const std::string& path, const std::string& source) {
+  // A path-only cache at the rename target belongs to a different book.
   if (FsHelpers::hasReflowableBookExtension(path)) {
-    return Epub::findCachePath(path, "/.crosspoint");
-  } else if (FsHelpers::hasXtcExtension(path)) {
-    prefix = "xtc_";
-  } else {
-    return "";
+    return path == source ? Epub::findCachePath(path, "/.crosspoint")
+                          : Epub::makeCachePath(path, "/.crosspoint", source);
   }
-  return std::string("/.crosspoint/") + prefix + std::to_string(std::hash<std::string>{}(path));
+  if (FsHelpers::hasXtcExtension(path)) {
+    return path == source ? Xtc(path, "/.crosspoint").getCachePath() : Xtc::makeCachePath(path, "/.crosspoint", source);
+  }
+  return "";
 }
 
 bool moveStatePath(const std::string& oldPath, const std::string& newPath, bool& moved) {
@@ -96,11 +99,13 @@ FileBrowserActivity::FileBrowserActivity(GfxRenderer& renderer, MappedInputManag
       mode(mode),
       basepath(initialPath.empty() ? "/" : std::move(initialPath)) {}
 
-void FileBrowserActivity::loadFiles() {
-  files.clear();
+void FileBrowserActivity::loadFiles(HalFile root) {
+  displayWidth = -1;
+  files = {};
+  entries.reset();
   prewarmedStart = -1;  // new folder contents: re-prewarm the visible window
 
-  auto root = Storage.open(basepath.c_str());
+  if (!root) root = Storage.open(basepath.c_str());
   if (!root || !root.isDirectory()) {
     return;
   }
@@ -113,20 +118,13 @@ void FileBrowserActivity::loadFiles() {
     return;
   }
 
-  // Size `files` once before the fill loop: doubling growth on a large folder
-  // holds the old and new string blocks live across the final realloc. The
-  // count-only pass reads no names, so filtered-out entries just over-reserve
-  // by a few slots.
-  size_t entryCount = 0;
-  for (auto file = root.openNextFile(); file; file = root.openNextFile()) ++entryCount;
-  root.rewindDirectory();
-  files.reserve(entryCount);
+  size_t capacity = 0;
 #ifdef READER_PUZZLES
   const bool showPuzzles = isAppsDirectory(basepath);
 #endif
 
   for (auto file = root.openNextFile(); file; file = root.openNextFile()) {
-    file.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE);
+    if (!file.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE)) continue;
     const bool isDirectory = file.isDirectory();
     const bool system = std::any_of(std::begin(FsHelpers::HIDDEN_ITEMS), std::end(FsHelpers::HIDDEN_ITEMS),
                                     [&](const char* item) { return strcmp(fileNameBuffer.get(), item) == 0; });
@@ -134,27 +132,39 @@ void FileBrowserActivity::loadFiles() {
       continue;
     }
 
-    if (isDirectory) {
-      files.emplace_back(std::string(fileNameBuffer.get()) + "/");
-    } else {
-      std::string_view filename{fileNameBuffer.get()};
+    const std::string_view name{fileNameBuffer.get()};
+    if (name.empty()) continue;
+    if (!isDirectory) {
       if (mode == Mode::PickFirmware) {
-        // Firmware picker: only show .bin files.
-        if (FsHelpers::checkFileExtension(filename, ".bin")) {
-          files.emplace_back(filename);
-        }
+        if (!FsHelpers::checkFileExtension(name, ".bin")) continue;
+      } else if (!FsHelpers::hasReflowableBookExtension(name) && !FsHelpers::hasXtcExtension(name) &&
+                 !FsHelpers::hasImageExtension(name)
 #ifdef READER_PUZZLES
-      } else if (showPuzzles && AppsActivity::isAppFile(filename)) {
-        files.emplace_back(filename);
+                 && !(showPuzzles && AppsActivity::isAppFile(name))
 #endif
-      } else if (FsHelpers::hasReflowableBookExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
-                 FsHelpers::hasImageExtension(filename)) {
-        files.emplace_back(filename);
-      }
+      )
+        continue;
     }
+    if (files.size() == INT16_MAX) break;
+    if (files.size() == capacity) {
+      capacity = capacity ? capacity * 2 : 32;
+      auto next = makeUniqueNoThrow<std::string[]>(capacity);
+      if (!next) {
+        LOG_ERR("FileBrowser", "OOM listing %s", basepath.c_str());
+        break;
+      }
+      if (!files.empty()) std::move(files.begin(), files.end(), next.get());
+      entries = std::move(next);
+    }
+    files = {entries.get(), files.size() + 1};
+    files.back() = name;
+    if (isDirectory) files.back() += '/';
   }
   root.close();
-  FsHelpers::sortFileList(files);
+  std::sort(files.begin(), files.end(), [](const std::string& a, const std::string& b) {
+    if ((a.back() == '/') != (b.back() == '/')) return a.back() == '/';
+    return FsHelpers::naturalLess(a, b);
+  });
 }
 
 // fui::ListProps::rowProvider — formats row `index` from files[index] into the
@@ -230,6 +240,7 @@ void FileBrowserActivity::onEnter() {
     basepath = "/";
     loadFiles();
   } else if (!root.isDirectory()) {
+    root.close();
     const std::string oldPath = basepath;
     basepath = FsHelpers::extractFolderPath(basepath);
     loadFiles();
@@ -239,13 +250,14 @@ void FileBrowserActivity::onEnter() {
     // The first screen build pulls the viewport to it (ListNav follow-on-build).
     nav.selected = static_cast<int>(findEntry(fileName));
   } else {
-    loadFiles();
+    loadFiles(std::move(root));
   }
 }
 
 void FileBrowserActivity::onExit() {
   Activity::onExit();
-  files.clear();
+  files = {};
+  entries.reset();
   fileNameBuffer.reset();
 }
 
@@ -398,6 +410,7 @@ void FileBrowserActivity::activateSelected() {
 #endif
     const std::string fullPath = dir + entry;
     lock.unlock();  // onSelectBook launches an activity; don't hold the lock across it
+    library::LibraryIndexFile::invalidateCache();
     onSelectBook(fullPath);
   }
 }
@@ -445,12 +458,12 @@ void FileBrowserActivity::deleteSelected() {
     }
 
     LOG_DBG("FileBrowser", "Attempting to delete: %s", fullPath.c_str());
-    if (!removeDirFile(fullPath)) {
+    const bool removed = removeDirFile(fullPath);
+    if (!removed) {
       LOG_ERR("FileBrowser", "Failed to delete: %s", fullPath.c_str());
-      return;
+      // The file may already be gone when clipping cleanup fails.
+      if (Storage.exists(fullPath.c_str())) return;
     }
-
-    LOG_DBG("FileBrowser", "Deleted successfully");
     {
       RenderLock lock(*this);
       loadFiles();
@@ -519,14 +532,11 @@ void FileBrowserActivity::renameSelectedFile(const std::string& oldPath, const s
     return;
   }
 
-  const std::string oldCachePath = getBookCachePath(oldPath);
-  // Key only: an old path-only cache for newPath belongs to a different book.
-  const std::string newCachePath = FsHelpers::hasReflowableBookExtension(newPath)
-                                       ? Epub::makeCachePath(newPath, "/.crosspoint", oldPath)
-                                       : getBookCachePath(newPath);
-  const bool hasBookmarks = FsHelpers::hasReflowableBookExtension(oldPath);
-  const std::string oldBookmarkPath = hasBookmarks ? BookmarkUtil::getBookmarkPath(oldPath) : "";
-  const std::string newBookmarkPath = hasBookmarks ? BookmarkUtil::getBookmarkPath(newPath) : "";
+  const std::string oldCachePath = getBookCachePath(oldPath, oldPath);
+  const std::string newCachePath = getBookCachePath(newPath, oldPath);
+  const bool reflowable = FsHelpers::hasReflowableBookExtension(oldPath);
+  const std::string oldBookmarkPath = reflowable ? BookmarkUtil::existingBookmarkPath(oldPath) : "";
+  const std::string newBookmarkPath = reflowable ? BookmarkUtil::getBookmarkPath(newPath) : "";
   bool cacheMoved = false;
   bool bookmarksMoved = false;
   if (!moveStatePath(oldCachePath, newCachePath, cacheMoved)) return;
@@ -541,7 +551,13 @@ void FileBrowserActivity::renameSelectedFile(const std::string& oldPath, const s
     return;
   }
 
+  // Cached chapters point to images in the old cache directory.
+  if (cacheMoved && reflowable) {
+    const std::string sections = newCachePath + "/sections";
+    if (Storage.exists(sections.c_str())) Storage.removeDir(sections.c_str());
+  }
   sleepImageChanged(newPath.c_str());
+  if (library::isLibraryBookFile(oldPath)) library::markLibraryIndexDirty();
   RECENT_BOOKS.updatePath(oldPath, newPath, oldCachePath, newCachePath);
   if (APP_STATE.openEpubPath == oldPath) {
     APP_STATE.openEpubPath = newPath;
@@ -659,24 +675,26 @@ void FileBrowserActivity::buildScreen(UiScreen& screen) {
     const int pathY =
         band.y + metrics.verticalSpacing / 2 + (band.height - metrics.verticalSpacing / 2 - pathLineHeight) / 2;
     const int pathMaxWidth = band.width - metrics.contentSidePadding * 2;
-    const char* pathStr = basepath.c_str();
-    const char* pathDisplay = pathStr;
-    char leftTruncBuf[256];
-    if (renderer.getTextWidth(SMALL_FONT_ID, pathStr) > pathMaxWidth) {
-      const char ellipsis[] = "\xe2\x80\xa6";  // UTF-8 ellipsis (…)
-      const int ellipsisWidth = renderer.getTextWidth(SMALL_FONT_ID, ellipsis);
-      const int available = pathMaxWidth - ellipsisWidth;
-      // Walk forward from the start until the suffix fits, skipping UTF-8 continuation bytes
-      const char* p = pathStr;
-      while (*p) {
-        if (renderer.getTextWidth(SMALL_FONT_ID, p) <= available) break;
-        ++p;
-        while (*p && (static_cast<unsigned char>(*p) & 0xC0) == 0x80) ++p;
+    if (displayWidth != pathMaxWidth || displayFont != SMALL_FONT_ID) {
+      displayWidth = pathMaxWidth;
+      displayFont = SMALL_FONT_ID;
+      const char* pathStr = basepath.c_str();
+      displayPath = basepath;
+      if (renderer.getTextWidth(SMALL_FONT_ID, pathStr) > pathMaxWidth) {
+        const char ellipsis[] = "\xe2\x80\xa6";  // UTF-8 ellipsis (…)
+        const int ellipsisWidth = renderer.getTextWidth(SMALL_FONT_ID, ellipsis);
+        const int available = pathMaxWidth - ellipsisWidth;
+        // Walk forward from the start until the suffix fits, skipping UTF-8 continuation bytes
+        const char* p = pathStr;
+        while (*p) {
+          if (renderer.getTextWidth(SMALL_FONT_ID, p) <= available) break;
+          ++p;
+          while (*p && (static_cast<unsigned char>(*p) & 0xC0) == 0x80) ++p;
+        }
+        displayPath = std::string(ellipsis) + p;
       }
-      snprintf(leftTruncBuf, sizeof(leftTruncBuf), "%s%s", ellipsis, p);
-      pathDisplay = leftTruncBuf;
     }
-    renderer.drawText(SMALL_FONT_ID, band.x + metrics.contentSidePadding, pathY, pathDisplay);
+    renderer.drawText(SMALL_FONT_ID, band.x + metrics.contentSidePadding, pathY, displayPath.c_str());
   }
 
   if (files.empty()) {

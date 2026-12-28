@@ -332,8 +332,7 @@ int requestToFile(freeink::SecureHttpClient* session, const std::string& url, co
           return true;
         },
         shouldAbort);
-    file.flush();
-    // file closed at scope exit, before any Storage.remove of destPath
+    if (!file.close()) writeOk = false;
   }
   if (!writeOk || status < 0 || !http.responseComplete()) {
     LOG_ERR("PHTP", "API request (to file) failed: status=%d writeOk=%d complete=%d %s", status, writeOk,

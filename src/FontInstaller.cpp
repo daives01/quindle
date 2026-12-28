@@ -74,7 +74,8 @@ bool FontInstaller::ensureFamilyDir(const char* familyName) {
   }
 
   char dirPath[160];
-  snprintf(dirPath, sizeof(dirPath), "%s/%s", root, familyName);
+  const int length = snprintf(dirPath, sizeof(dirPath), "%s/%s", root, familyName);
+  if (length < 0 || static_cast<size_t>(length) >= sizeof(dirPath)) return false;
 
   if (!Storage.exists(dirPath)) {
     if (!Storage.mkdir(dirPath)) {
@@ -109,12 +110,13 @@ bool FontInstaller::validateCpfontFile(const char* path) {
   return true;
 }
 
-void FontInstaller::buildFontPath(const char* family, const char* filename, char* outBuf, size_t outBufSize) {
+bool FontInstaller::buildFontPath(const char* family, const char* filename, char* outBuf, size_t outBufSize) {
   // Use the same root selection as ensureFamilyDir: existing install dir wins,
   // otherwise the default-write root.
   const char* root = SdCardFontRegistry::findFamilyRoot(family);
   if (!root) root = SdCardFontRegistry::defaultWriteRoot();
-  snprintf(outBuf, outBufSize, "%s/%s/%s", root, family, filename);
+  const int length = snprintf(outBuf, outBufSize, "%s/%s/%s", root, family, filename);
+  return length >= 0 && static_cast<size_t>(length) < outBufSize;
 }
 
 FontInstaller::Error FontInstaller::deleteFamily(const char* familyName) {
@@ -128,7 +130,8 @@ FontInstaller::Error FontInstaller::deleteFamily(const char* familyName) {
   bool sawAny = false;
   for (const char* root : roots) {
     char dirPath[160];
-    snprintf(dirPath, sizeof(dirPath), "%s/%s", root, familyName);
+    const int length = snprintf(dirPath, sizeof(dirPath), "%s/%s", root, familyName);
+    if (length < 0 || static_cast<size_t>(length) >= sizeof(dirPath)) return Error::INVALID_FAMILY_NAME;
     if (!Storage.exists(dirPath)) continue;
     sawAny = true;
     if (!Storage.removeDir(dirPath)) {

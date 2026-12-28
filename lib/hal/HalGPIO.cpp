@@ -6,6 +6,7 @@
 #include <SPI.h>
 #include <XteinkDetect.h>
 #include <esp_sleep.h>
+#include <freertos/semphr.h>
 
 #include <algorithm>
 #include <atomic>
@@ -94,19 +95,27 @@ HalGPIO::DeviceType detectDeviceTypeWithFingerprint() {
 
 #if CROSSPOINT_TOUCH_EDGE_LATCH
 namespace {
-// Set by the ISR, cleared by consumeTouchEdge() in one atomic exchange so an
-// edge arriving between the read and the clear is never lost.
-std::atomic<bool> s_touchEdge{false};
-void IRAM_ATTR onTouchEdge() { s_touchEdge.store(true, std::memory_order_relaxed); }
+std::atomic<bool> touchActive{false};
+StaticSemaphore_t touchStorage;
+SemaphoreHandle_t touchEdge;
+void IRAM_ATTR onTouchEdge() {
+  BaseType_t wake = pdFALSE;
+  xSemaphoreGiveFromISR(touchEdge, &wake);
+  if (wake) portYIELD_FROM_ISR();
+}
 }  // namespace
 #endif
 
-bool HalGPIO::consumeTouchEdge() {
+bool HalGPIO::waitForTouch(unsigned long timeoutMs) {
 #if CROSSPOINT_TOUCH_EDGE_LATCH
-  return s_touchEdge.exchange(false, std::memory_order_relaxed);
-#else
-  return false;
+  if (touchEdge) {
+    if (xSemaphoreTake(touchEdge, pdMS_TO_TICKS(timeoutMs)) != pdTRUE) return false;
+    touchActive = true;
+    return true;
+  }
 #endif
+  delay(timeoutMs);
+  return false;
 }
 
 void HalGPIO::begin() {
@@ -137,8 +146,6 @@ void HalGPIO::begin() {
   }
   inputMgr.begin();
 #if CROSSPOINT_TOUCH_EDGE_LATCH
-  // Latch the touch INT edge so the idle loop can end its sleep slice on a
-  // touch (consumeTouchEdge), as it does on a button.
   {
     const auto controller = BoardConfig::ACTIVE.touch.controller;
     bool latch = false;
@@ -149,6 +156,7 @@ void HalGPIO::begin() {
     latch |= controller == BoardConfig::TouchController::Tma525c;
 #endif
     if (latch && inputMgr.hasTouch() && BoardConfig::ACTIVE.touch.irq >= 0) {
+      touchEdge = xSemaphoreCreateBinaryStatic(&touchStorage);
       attachInterrupt(digitalPinToInterrupt(BoardConfig::ACTIVE.touch.irq), onTouchEdge, CHANGE);
     }
   }
@@ -165,7 +173,14 @@ void HalGPIO::begin() {
 }
 
 void HalGPIO::update() {
+#if CROSSPOINT_TOUCH_EDGE_LATCH
+  // This poll covers earlier edges. Keep any that arrive during the I2C read.
+  if (touchEdge) waitForTouch(0);
+#endif
   inputMgr.update();
+#if CROSSPOINT_TOUCH_EDGE_LATCH
+  touchActive = inputMgr.isTouchPressed() || inputMgr.isHomeKeyDown() || wasTouchActivity();
+#endif
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
   tapPressEdge = false;
   if (tapPhase == 2) {
@@ -197,6 +212,14 @@ bool HalGPIO::wasAnyPressed() const { return inputMgr.wasAnyPressed(); }
 bool HalGPIO::wasReleased(uint8_t buttonIndex) const { return inputMgr.wasReleased(buttonIndex); }
 
 bool HalGPIO::wasAnyReleased() const { return inputMgr.wasAnyReleased(); }
+
+bool HalGPIO::inputPending() {
+#if CROSSPOINT_TOUCH_EDGE_LATCH
+  // The render task can check for input without reading the loop's gesture state.
+  if (touchActive || (touchEdge && uxSemaphoreGetCount(touchEdge))) return true;
+#endif
+  return rawInputActive();
+}
 
 bool HalGPIO::rawInputActive() {
   if (inputMgr.isPowerButtonPhysicallyPressed()) return true;

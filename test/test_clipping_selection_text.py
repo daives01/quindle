@@ -1,6 +1,8 @@
 """Run with python3 test/test_clipping_selection_text.py (requires a host C/C++ compiler)."""
 
 from pathlib import Path
+from cpp_block import block
+from host_sources import emit_sources
 import subprocess
 import tempfile
 
@@ -11,30 +13,22 @@ header = (ROOT / "src/activities/reader/ClipSelectionActivity.h").read_text()
 word_box = "struct WordBox {" + header.split("struct WordBox {", 1)[1].split("  };", 1)[0] + "};"
 action_helpers = "\n".join(line for line in header.splitlines()
                            if "int firstAction() const" in line or "int actionCount() const" in line)
-clean_word = "const char* cleanWordStart" + source.split("const char* cleanWordStart", 1)[1].split(
-    "}  // namespace", 1
-)[0]
-build_text = "bool ClipSelectionActivity::buildSelectedText" + source.split(
-    "bool ClipSelectionActivity::buildSelectedText", 1
-)[1].split("void ClipSelectionActivity::confirmSelection", 1)[0]
+clean_word = block(source, "const char* cleanWordStart")
+build_text = block(source, "bool ClipSelectionActivity::buildSelectedText")
 confirm_source = source.split("void ClipSelectionActivity::confirmSelection", 1)[1]
 memory_guard = "  const auto heap = HalMemory::getDefaultHeap();" + confirm_source.split(
     "  const auto heap = HalMemory::getDefaultHeap();", 1
 )[1].split("  if (lowMemory ||", 1)[0]
 
-def method(name, next_name, text=source):
-    signature = text.index(name)
-    start = text.rfind("\n", 0, signature) + 1
-    return text[start:text.index(next_name, signature)].rstrip()
-
-extract_words = method("bool ClipSelectionActivity::extractWords", "int ClipSelectionActivity::closestInRow")
-gap_draw = method("void ClipSelectionActivity::ditherGapBetween", "bool ClipSelectionActivity::renderIncremental")
-incremental_draw = method("bool ClipSelectionActivity::renderIncremental", "void ClipSelectionActivity::drawSelection")
-selection_draw = method("void ClipSelectionActivity::drawSelection", "void ClipSelectionActivity::render(")
-word_font = method("int clippingWordFont", "Rect clippingWordRect", reader_source)
-word_rect = method("Rect clippingWordRect", "int clampPercent", reader_source)
-saved_hit = method("int EpubReaderActivity::clippingAtPoint", "bool EpubReaderActivity::drawClippingHighlights", reader_source)
-saved_draw = method("bool EpubReaderActivity::drawClippingHighlights", "void EpubReaderActivity::renderStatusBar", reader_source)
+extract_words = block(source, "bool ClipSelectionActivity::extractWords")
+extract_words += block(source, "void ClipSelectionActivity::appendWords")
+extract_words += block(source, "void ClipSelectionActivity::loadFollowingPages")
+gap_draw = block(source, "void ClipSelectionActivity::ditherGapBetween")
+incremental_draw = block(source, "bool ClipSelectionActivity::renderIncremental")
+selection_draw = block(source, "void ClipSelectionActivity::drawSelection")
+word_font = block(reader_source, "int clippingWordFont")
+word_rect = block(reader_source, "Rect clippingWordRect")
+saved_draw = block(reader_source, "bool EpubReaderActivity::drawClippingHighlights")
 
 # Compile production extraction, export, and redraws with bounded UI/rendering stubs.
 harness = r"""
@@ -44,6 +38,7 @@ harness = r"""
 #include <cstdint>
 #include <climits>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <set>
 #include <span>
@@ -254,7 +249,7 @@ struct Theme {
   int confirmLabel = -1;
   void drawButtonHints(Renderer&, int, int confirm, int, int) { ++hints; confirmLabel = confirm; }
   void drawSelectionHandle(const Renderer&, Rect, bool) const {}
-  void drawSelectionActions(const Renderer&, Rect, int = 3, int = 0) const {}
+  void drawSelectionActions(const Renderer&, Rect, int = 3, int = 0, bool = false) const {}
 } GUI;
 using UITheme = Theme;
 struct Input {
@@ -301,6 +296,7 @@ struct ClipSelectionActivity {
   enum class Mode { Clip, Lookup, DefinitionLookup };
   Mode mode = Mode::Clip;
   bool lookupAvailable = true;
+  bool offersRemove() const { return false; }
   Renderer renderer;
   Input mappedInput;
   std::vector<std::unique_ptr<Page>> pages;
@@ -318,6 +314,11 @@ struct ClipSelectionActivity {
   int lastRenderedTextOffset = 0, lastRenderedTextXOffset = 0;
   bool buildSelectedText(int first, int last, std::string& text) const;
   bool extractWords();
+  std::function<std::unique_ptr<Page>(int)> loadPage;
+  size_t capacity = 0;
+  bool paragraphStartPending = false;
+  void appendWords(size_t);
+  void loadFollowingPages();
   void drawSelection() const;
   bool renderIncremental();
   void ditherGapBetween(const WordBox&, const WordBox&, int, int) const;
@@ -335,10 +336,9 @@ struct EpubReaderActivity {
   Section* section = &sectionData;
   int currentSpineIndex = 0, buildViewportWidth = 480, buildViewportHeight = 800;
   struct { int spineIndex = -1; uint32_t start = 0, end = 0; } foundMatch;
-  int clippingAtPoint(const Page&, int, int) const;
   bool drawClippingHighlights(const Page&, int, int, int, int) const;
 };
-""" + word_font + word_rect + saved_hit + saved_draw + r"""
+""" + word_font + word_rect + saved_draw + r"""
 int loadLine(ClipSelectionActivity& activity, const std::vector<std::string>& logical,
              bool rtl, int first = 0, uint32_t offset = 0, uint16_t row = 0) {
   std::vector<uint16_t> visual;
@@ -518,9 +518,16 @@ int main() {
       line1->block.styles.push_back(EpdFontFamily::REGULAR);
     }
     page1->elements.push_back(std::move(line1));
-    dense.pages.push_back(std::move(page1));
-
-    assert(dense.extractWords());
+    dense.loadPage = [&](int offset) {
+      assert(offset == 1);
+      return std::move(page1);
+    };
+    assert(dense.extractWords() && dense.wordCount == 300 && page1);
+    const auto first = dense.words[0].text;
+    dense.loadFollowingPages();
+    assert(!page1 && dense.words[0].text == first);
+    assert(dense.words[300].row == 1 && dense.words[300].pageWordIndex == 0);
+    expect(dense, 299, 300, "あ\nい");
     assert(dense.wordCount == 310);
     assert(dense.words[299].pageOffset == 0);
     assert(dense.words[300].pageOffset == 1);
@@ -578,8 +585,6 @@ int main() {
     assert(activity.renderer.fills.size() == 1);
     const int width = activity.words[0].width;
     assert(activity.renderer.fills[0].width == width);
-    assert(reader.clippingAtPoint(*activity.pages[0], width - 1, 8) == 0);
-    assert(reader.clippingAtPoint(*activity.pages[0], width, 8) == -1);
     savedClippings.clipping.startOffset = 10;
     savedClippings.clipping.endOffset = 13;
     activity.renderer.fills.clear();
@@ -650,6 +655,7 @@ int main() {
   expect(activity, 0, 239, expected.c_str());
 }
 """
+emit_sources({"test.cpp": harness})
 with tempfile.TemporaryDirectory() as directory:
     cpp = Path(directory) / "selection.cpp"
     executable = Path(directory) / "selection"

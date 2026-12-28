@@ -1,6 +1,7 @@
 """Run with python3 test/test_clipping_highlight_planes.py (requires a host C++ compiler)."""
 
 from pathlib import Path
+from host_sources import emit_sources
 import subprocess
 import tempfile
 
@@ -85,6 +86,7 @@ int main() {
   assert(order == 3);
 }
 """
+emit_sources({"test.cpp": harness})
 with tempfile.TemporaryDirectory() as directory:
     cpp = Path(directory) / "highlight.cpp"
     executable = Path(directory) / "highlight"

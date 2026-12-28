@@ -396,17 +396,22 @@ TEST(ReleaseJsonParser, TruncatedAfterFirmwareName) {
   EXPECT_FALSE(p.foundFirmware());
 }
 
-TEST(ReleaseJsonParser, TruncatedRealisticJson) {
+TEST(ReleaseJsonParser, ResumesRealisticJsonAcrossChunks) {
   std::string full(kRealisticPretty);
   for (size_t cutPoint : {10u, 50u, 100u, 200u, 500u, 1000u, 1500u, 2000u}) {
     if (cutPoint >= full.size()) continue;
 
     ReleaseJsonParser p;
     p.feed(full.c_str(), cutPoint);
-    (void)p.foundTag();
-    (void)p.foundFirmware();
+    SCOPED_TRACE(cutPoint);
+    EXPECT_EQ(p.foundTag(), full.substr(0, cutPoint).find(R"("v2.4.1")") != std::string::npos);
+    EXPECT_FALSE(p.foundFirmware());
+
+    p.feed(full.data() + cutPoint, full.size() - cutPoint);
+    EXPECT_STREQ(p.getTagName(), "v2.4.1");
+    EXPECT_TRUE(p.foundFirmware());
+    EXPECT_EQ(p.getFirmwareSize(), 1572864u);
   }
-  SUCCEED();
 }
 
 TEST(ReleaseJsonParser, NestedObjectsInAsset) {

@@ -17,12 +17,13 @@ class ImageBlock final : public Block {
   bool hasValidCache() const;
   bool needsDecode() const;
   void renderPlaceholder(GfxRenderer& renderer, int x, int y) const;
-  static void clearRenderFailures();
+  static void clearRenderFailures(bool onlyCached = false);
+  static bool hasRenderFailures();
 
   // A page render draws its image up to ~13 times (BW double-refresh plus every
   // grayscale band pass), and each draw streams the whole .pxc off SD. The
-  // first draw caches the pixel payload in RAM (chunked, heap-gated, falls back
-  // to streaming when it doesn't fit); the reader calls this when the page
+  // first draw caches the pixel payload in PSRAM (falls back to streaming when it
+  // doesn't fit); the reader calls this when the page
   // render completes so nothing stays resident between pages.
   static void releaseRenderCache();
 
@@ -32,7 +33,9 @@ class ImageBlock final : public Block {
   // this is render-loop code). Registered by the reader activity that owns the
   // Epub, cleared on its exit.
   using ExtractFn = bool (*)(void* ctx, const char* srcPath, const char* destPath);
-  static void setExtractor(void* ctx, ExtractFn fn);
+  // Reads the file into memory from malloc() instead. Null when there is no room for it.
+  using LoadFn = uint8_t* (*)(void* ctx, const char* srcPath, size_t* size);
+  static void setExtractor(void* ctx, ExtractFn fn, LoadFn load = nullptr);
 
   BlockType getType() override { return IMAGE_BLOCK; }
   bool isEmpty() override { return false; }
@@ -49,4 +52,5 @@ class ImageBlock final : public Block {
 
   static void* extractCtx;
   static ExtractFn extractFn;
+  static LoadFn loadFn;
 };

@@ -1,3 +1,4 @@
+#include <HalMemory.h>
 #include <zlib.h>
 
 #include <array>
@@ -179,9 +180,43 @@ class ImageScalingTest : public ImageTest {
       }
     }
   }
+
+  void memoryMatchesCard() {
+    FileTest::files["scale.jpg"] = {std::begin(SCALING_JPEG), std::end(SCALING_JPEG)};
+    FileTest::files["scale.png"] = makeRgbPng(WIDTH, HEIGHT);
+    config.maxWidth = 17;
+    config.maxHeight = 11;
+    PngToFramebufferConverter png;
+    JpegToFramebufferConverter jpeg;
+    for (const bool isJpeg : {false, true}) {
+      SCOPED_TRACE(isJpeg ? "JPEG" : "PNG");
+      const std::string path = isJpeg ? "scale.jpg" : "scale.png";
+      ImageToFramebufferDecoder& decoder = isJpeg ? static_cast<ImageToFramebufferDecoder&>(jpeg) : png;
+      HalMemory::hasPsram = false;
+      config.data = nullptr;
+      resetFrame();
+      ASSERT_TRUE(decoder.decodeToFramebuffer(path, renderer, config));
+      const auto cardFrame = frame;
+      const auto cardCache = FileTest::files.at(config.cachePath);
+
+      HalMemory::hasPsram = true;
+      auto file = FileTest::files.at(path);
+      FileTest::files.erase(path);
+      FileTest::files.erase(config.cachePath);
+      config.data = file.data();
+      config.dataSize = file.size();
+      resetFrame();
+      ASSERT_TRUE(decoder.decodeToFramebuffer(path, renderer, config));
+      EXPECT_EQ(frame, cardFrame);
+      expectCache(cardCache);
+    }
+  }
 };
 
 TEST_F(ImageScalingTest, RgbPngMatchesIndependentSamplingAndDisabledConverter) { matrix(false); }
+
+// Neither where the file is read from nor how the cache reaches the card may show.
+TEST_F(ImageScalingTest, FileInMemoryAndGatheredCacheMatchTheCard) { memoryMatchesCard(); }
 
 TEST_F(ImageScalingTest, NonuniformJpegMatchesDisabledConverterAcrossScaleBranches) { matrix(true); }
 

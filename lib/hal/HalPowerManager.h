@@ -20,9 +20,8 @@ class HalPowerManager {
   mutable int _batteryCachedPercent = 0;         // Last read battery percentage (0-100)
   mutable unsigned long _batteryLastPollMs = 0;  // Timestamp of last battery read in milliseconds
 
-  enum LockMode { None, NormalSpeed };
-  LockMode currentLockMode = None;
-  SemaphoreHandle_t modeMutex = nullptr;  // Protect access to currentLockMode
+  unsigned lockCount = 0;
+  SemaphoreHandle_t modeMutex = nullptr;
 
  public:
 #if BOARD_HAS_PSRAM
@@ -39,7 +38,6 @@ class HalPowerManager {
   void setPowerSaving(bool enabled);
 
   // Setup wake up GPIO and enter deep sleep
-  // Should be called inside main loop() to handle the currentLockMode
   // wakeOnHeldButton: arm the wake without waiting for the power button's
   // release, so a press that is still down wakes the device straight back up
   // through the normal power-button wake path.
@@ -60,13 +58,8 @@ class HalPowerManager {
   // getBatteryPercentage() reports as its last value or 0.
   bool readBatteryPercentage(uint16_t& percent) const;
 
-  // RAII helper class to manage power saving locks
-  // Usage: create an instance of Lock in a scope to disable power saving, for example when running a task that needs
-  // full performance. When the Lock instance is destroyed (goes out of scope), power saving will be re-enabled.
+  // Keep full CPU speed until the last lock is released.
   class Lock {
-    friend class HalPowerManager;
-    bool valid = false;
-
    public:
     explicit Lock();
     ~Lock();

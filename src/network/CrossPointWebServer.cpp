@@ -41,11 +41,13 @@
 #include "Branding.h"
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
+#include "FileResponse.h"
 #include "FontInstaller.h"
 #include "OpdsServerStore.h"
 #include "ProtectedPaths.h"
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
+#include "TransferFiles.h"
 #include "WebDAVHandler.h"
 #include "WifiCredentialStore.h"
 #include "WifiPowerSaveGuard.h"
@@ -87,6 +89,14 @@ namespace {
 class CrossPointHttpServer final : public WebServer {
  public:
   explicit CrossPointHttpServer(uint16_t port) : WebServer(port) {}
+
+  bool listening() {
+#ifdef SIMULATOR
+    return true;
+#else
+    return _server;
+#endif
+  }
 
   void releaseRequestArguments() {
     if (_currentArgs) {
@@ -136,11 +146,13 @@ CrossPointWebServer* wsInstance = nullptr;
 
 // WebSocket upload state
 HalFile wsUploadFile;
+TransferBuffer wsBuffer;
 String wsUploadFileName;
-String wsUploadPath;
+using protectedpaths::WS_STAGE;
+String wsDestination;
 size_t wsUploadSize = 0;
 size_t wsUploadReceived = 0;
-unsigned long wsUploadStartTime = 0;
+
 bool wsUploadInProgress = false;
 uint8_t wsUploadClientNum = 255;  // 255 = no active upload client
 size_t wsLastProgressSent = 0;
@@ -421,7 +433,16 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   LOG_DBG("WEB", "Network mode: %s", apMode ? "AP" : "STA");
 
   LOG_DBG("WEB", "Creating web server on port %d...", port);
-  server.reset(new CrossPointHttpServer(port));
+  server = makeUniqueNoThrow<CrossPointHttpServer>(port);
+  auto routes = makeUniqueNoThrow<RouteHandler>(*this);
+  auto dav = makeUniqueNoThrow<WebDAVHandler>();
+  wsServer = makeUniqueNoThrow<WebSocketsServer>(wsPort);
+  if (!server || !routes || !dav || !wsServer) {
+    LOG_ERR("WEB", "OOM: transfer servers");
+    server.reset();
+    wsServer.reset();
+    return;
+  }
 
   // Disable WiFi sleep to improve responsiveness and prevent 'unreachable' errors.
   // This is critical for reliable web server operation on ESP32.
@@ -434,11 +455,6 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   // We rely on disabling WiFi sleep for responsiveness.
 
   LOG_DBG("WEB", "[MEM] Free heap after WebServer allocation: %d bytes", ESP.getFreeHeap());
-
-  if (!server) {
-    LOG_ERR("WEB", "Failed to create WebServer!");
-    return;
-  }
 
   // Add Access-Control-Allow-* headers to every response so web-based clients
   // and PWAs on other origins can use the HTTP API. Preflight OPTIONS requests
@@ -462,7 +478,7 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
 
   // Setup routes
   LOG_DBG("WEB", "Setting up routes...");
-  server->addHandler(new RouteHandler(*this));  // Deleted with the WebServer (stop() resets it)
+  server->addHandler(routes.release());  // WebServer owns its handlers
   server->onNotFound([this] { handleNotFound(); });
   LOG_DBG("WEB", "[MEM] Free heap after route setup: %d bytes", ESP.getFreeHeap());
 
@@ -472,14 +488,17 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   const char* collectedHeaders[] = {"Depth",   "Destination",   "Overwrite", "If",    "Lock-Token",
                                     "Timeout", "If-None-Match", "Host",      "Origin"};
   server->collectHeaders(collectedHeaders, std::size(collectedHeaders));
-  server->addHandler(new WebDAVHandler());  // Note: WebDAVHandler will be deleted by WebServer when server is stopped
+  server->addHandler(dav.release());
   LOG_DBG("WEB", "WebDAV handler initialized");
 
   server->begin();
+  if (!static_cast<CrossPointHttpServer*>(server.get())->listening()) {
+    LOG_ERR("WEB", "Cannot listen on port %d", port);
+    return;
+  }
 
   // Start WebSocket server for fast binary uploads
   LOG_DBG("WEB", "Starting WebSocket server on port %d...", wsPort);
-  wsServer.reset(new WebSocketsServer(wsPort));
   std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
   wsInstance = const_cast<CrossPointWebServer*>(this);
   wsServer->begin();
@@ -541,17 +560,34 @@ bool CrossPointWebServer::dropUploadIfCancelled() const {
   return true;
 }
 
+void CrossPointWebServer::finishWsUpload(uint8_t num) {
+  wsUploadInProgress = false;
+  wsUploadClientNum = 255;
+  wsLastProgressSent = 0;
+  if (!wsBuffer.flush(wsUploadFile)) {
+    abortWsUpload("WS");
+    wsServer->sendTXT(num, "ERROR:Write failed - disk full?");
+    return;
+  }
+  wsBuffer = {};
+  if (!transfer::publishUpload(wsUploadFile, WS_STAGE, wsDestination.c_str())) {
+    wsServer->sendTXT(num, "ERROR:Failed to save file");
+    return;
+  }
+  wsLastCompleteName = wsUploadFileName;
+  wsLastCompleteSize = wsUploadSize;
+  wsLastCompleteAt = millis();
+  clearBookCache(wsDestination.c_str());
+  sleepImageChanged(wsDestination.c_str());
+  if (library::isLibraryBookFile(wsDestination.c_str())) library::markLibraryIndexDirty();
+  wsServer->sendTXT(num, "DONE");
+}
+
 void CrossPointWebServer::abortWsUpload(const char* tag) {
   // Explicit close() required: file-scope global persists beyond function scope
+  wsBuffer = {};
   wsUploadFile.close();
-  String filePath = wsUploadPath;
-  if (!filePath.endsWith("/")) filePath += "/";
-  filePath += wsUploadFileName;
-  if (Storage.remove(filePath.c_str())) {
-    LOG_DBG(tag, "Deleted incomplete upload: %s", filePath.c_str());
-  } else {
-    LOG_DBG(tag, "Failed to delete incomplete upload: %s", filePath.c_str());
-  }
+  if (!Storage.remove(WS_STAGE)) LOG_DBG(tag, "Failed to delete incomplete upload");
   wsUploadInProgress = false;
   wsUploadClientNum = 255;
   wsLastProgressSent = 0;
@@ -904,35 +940,6 @@ void CrossPointWebServer::handleFileListData() const {
   LOG_DBG("WEB", "Served file listing page for path: %s", currentPath.c_str());
 }
 
-void CrossPointWebServer::streamFileToClient(HalFile& file) const {
-  NetworkClient client = server->client();
-  static constexpr size_t CHUNK_SIZE = 4096;
-  // Off the stack: the web-server task also runs TLS and SD from this stack.
-  auto buffer = makeUniqueNoThrow<uint8_t[]>(CHUNK_SIZE);
-  if (!buffer) {
-    LOG_ERR("WEB", "OOM: %u byte stream buffer", (unsigned)CHUNK_SIZE);
-    return;
-  }
-
-  bool ok = true;
-  while (ok && file.available()) {
-    const int result = file.read(buffer.get(), CHUNK_SIZE);
-    if (result <= 0) break;
-    const size_t bytesRead = static_cast<size_t>(result);
-    size_t totalWritten = 0;
-    while (totalWritten < bytesRead) {
-      resetTaskWatchdogIfSubscribed();
-      const size_t wrote = client.write(buffer.get() + totalWritten, bytesRead - totalWritten);
-      if (wrote == 0) {
-        ok = false;
-        break;
-      }
-      totalWritten += wrote;
-    }
-  }
-  client.clear();
-}
-
 void CrossPointWebServer::handleDownload() const {
   if (!server->hasArg("path")) {
     server->send(400, "text/plain", "Missing path");
@@ -984,37 +991,13 @@ void CrossPointWebServer::handleDownload() const {
     filename = nameBuf;
   }
 
-  server->setContentLength(file.size());
   server->sendHeader("Content-Disposition", "attachment; filename=\"" + filename + "\"");
-  server->send(200, contentType.c_str(), "");
-  streamFileToClient(file);
+  transfer::sendFile(*server, file, contentType.c_str());
   file.close();
 }
 
-// Diagnostic counters for upload performance analysis
+// Upload timing
 static unsigned long uploadStartTime = 0;
-static unsigned long totalWriteTime = 0;
-static size_t writeCount = 0;
-
-static bool flushUploadBuffer(CrossPointWebServer::UploadState& state) {
-  if (state.bufferPos > 0 && state.file) {
-    resetTaskWatchdogIfSubscribed();  // Reset watchdog before potentially slow SD write
-    const unsigned long writeStart = millis();
-    const size_t written = state.file.write(state.buffer.get(), state.bufferPos);
-    totalWriteTime += millis() - writeStart;
-    writeCount++;
-    resetTaskWatchdogIfSubscribed();  // Reset watchdog after SD write
-
-    if (written != state.bufferPos) {
-      LOG_DBG("WEB", "[UPLOAD] Buffer flush failed: expected %d, wrote %d", state.bufferPos, written);
-      state.bufferPos = 0;
-      return false;
-    }
-    state.bufferPos = 0;
-  }
-  return true;
-}
-
 static String uploadDestPath(const CrossPointWebServer::UploadState& state) {
   String filePath = state.path;
   if (!filePath.endsWith("/")) filePath += "/";
@@ -1058,10 +1041,8 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     state.staged = false;
     uploadStartTime = millis();
     lastLoggedSize = 0;
-    state.bufferPos = 0;
-    totalWriteTime = 0;
-    writeCount = 0;
-    state.buffer.reset();
+
+    state.buffer = {};
 
     if (!FsHelpers::isSafePathComponent(state.fileName)) {
       state.error = "Invalid file name";
@@ -1105,15 +1086,11 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
         return;
       }
       existing.close();
+      if (!transfer::canStageUpload(filePath.c_str())) {
+        state.error = "Cannot overwrite: .part or .bak file already exists";
+        return;
+      }
       state.staged = true;
-    }
-
-    // The buffer spans upload callbacks; keep it off the task stack and release it at the end.
-    state.buffer = makeUniqueNoThrow<uint8_t[]>(UploadState::UPLOAD_BUFFER_SIZE);
-    if (!state.buffer) {
-      state.error = tr(STR_MEMORY_ERROR);
-      LOG_ERR("WEB", "OOM: upload buffer");
-      return;
     }
 
     // Open file for writing - this can be slow due to FAT cluster allocation
@@ -1121,7 +1098,7 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     if (!Storage.openFileForWrite("WEB", uploadWritePath(state), state.file)) {
       state.error = "Failed to create file on SD card";
       LOG_DBG("WEB", "[UPLOAD] FAILED to create file: %s", uploadWritePath(state).c_str());
-      state.buffer.reset();
+      state.buffer = {};
       return;
     }
     resetTaskWatchdogIfSubscribed();
@@ -1130,40 +1107,21 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
   } else if (upload.status == UPLOAD_FILE_WRITE) {
     if (dropUploadIfCancelled()) return;
     if (state.file && state.error.isEmpty()) {
-      // Buffer incoming data and flush when buffer is full
-      // This reduces SD card write operations and improves throughput
-      const uint8_t* data = upload.buf;
-      size_t remaining = upload.currentSize;
-
-      while (remaining > 0) {
-        const size_t space = UploadState::UPLOAD_BUFFER_SIZE - state.bufferPos;
-        const size_t toCopy = (remaining < space) ? remaining : space;
-
-        memcpy(state.buffer.get() + state.bufferPos, data, toCopy);
-        state.bufferPos += toCopy;
-        data += toCopy;
-        remaining -= toCopy;
-
-        // Flush buffer when full
-        if (state.bufferPos >= UploadState::UPLOAD_BUFFER_SIZE) {
-          if (!flushUploadBuffer(state)) {
-            state.error = "Failed to write to SD card - disk may be full";
-            state.file.close();
-            state.buffer.reset();
-            removeUploadedFile(state);
-            return;
-          }
-        }
+      resetTaskWatchdogIfSubscribed();
+      if (!state.buffer.write(state.file, upload.buf, upload.currentSize)) {
+        state.error = "Failed to write to SD card - disk may be full";
+        state.file.close();
+        state.buffer = {};
+        removeUploadedFile(state);
+        return;
       }
-
       state.size += upload.currentSize;
 
       // Log progress every 100KB
       if (state.size - lastLoggedSize >= 102400) {
         const unsigned long elapsed = millis() - uploadStartTime;
         const float kbps = (elapsed > 0) ? (state.size / 1024.0) / (elapsed / 1000.0) : 0;
-        LOG_DBG("WEB", "[UPLOAD] %d bytes (%.1f KB), %.1f KB/s, %d writes", state.size, state.size / 1024.0, kbps,
-                writeCount);
+        LOG_DBG("WEB", "[UPLOAD] %d bytes (%.1f KB), %.1f KB/s", state.size, state.size / 1024.0, kbps);
         lastLoggedSize = state.size;
       }
     }
@@ -1171,7 +1129,7 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     if (!server->client().connected()) return;
     if (state.file) {
       // Flush any remaining buffered data
-      if (!flushUploadBuffer(state)) {
+      if (!state.buffer.flush(state.file)) {
         state.error = "Failed to write final data to SD card";
       }
       // close() writes the final size: a failed close must not replace the original.
@@ -1182,8 +1140,7 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
         const String dest = uploadDestPath(state);
         if (!Storage.replaceFile(uploadWritePath(state).c_str(), dest.c_str())) {
           LOG_ERR("WEB", "[UPLOAD] Replace failed: %s", dest.c_str());
-          // replaceFile removes the original before the rename: if it is gone,
-          // the staged copy is the only one left, so keep it.
+          // Keep the staged copy if the original could not be restored.
           keepStaged = !Storage.exists(dest.c_str());
           state.error = keepStaged ? "Replace failed; the new file is kept as " + state.fileName + ".part"
                                    : "Failed to replace the existing file";
@@ -1200,12 +1157,8 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
         state.success = true;
         const unsigned long elapsed = millis() - uploadStartTime;
         const float avgKbps = (elapsed > 0) ? (state.size / 1024.0) / (elapsed / 1000.0) : 0;
-        const float writePercent = (elapsed > 0) ? (totalWriteTime * 100.0 / elapsed) : 0;
         LOG_DBG("WEB", "[UPLOAD] Complete: %s (%d bytes in %lu ms, avg %.1f KB/s)", state.fileName.c_str(), state.size,
                 elapsed, avgKbps);
-        LOG_DBG("WEB", "[UPLOAD] Diagnostics: %d writes, total write time: %lu ms (%.1f%%)", writeCount, totalWriteTime,
-                writePercent);
-
         // Clear epub cache after uploading the file
         String filePath = state.path;
         if (!filePath.endsWith("/")) filePath += "/";
@@ -1215,10 +1168,9 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
         if (library::isLibraryBookFile(filePath.c_str())) library::markLibraryIndexDirty();
       }
     }
-    state.buffer.reset();
+    state.buffer = {};
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
-    state.bufferPos = 0;  // Discard buffered data
-    state.buffer.reset();
+    state.buffer = {};
     if (state.file) {
       state.file.close();
       removeUploadedFile(state);
@@ -1362,14 +1314,15 @@ void CrossPointWebServer::handleRename() const {
     return;
   }
 
-  if (Storage.exists(newPath.c_str())) {
-    file.close();
+  file.close();
+  const bool exists = Storage.exists(newPath.c_str());
+  if (exists && strcasecmp(itemPath.c_str(), newPath.c_str()) != 0) {
     server->send(409, "text/plain", "Target already exists");
     return;
   }
 
-  file.close();
-  const bool success = moveBookFile(itemPath.c_str(), newPath.c_str());
+  const bool success =
+      exists ? transfer::moveOver(itemPath.c_str(), newPath.c_str()) : moveBookFile(itemPath.c_str(), newPath.c_str());
 
   if (success) {
     sleepImageChanged(newPath.c_str());
@@ -1872,7 +1825,10 @@ void CrossPointWebServer::handlePostSettings() {
     }
   }
 
-  SETTINGS.saveToFile();
+  if (!SETTINGS.saveToFile()) {
+    server->send(500, "text/plain", "Failed to save settings");
+    return;
+  }
 
   LOG_DBG("WEB", "Applied %d setting(s)", applied);
   server->send(200, "text/plain", String("Applied ") + String(applied) + " setting(s)");
@@ -1993,7 +1949,10 @@ void CrossPointWebServer::handlePostOpdsServer() {
       }
     }
 
-    OPDS_STORE.updateServer(static_cast<size_t>(idx), opdsServer);
+    if (!OPDS_STORE.updateServer(static_cast<size_t>(idx), opdsServer)) {
+      server->send(500, "text/plain", "Failed to save OPDS server");
+      return;
+    }
     LOG_DBG("WEB", "Updated OPDS server at index %d", idx);
   } else {
     opdsServer.password = password;
@@ -2006,7 +1965,7 @@ void CrossPointWebServer::handlePostOpdsServer() {
     }
 
     if (!OPDS_STORE.addServer(opdsServer)) {
-      server->send(400, "text/plain", "Cannot add server (limit reached)");
+      server->send(400, "text/plain", "Cannot add OPDS server");
       return;
     }
     LOG_DBG("WEB", "Added new OPDS server: %s", opdsServer.name.c_str());
@@ -2041,7 +2000,10 @@ void CrossPointWebServer::handleDeleteOpdsServer() {
     return;
   }
 
-  OPDS_STORE.removeServer(static_cast<size_t>(idx));
+  if (!OPDS_STORE.removeServer(static_cast<size_t>(idx))) {
+    server->send(500, "text/plain", "Failed to delete OPDS server");
+    return;
+  }
   LOG_DBG("WEB", "Deleted OPDS server at index %d", idx);
   server->send(200, "text/plain", "OK");
 }
@@ -2107,6 +2069,11 @@ void CrossPointWebServer::handlePostWifiNetwork() {
   bool hasPasswordField = doc["password"].is<const char*>() || doc["password"].is<std::string>();
   std::string password = doc["password"] | std::string("");
 
+  if (ssid.size() > 32 || password.size() > 64) {
+    server->send(400, "text/plain", "SSID or password too long");
+    return;
+  }
+
   if (doc["index"].is<int>()) {
     int idx = doc["index"].as<int>();
     if (idx < 0) {
@@ -2124,22 +2091,19 @@ void CrossPointWebServer::handlePostWifiNetwork() {
       password = credential->password;
     }
 
-    bool ok = true;
-    if (oldSsid != ssid) {
-      ok = WIFI_STORE.removeCredential(oldSsid) && WIFI_STORE.addCredential(ssid, password);
-    } else {
-      ok = WIFI_STORE.addCredential(ssid, password);
-    }
-
-    if (!ok) {
+    if (!WIFI_STORE.addCredential(ssid, password, oldSsid)) {
       server->send(400, "text/plain", "Failed to update Wi-Fi network");
       return;
     }
 
     LOG_DBG("WEB", "Updated Wi-Fi network at index %d (SSID: %s)", idx, ssid.c_str());
   } else {
+    if (WIFI_STORE.hasSavedCredential(ssid)) {
+      server->send(409, "text/plain", "Network already saved");
+      return;
+    }
     if (!WIFI_STORE.addCredential(ssid, password)) {
-      server->send(400, "text/plain", "Cannot add network (limit reached)");
+      server->send(400, "text/plain", "Cannot save Wi-Fi network");
       return;
     }
     LOG_DBG("WEB", "Added Wi-Fi network: %s", ssid.c_str());
@@ -2319,9 +2283,7 @@ void CrossPointWebServer::handlePluginFile() const {
     server->send(304);
     return;
   }
-  server->setContentLength(f.size());
-  server->send(200, pluginContentType(file), "");
-  streamFileToClient(f);
+  transfer::sendFile(*server, f, pluginContentType(file));
 }
 
 // POST /api/relay {plugin, method, url, headers:{}, body}
@@ -2733,13 +2695,14 @@ void CrossPointWebServer::handleFetch() {
     }
   };
 
+  TransferBuffer buffer;
   freeink::FetchOptions options;
   options.startOffset = requestedOffset;
   freeink::FetchSink sink;
   sink.write = [&](const uint8_t* data, size_t len) {
     resetTaskWatchdogIfSubscribed();
     const size_t writeLen = segmentLimit > 0 ? std::min(len, requestedOffset + segmentLimit - written) : len;
-    if (file.write(data, writeLen) != writeLen) {
+    if (!buffer.write(file, data, writeLen)) {
       sdFull = true;
       return false;
     }
@@ -2767,7 +2730,11 @@ void CrossPointWebServer::handleFetch() {
       LOG_INF("WEB", "Fetch Range ignored at %u; downloading the whole body", (unsigned)requestedOffset);
       segmentLimit = 0;
     }
-    file.close();
+    buffer = {};
+    if (!file.close()) {
+      sdFull = true;
+      return false;
+    }
     written = 0;
     nextHeapLog = 0;
     return Storage.openFileForWrite("PLG", part, file);
@@ -2838,9 +2805,10 @@ void CrossPointWebServer::handleFetch() {
       result.status = -1;
     }
   }
-  if (file.isOpen()) {
-    file.flush();
-    file.close();
+  if ((file.isOpen() && !buffer.close(file)) || sdFull) {
+    sdFull = true;
+    segmentBoundary = false;
+    result.complete = false;
   }
   const int status = result.status;
   const size_t totalExpected = result.total;
@@ -2905,6 +2873,7 @@ void CrossPointWebServer::handlePluginFsUpload() {
   const HTTPUpload& part = server->upload();
   const auto fail = [&st](const int status, const char* error) {
     if (st.file.isOpen()) st.file.close();  // explicit: remove follows on the same path
+    st.buffer = {};
     if (!st.tmp.empty()) Storage.remove(st.tmp.c_str());
     st.errorStatus = status;
     st.error = error;
@@ -2913,6 +2882,7 @@ void CrossPointWebServer::handlePluginFsUpload() {
   switch (part.status) {
     case UPLOAD_FILE_START: {
       if (st.file.isOpen()) st.file.close();
+      st.buffer = {};
       st.path = server->arg("path").c_str();
       st.tmp.clear();
       st.bytes = 0;
@@ -2947,7 +2917,7 @@ void CrossPointWebServer::handlePluginFsUpload() {
         return;
       }
       resetTaskWatchdogIfSubscribed();
-      if (st.file.write(part.buf, part.currentSize) != part.currentSize) {
+      if (!st.buffer.write(st.file, part.buf, part.currentSize)) {
         fail(500, "sd write failed");
         return;
       }
@@ -2955,9 +2925,10 @@ void CrossPointWebServer::handlePluginFsUpload() {
       return;
     case UPLOAD_FILE_END:
       if (st.errorStatus) return;
-      st.file.close();
       // An empty body must not replace existing credentials with nothing.
-      if (st.bytes == 0) {
+      if (!st.buffer.close(st.file)) {
+        fail(500, "sd write failed");
+      } else if (st.bytes == 0) {
         fail(400, "empty body");
       } else if (!Storage.replaceFile(st.tmp.c_str(), st.path.c_str())) {
         fail(500, "sd write failed");
@@ -3224,13 +3195,17 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
             wsServer->sendTXT(num, "ERROR:Invalid START format");
             return;
           }
-          wsUploadSize = sizeToken.toInt();
-          wsUploadPath = normalizeWebPath(msg.substring(secondColon + 1));
+          const auto size = strtoull(sizeToken.c_str(), nullptr, 10);
+          if (size > SIZE_MAX) {
+            wsServer->sendTXT(num, "ERROR:File too large");
+            return;
+          }
+          wsUploadSize = size;
           wsUploadReceived = 0;
           wsLastProgressSent = 0;
-          wsUploadStartTime = millis();
 
-          String filePath = wsUploadPath;
+          wsDestination = normalizeWebPath(msg.substring(secondColon + 1));
+          String& filePath = wsDestination;
           if (!filePath.endsWith("/")) filePath += "/";
           filePath += wsUploadFileName;
           if (protectedpaths::isSensitivePath(filePath.c_str())) {
@@ -3250,7 +3225,8 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
 
           // Open file for writing
           resetTaskWatchdogIfSubscribed();
-          if (!Storage.openFileForWrite("WS", filePath, wsUploadFile)) {
+          if (!Storage.ensureDirectoryExists("/.crosspoint") ||
+              !Storage.openFileForWrite("WS", WS_STAGE, wsUploadFile)) {
             wsServer->sendTXT(num, "ERROR:Failed to create file");
             wsUploadInProgress = false;
             wsUploadClientNum = 255;
@@ -3258,18 +3234,8 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
           }
           resetTaskWatchdogIfSubscribed();
 
-          // Zero-byte upload: complete immediately without waiting for BIN frames
           if (wsUploadSize == 0) {
-            // Explicit close() required: file-scope global persists beyond function scope
-            wsUploadFile.close();
-            wsLastCompleteName = wsUploadFileName;
-            wsLastCompleteSize = 0;
-            wsLastCompleteAt = millis();
-            LOG_DBG("WS", "Zero-byte upload complete: %s", filePath.c_str());
-            clearBookCache(filePath.c_str());
-            if (library::isLibraryBookFile(filePath.c_str())) library::markLibraryIndexDirty();
-            wsServer->sendTXT(num, "DONE");
-            wsLastProgressSent = 0;
+            finishWsUpload(num);
             break;
           }
 
@@ -3297,16 +3263,16 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
         return;
       }
       resetTaskWatchdogIfSubscribed();
-      size_t written = wsUploadFile.write(payload, length);
+      const bool written = wsBuffer.write(wsUploadFile, payload, length);
       resetTaskWatchdogIfSubscribed();
 
-      if (written != length) {
+      if (!written) {
         abortWsUpload("WS");
         wsServer->sendTXT(num, "ERROR:Write failed - disk full?");
         return;
       }
 
-      wsUploadReceived += written;
+      wsUploadReceived += length;
 
       // Send progress update (every 64KB or at end)
       if (wsUploadReceived - wsLastProgressSent >= 65536 || wsUploadReceived >= wsUploadSize) {
@@ -3316,32 +3282,7 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
       }
 
       // Check if upload complete
-      if (wsUploadReceived >= wsUploadSize) {
-        // Explicit close() required: file-scope global persists beyond function scope
-        wsUploadFile.close();
-        wsUploadInProgress = false;
-        wsUploadClientNum = 255;
-
-        wsLastCompleteName = wsUploadFileName;
-        wsLastCompleteSize = wsUploadSize;
-        wsLastCompleteAt = millis();
-
-        unsigned long elapsed = millis() - wsUploadStartTime;
-        float kbps = (elapsed > 0) ? (wsUploadSize / 1024.0) / (elapsed / 1000.0) : 0;
-
-        LOG_DBG("WS", "Upload complete: %s (%d bytes in %lu ms, %.1f KB/s)", wsUploadFileName.c_str(), wsUploadSize,
-                elapsed, kbps);
-
-        // Clear epub cache after uploading the file
-        String filePath = wsUploadPath;
-        if (!filePath.endsWith("/")) filePath += "/";
-        filePath += wsUploadFileName;
-        clearBookCache(filePath.c_str());
-        if (library::isLibraryBookFile(filePath.c_str())) library::markLibraryIndexDirty();
-
-        wsServer->sendTXT(num, "DONE");
-        wsLastProgressSent = 0;
-      }
+      if (wsUploadReceived == wsUploadSize) finishWsUpload(num);
       break;
     }
 
@@ -3494,42 +3435,26 @@ void CrossPointWebServer::handleFontUploadData() {
       }
 
       char path[128];
-      FontInstaller::buildFontPath(family.c_str(), filename.c_str(), path, sizeof(path));
+      if (!FontInstaller::buildFontPath(family.c_str(), filename.c_str(), path, sizeof(path))) break;
       fontUpload.filePath = path;
 
-      if (!Storage.openFileForWrite("WEB", path, fontUpload.file)) {
+      if (!Storage.openFileForWrite("WEB", fontUpload.filePath + ".tmp", fontUpload.file)) {
         LOG_ERR("WEB", "Failed to open font file for write: %s", path);
         fontUpload.buffer.reset();
         break;
       }
 
+      fontUpload.filePath = path;
       fontUpload.valid = true;
       LOG_DBG("WEB", "Font upload started: %s -> %s", filename.c_str(), path);
       break;
     }
 
     case UPLOAD_FILE_WRITE: {
-      if (dropUploadIfCancelled() || !fontUpload.valid) break;
+      // WebServer still emits FILE_END after cancellation on the last chunk.
+      if (dropUploadIfCancelled()) fontUpload.valid = false;
+      if (!fontUpload.valid) break;
       resetTaskWatchdogIfSubscribed();
-
-      // Validate magic bytes on first chunk only
-      if (!fontUpload.magicChecked && upload.currentSize >= 8) {
-        bool magicOk;
-        if (fontUpload.isVector) {
-          // sfnt versions: 0x00010000 (TrueType), "OTTO" (CFF), "true" (Apple)
-          static constexpr uint8_t kTtfMagic[4] = {0x00, 0x01, 0x00, 0x00};
-          magicOk = memcmp(upload.buf, kTtfMagic, 4) == 0 || memcmp(upload.buf, "OTTO", 4) == 0 ||
-                    memcmp(upload.buf, "true", 4) == 0;
-        } else {
-          magicOk = memcmp(upload.buf, "CPFONT\0\0", 8) == 0;
-        }
-        if (!magicOk) {
-          LOG_ERR("WEB", "Invalid font magic bytes");
-          fontUpload.valid = false;
-          break;
-        }
-        fontUpload.magicChecked = true;
-      }
 
       // Buffer writes for efficiency
       size_t remaining = upload.currentSize;
@@ -3541,6 +3466,25 @@ void CrossPointWebServer::handleFontUploadData() {
         fontUpload.bufferPos += chunk;
         src += chunk;
         remaining -= chunk;
+
+        if (!fontUpload.magicChecked && fontUpload.bufferPos >= 8) {
+          bool magicOk;
+          if (fontUpload.isVector) {
+            // sfnt versions: 0x00010000 (TrueType), "OTTO" (CFF), "true" (Apple)
+            static constexpr uint8_t kTtfMagic[4] = {0x00, 0x01, 0x00, 0x00};
+            magicOk = memcmp(fontUpload.buffer.get(), kTtfMagic, 4) == 0 ||
+                      memcmp(fontUpload.buffer.get(), "OTTO", 4) == 0 ||
+                      memcmp(fontUpload.buffer.get(), "true", 4) == 0;
+          } else {
+            magicOk = memcmp(fontUpload.buffer.get(), "CPFONT\0\0", 8) == 0;
+          }
+          if (!magicOk) {
+            LOG_ERR("WEB", "Invalid font magic bytes");
+            fontUpload.valid = false;
+            break;
+          }
+          fontUpload.magicChecked = true;
+        }
 
         if (fontUpload.bufferPos >= FontUploadState::BUFFER_SIZE) {
           if (fontUpload.file.write(fontUpload.buffer.get(), fontUpload.bufferPos) != fontUpload.bufferPos) {
@@ -3566,15 +3510,15 @@ void CrossPointWebServer::handleFontUploadData() {
         fontUpload.bytesWritten += fontUpload.bufferPos;
         fontUpload.bufferPos = 0;
       }
-      if (fontUpload.file.isOpen()) {
-        fontUpload.file.close();
-      }
+      const bool closed = fontUpload.file.isOpen() && fontUpload.file.close();
       fontUpload.bufferPos = 0;
       fontUpload.buffer.reset();
 
-      if (!fontUpload.valid && !fontUpload.filePath.empty()) {
-        Storage.remove(fontUpload.filePath.c_str());
-      }
+      const auto tmp = fontUpload.filePath + ".tmp";
+      fontUpload.valid = fontUpload.valid && fontUpload.magicChecked && closed &&
+                         fontUpload.bytesWritten == upload.totalSize &&
+                         Storage.replaceFile(tmp.c_str(), fontUpload.filePath.c_str());
+      if (!fontUpload.valid && !fontUpload.filePath.empty()) Storage.remove(tmp.c_str());
 
       LOG_DBG("WEB", "Font upload end: valid=%d, %zu bytes", fontUpload.valid, fontUpload.bytesWritten);
       break;
@@ -3587,7 +3531,7 @@ void CrossPointWebServer::handleFontUploadData() {
         fontUpload.file.close();
       }
       if (!fontUpload.filePath.empty()) {
-        Storage.remove(fontUpload.filePath.c_str());
+        Storage.remove((fontUpload.filePath + ".tmp").c_str());
       }
       fontUpload.valid = false;
       LOG_DBG("WEB", "Font upload aborted");

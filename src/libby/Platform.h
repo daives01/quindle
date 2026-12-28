@@ -53,6 +53,7 @@ struct Request {
   std::string body;
   size_t maxReply = 64 * 1024;
   bool followRedirects = true;
+  bool repeatable = false;  // A stale connection may cause a retry.
   // Runs once the connection is open, just before the request is sent. The
   // request is then sent exactly once, and a cancel no longer interrupts it.
   // Returning false stops before anything is sent.

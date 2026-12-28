@@ -1,8 +1,10 @@
 #pragma once
 
+#include <HalStorage.h>
+
 #include <memory>
+#include <span>
 #include <string>
-#include <vector>
 
 #include "activities/UiListActivity.h"
 #include "components/OptionPopup.h"
@@ -25,7 +27,11 @@ class FileBrowserActivity final : public UiListActivity {
 
   // Files state
   std::string basepath = "/";
-  std::vector<std::string> files;
+  std::unique_ptr<std::string[]> entries;
+  std::span<std::string> files;
+  std::string displayPath;
+  int displayWidth = -1;
+  int displayFont = -1;
   std::unique_ptr<char[]> fileNameBuffer;
   OptionPopup optionPopup;
 
@@ -68,7 +74,7 @@ class FileBrowserActivity final : public UiListActivity {
   void activateSelected();
 
   // Data loading
-  void loadFiles();
+  void loadFiles(HalFile root = {});
   size_t findEntry(const std::string& name) const;
 
  public:

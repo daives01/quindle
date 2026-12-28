@@ -62,18 +62,19 @@ syncEngine::Pull syncEngine::pull(const std::string& bookPath, const bool smartS
   LOG_DBG("SYNC", "Remote progress: result=%d http=%d doc=%s", pull.result, KOReaderSyncClient::lastHttpCode,
           pull.documentHash.c_str());
 
-  if (smartSync) {
+  if (smartSync && (pull.result == KOReaderSyncClient::OK || pull.result == KOReaderSyncClient::NOT_FOUND)) {
     // The same book may have been synced under the other match method by another device.
     const std::string alternateHash =
         documentIdFor(bookPath, method == DocumentMatchMethod::FILENAME ? DocumentMatchMethod::BINARY
                                                                         : DocumentMatchMethod::FILENAME);
     KOReaderProgress alternate;
-    if (!alternateHash.empty() && alternateHash != pull.documentHash &&
-        KOReaderSyncClient::getProgress(alternateHash, alternate) == KOReaderSyncClient::OK) {
+    if (!alternateHash.empty() && alternateHash != pull.documentHash) {
+      const auto result = KOReaderSyncClient::getProgress(alternateHash, alternate);
       if (pull.result == KOReaderSyncClient::NOT_FOUND) {
-        pull.remote = std::move(alternate);
-        pull.result = KOReaderSyncClient::OK;
-      } else {
+        // Only two missing records authorize an automatic first upload.
+        pull.result = result;
+        if (result == KOReaderSyncClient::OK) pull.remote = std::move(alternate);
+      } else if (result == KOReaderSyncClient::OK) {
         pull.alternate = std::move(alternate);
       }
     }

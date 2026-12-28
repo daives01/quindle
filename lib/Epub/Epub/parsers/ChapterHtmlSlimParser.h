@@ -34,8 +34,6 @@ class ChapterHtmlSlimParser {
   bool imagePopupFired = false;   // popupFn fired for the first image probe (single-shot)
   int depth = 0;
   int skipUntilDepth = INT_MAX;
-  int boldUntilDepth = INT_MAX;
-  int italicUntilDepth = INT_MAX;
   // Depth of the open h1-h6, INT_MAX outside one. Blocks started inside it are not
   // hyphenated: a title split across lines mid-word reads badly.
   int headingDepth = INT_MAX;
@@ -44,6 +42,7 @@ class ChapterHtmlSlimParser {
   // leave one char at end for null pointer
   char partWordBuffer[MAX_WORD_SIZE + 1] = {};
   int partWordBufferIndex = 0;
+  bool zeroWidthBreak = false;
   bool nextWordContinues = false;  // true when next flushed word attaches to previous (inline element boundary)
   std::unique_ptr<ParsedText> currentTextBlock = nullptr;
   // Ruby text state
@@ -53,6 +52,8 @@ class ChapterHtmlSlimParser {
   std::string rubyTextBuffer;
   std::unique_ptr<Page> currentPage = nullptr;
   int16_t currentPageNextY = 0;
+  int16_t pendingMarginBottom = 0;
+  int takeMargin(int top = 0);
   int fontId;
   float lineCompression;
   bool extraParagraphSpacing;
@@ -161,6 +162,8 @@ class ChapterHtmlSlimParser {
   uint8_t paragraphLinesOnPage = 0;
   uint8_t keepWithNextLines = 0;                       // trailing heading lines on this page
   uint32_t recentLineOffsets[MAX_CARRIED_LINES] = {};  // visible offsets of this page's last lines, newest last
+  size_t recentLineAnchors[MAX_CARRIED_LINES] = {};
+  size_t firstUnplacedAnchor = 0;
   uint8_t recentLineCount = 0;
   size_t linesToCarry(size_t& paragraphLines) const;
   size_t keepWithNextCarry() const;
@@ -207,10 +210,10 @@ class ChapterHtmlSlimParser {
   struct ListContext {
     bool ordered = false;    // true for <ol>, false for <ul>
     bool styleNone = false;  // true when list-style-type: none is set on this list
-    int counter = 0;         // incremented before each direct <li>; used as its number when ordered
-    int depth = 0;           // parser depth at open time; matches the depth seen in endElement
-                             // for the same tag, so a hidden nested list's close can't pop
-                             // an outer list's context
+    int nextNumber = 1;
+    int depth = 0;  // parser depth at open time; matches the depth seen in endElement
+                    // for the same tag, so a hidden nested list's close can't pop
+                    // an outer list's context
   };
   std::vector<ListContext> listStack;
 
@@ -219,6 +222,7 @@ class ChapterHtmlSlimParser {
   // anchors needs ~28 KB contiguous, and a failed allocation aborts).
   int completedPageCount = 0;
   std::deque<std::pair<std::string, uint16_t>> anchorData;
+  std::deque<std::pair<uint32_t, std::string>> inlineAnchors;
   std::string pendingAnchorId;          // deferred until after previous text block is flushed
   std::vector<std::string> tocAnchors;  // the list of anchors that are TOC chapter boundaries
   uint16_t xpathParagraphIndex = 0;
@@ -241,7 +245,9 @@ class ChapterHtmlSlimParser {
   uint8_t currentFootnoteLinkId = 0;
   FootnoteEntry currentFootnote = {};
   int currentFootnoteLinkTextLen = 0;
-  std::vector<std::pair<int, FootnoteEntry>> pendingFootnotes;  // <wordIndex, entry>
+  uint32_t footnoteStart = 0;
+  std::vector<std::pair<uint32_t, FootnoteEntry>> pendingFootnotes;
+  bool blockPreservesWhitespace = false;
   int wordsExtractedInBlock = 0;
   // Latched when a ParsedText could not be created (OOM). Together with
   // ParsedText::hadDroppedWords() this turns layout OOM into ParseStatus::Error
@@ -262,6 +268,7 @@ class ChapterHtmlSlimParser {
   void updateEffectiveInlineStyle();
   void startNewTextBlock(const BlockStyle& blockStyle, bool paragraphEnd = true);
   void flushPendingAnchor();
+  void placeAnchors();
   void completeCurrentPage();
   void emitCurrentPage();
   void noteContent(int top, int bottom);
@@ -307,7 +314,6 @@ class ChapterHtmlSlimParser {
   // XML callbacks
   static void XMLCALL startElement(void* userData, const XML_Char* name, const XML_Char** atts);
   static void XMLCALL characterData(void* userData, const XML_Char* s, int len);
-  static void XMLCALL defaultHandlerExpand(void* userData, const XML_Char* s, int len);
   static void XMLCALL endElement(void* userData, const XML_Char* name);
 
  public:

@@ -150,8 +150,10 @@ void ReaderActivity::onExit() {
   }
 
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
-  APP_STATE.readerActivityLoadCount = 0;
-  APP_STATE.saveToFile();
+  if (APP_STATE.readerActivityLoadCount) {
+    APP_STATE.readerActivityLoadCount = 0;
+    APP_STATE.saveToFile();
+  }
 
   endOfBookOptions.reset();
   endOfBookOptionsReady.store(false, std::memory_order_release);
@@ -281,7 +283,8 @@ void ReaderActivity::loop() {
   const bool changed = skip ? skipPages(prevTriggered ? -10 : 10) : pageTurn(!prevTriggered);
   // A skip is navigation, not reading: it never counts toward session dwell.
   notePageTurn(!skip && !prevTriggered, changed);
-  if (changed && (touch.prev || touch.next)) haptic_feedback::touchAction(skip);
+  if (!changed) return;
+  if (touch.prev || touch.next) haptic_feedback::touchAction(skip);
   requestUpdate();
 }
 

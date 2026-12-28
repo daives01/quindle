@@ -7,10 +7,13 @@
 #include <utility>
 #include <vector>
 
+namespace freeink {
+class SecureHttpClient;
+}
+
 /**
- * HTTP client utility for fetching content and downloading files. Built on
- * esp_http_client: https is verified against the CA bundle, plain http is
- * used for local servers (transport is chosen from the URL scheme).
+ * HTTP client utility for fetching content and downloading files. The URL
+ * picks http or https. Only fetchVerified() checks who the server is.
  */
 class HttpDownloader {
  public:
@@ -62,7 +65,14 @@ class HttpDownloader {
    * Stream the response body to onData as it arrives, without buffering it.
    */
   static bool fetchUrl(const std::string& url, const DataCallback& onData, const std::string& username = "",
-                       const std::string& password = "", const std::vector<Header>& headers = {});
+                       const std::string& password = "", const std::vector<Header>& headers = {},
+                       const std::function<bool()>& cancelled = nullptr);
+
+  /**
+   * fetchUrl over https only, refusing a server whose certificate does not
+   * lead to one of ROOT_CERTIFICATES. Needs the clock set.
+   */
+  static bool fetchVerified(const std::string& url, const DataCallback& onData);
 
   /**
    * Authentication and response inspection options for fetchUrl/postForm.
@@ -87,6 +97,10 @@ class HttpDownloader {
     int* statusOut = nullptr;
     std::string* wwwAuthenticateOut = nullptr;
     bool captureErrorBody = false;
+    freeink::SecureHttpClient* session = nullptr;
+    std::string* etagOut = nullptr;
+    std::string* lastModifiedOut = nullptr;
+    std::function<bool()> cancelled;
   };
 
   static bool fetchUrl(const std::string& url, const DataCallback& onData, const FetchOptions& options);
@@ -94,7 +108,7 @@ class HttpDownloader {
   /**
    * POST an application/x-www-form-urlencoded body (e.g. an OAuth token
    * request) and collect the response body (any status) into outResponse,
-   * capped at a few KB. Returns true when the response status is 2xx.
+   * capped at a few KB. Returns true for a complete 2xx reply within the cap.
    */
   static bool postForm(const std::string& url, const std::string& formBody, std::string& outResponse,
                        int* statusOut = nullptr);
@@ -109,7 +123,8 @@ class HttpDownloader {
    * buffer — the OOM site on low-heap C3 boards).
    */
   static DownloadError downloadToFile(const std::string& url, const std::string& destPath,
-                                      ProgressCallback progress = nullptr, const bool* cancelFlag = nullptr,
+                                      ProgressCallback progress = nullptr,
+                                      const std::function<bool()>& cancelled = nullptr,
                                       const std::string& username = "", const std::string& password = "",
                                       const std::vector<Header>& headers = {}, bool downgradeRedirectsToHttp = false);
 

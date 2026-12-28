@@ -1,6 +1,8 @@
 """Compile production button mapping; run with python3 test/test_side_button_orientation.py."""
 
 from pathlib import Path
+from cpp_block import block
+from host_sources import emit_sources
 import subprocess
 import tempfile
 
@@ -16,7 +18,8 @@ migration = settings[migration_start:settings.index("\n  }", migration_start) + 
 
 panel = (ROOT / "src/activities/util/FrontlightPanelActivity.cpp").read_text()
 preview_setup = panel[panel.index("    static constexpr fui::Rotation rotations[]"):panel.index("    const fui::Rect row = screen.takeTop(kQuickControlSize)")]
-preview_draw = panel[panel.index("      screen.target().bitmap(iconRect"):panel.index("      // A tile whose function")]
+bitmap = panel[panel.index("      screen.target().bitmap(iconRect"):]
+preview_draw = bitmap[:bitmap.index(";") + 1] + "\n" + block(bitmap, "if (id == 2)")
 reader = (ROOT / "src/activities/reader/ReaderUtils.h").read_text()
 detect_turn = reader[reader.index("struct FrontPageTurnButtons"):reader.index("struct TouchPageTurn")]
 
@@ -210,6 +213,7 @@ int main() {
   assert(checks == 3360);
 }
 """
+emit_sources({"test.cpp": harness, "HalGPIO.h": stub})
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
     (tmp / "HalGPIO.h").write_text(stub)

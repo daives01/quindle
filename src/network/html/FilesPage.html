@@ -1212,7 +1212,7 @@
 <script src="/js/plugin-host.js"></script>
 <script>
   // get current path from query parameter
-  const currentPath = decodeURIComponent(new URLSearchParams(window.location.search).get('path') || '/');
+  const currentPath = new URLSearchParams(window.location.search).get('path') || '/';
 
   if (currentPath !== '/') {
     const leaf = currentPath.split('/').filter(Boolean).pop();
@@ -1339,7 +1339,6 @@
     });
 
     const breadcrumbs = document.getElementById('directory-breadcrumbs');
-    const fileTable = document.getElementById('file-table');
 
     const segments = currentPath.split('/').filter(Boolean);
     breadcrumbs.replaceChildren();
@@ -1380,6 +1379,11 @@
       });
     }
 
+    await refreshFiles();
+  }
+
+  async function refreshFiles() {
+    const fileTable = document.getElementById('file-table');
     let files = [];
     try {
       const response = await fetch('/api/files?path=' + encodeURIComponent(currentPath) + '&_=' + Date.now());
@@ -3336,15 +3340,6 @@ function reserveAvailableUploadFilename(fileName, usedFileNames) {
   return candidateName;
 }
 
-async function fetchExistingUploadNames() {
-  const response = await fetch('/api/files?path=' + encodeURIComponent(currentPath) + '&_=' + Date.now());
-  if (!response.ok) {
-    throw new Error(response.status + ' ' + response.statusText);
-  }
-  const entries = await response.json();
-  return new Set(entries.map(entry => entry.name.normalize('NFC').toLowerCase()));
-}
-
 // Get WebSocket URL based on current page location
 function getWsUrl() {
   const host = window.location.hostname;
@@ -3354,7 +3349,13 @@ function getWsUrl() {
 // Upload file via WebSocket (faster, binary protocol)
 function uploadFileWebSocket(file, onProgress, onComplete, onError) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(getWsUrl());
+    let ws;
+    try {
+      ws = new WebSocket(getWsUrl());
+    } catch {
+      reject(new Error('WebSocket connection failed'));
+      return;
+    }
     currentUploadWs = ws;
     let uploadStarted = false;
     let sendingChunks = false;
@@ -3375,9 +3376,6 @@ function uploadFileWebSocket(file, onProgress, onComplete, onError) {
       if (msg === 'READY') {
         uploadStarted = true;
         sendingChunks = true;
-
-        // Small delay to let connection stabilize
-        await new Promise(r => setTimeout(r, 50));
 
         try {
           // Send file in chunks
@@ -3519,7 +3517,10 @@ async function uploadFile() {
   isUploadInProgress = true;
   let usedFileNames;
   try {
-    usedFileNames = await fetchExistingUploadNames();
+    // Another device may have added files since this page was loaded.
+    const response = await fetch('/api/files?path=' + encodeURIComponent(currentPath) + '&_=' + Date.now());
+    if (!response.ok) throw new Error(response.status + ' ' + response.statusText);
+    usedFileNames = new Set((await response.json()).map(file => file.name.normalize('NFC').toLowerCase()));
   } catch (error) {
     isUploadInProgress = false;
     showWebAlert('Failed to check existing files: ' + error.message);
@@ -3554,6 +3555,23 @@ async function uploadFile() {
     showLog();
   }
 
+  function showPendingUploads() {
+    // A page reload would discard the other files waiting for Retry.
+    failedUploadsGlobal = failedUploadsGlobal.filter(entry => !files.includes(entry.file)).concat(failedFiles);
+    isUploadInProgress = false;
+    document.getElementById('uploadModalClose').classList.remove('disabled');
+    closeUploadModal();
+    showFailedUploadsBanner();
+    refreshFiles();
+  }
+
+  function stopIfCancelled() {
+    if (uploadGeneration !== myGeneration) return true;
+    if (!operationCancelled) return false;
+    restoreAfterCancel();
+    return true;
+  }
+
   async function uploadNextFile() {
     if (currentIndex >= files.length) {
       // All files processed - show summary
@@ -3561,17 +3579,9 @@ async function uploadFile() {
         progressFill.style.backgroundColor = 'var(--success-color)';
         progressText.textContent = 'All uploads complete!';
 
-        // Finalize batch log if in batch mode
-        if (useBatchLog) {
-          finalizeBatchLog();
-          setTimeout(() => {
-            window.location.reload();
-          }, 2000);
-        } else {
-          setTimeout(() => {
-            window.location.reload();
-          }, 1000);
-        }
+        if (useBatchLog) finalizeBatchLog();
+        if (failedUploadsGlobal.some(entry => !files.includes(entry.file))) return showPendingUploads();
+        setTimeout(() => window.location.reload(), useBatchLog ? 2000 : 1000);
       } else {
         progressFill.style.backgroundColor = 'var(--danger-color)';
         const failedList = failedFiles.map(f => f.name).join(', ');
@@ -3585,17 +3595,7 @@ async function uploadFile() {
           finalizeBatchLog();
         }
 
-        // Only show banner if THIS upload session had failures
-        // Use local failedFiles, not the global shared variable
-        if (failedFiles.length > 0) {
-          // Accumulate failed uploads to global (don't replace)
-          failedUploadsGlobal = failedUploadsGlobal.concat(failedFiles);
-          // Clear flag and close modal, then show banner with retry options
-          isUploadInProgress = false;
-          document.getElementById('uploadModalClose').classList.remove('disabled');
-          closeUploadModal();
-          showFailedUploadsBanner();
-        }
+        showPendingUploads();
       }
       return;
     }
@@ -3622,6 +3622,7 @@ async function uploadFile() {
       progressText.style.color = '';
       progressText.textContent = `Reading metadata for ${file.name} (${currentIndex + 1}/${files.length})...`;
       file = await maybeRenameEbookFile(file);
+      if (stopIfCancelled()) return;
       if (file.name !== originalName) {
         console.log(`[Upload] Renamed from metadata: ${originalName} -> ${file.name}`);
       }
@@ -3687,13 +3688,7 @@ async function uploadFile() {
           });
         });
 
-        // Show retry banner immediately with all failed files
-        failedUploadsGlobal = failedUploadsGlobal.concat(failedFiles);
-        isUploadInProgress = false;
-        document.getElementById('uploadModalClose').classList.remove('disabled');
-        closeUploadModal();
-        showFailedUploadsBanner();
-        return; // Stop processing
+        return showPendingUploads();
       }
 
       currentIndex++;
@@ -3731,7 +3726,7 @@ async function uploadFile() {
           convOriginalSize = origFileSize;
           convNewSize = convertedBlob.size;
         } catch (convError) {
-          if (operationCancelled) { if (uploadGeneration === myGeneration) restoreAfterCancel(); return; }
+          if (stopIfCancelled()) return;
           console.error('Conversion error:', convError);
           // Log the error
           logError(`Conversion failed: ${convError.message}`);
@@ -3753,6 +3748,7 @@ async function uploadFile() {
         }
       }
 
+      if (stopIfCancelled()) return;
       if (useWebSocket) {
         await uploadFileWebSocket(file, onProgress, null, null);
       } else {
@@ -3763,7 +3759,7 @@ async function uploadFile() {
       progressText.textContent = `Upload complete: ${file.name}`;
       onComplete();
     } catch (error) {
-      if (operationCancelled) { if (uploadGeneration === myGeneration) restoreAfterCancel(); return; }
+      if (stopIfCancelled()) return;
       console.error('Upload error:', error);
       // Log upload error if conversion succeeded but upload failed
       if (conversionSucceeded) {
@@ -3779,6 +3775,7 @@ async function uploadFile() {
           await uploadFileHTTP(file, onProgress, null, null);
           onComplete();
         } catch (httpError) {
+          if (stopIfCancelled()) return;
           onError(httpError.message);
         }
       } else {
@@ -3833,14 +3830,6 @@ function retrySingleUpload(index) {
   const fileInput = document.getElementById('fileInput');
   fileInput.files = dt.files;
 
-  // Remove this file from failed list
-  failedUploadsGlobal.splice(index, 1);
-
-  // If no more failed files, hide banner
-  if (failedUploadsGlobal.length === 0) {
-    dismissFailedUploads();
-  }
-
   // Open modal and trigger upload
   openUploadModal();
   validateFile();
@@ -3857,10 +3846,6 @@ function retryAllFailedUploads() {
 
   const fileInput = document.getElementById('fileInput');
   fileInput.files = dt.files;
-
-  // Clear failed files list
-  failedUploadsGlobal = [];
-  dismissFailedUploads();
 
   // Open modal and trigger upload
   openUploadModal();

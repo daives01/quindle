@@ -1,4 +1,5 @@
 from pathlib import Path
+from cpp_block import block
 import re
 
 root = Path(__file__).resolve().parents[1]
@@ -24,7 +25,7 @@ assert "metrics.headerShowsClock &&" not in base
 assert "status.clockCentered = metrics.headerClockCentered" not in base
 # The band top moves to the shared status slot; bezel clearance stays in
 # the board's headerOffsetY, so the viewable inset must not enter the shift.
-shift_helper = base.split("int headerBandTopShift(", 1)[1].split("}  // namespace", 1)[0]
+shift_helper = block(base, "int headerBandTopShift(")
 assert re.search(
     r"return\s+BaseTheme::HEADER_STATUS_TOP\s*-\s*"
     r"UITheme::getInstance\(\)\.getMetrics\(\)\.topPadding\s*;",

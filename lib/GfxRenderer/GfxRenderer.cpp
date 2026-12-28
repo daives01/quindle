@@ -6,6 +6,7 @@
 #include <ComplexShaper.h>
 #include <FontDecompressor.h>
 #include <HalGPIO.h>
+#include <HalMemory.h>
 #include <ImageOpsConfig.h>
 #include <IndicReorder.h>
 #include <IndicScripts.h>
@@ -22,6 +23,7 @@
 #include "../Memory/Memory.h"
 #include "FontCacheManager.h"
 #include "GlyphBitmap.h"
+#include "GlyphMasks.h"
 #include "ScaledGlyph.h"
 
 #if CROSSPOINT_ACCELERATED_IMAGES
@@ -518,16 +520,12 @@ enum class TextRotation { None, Rotated90CW };
 //
 // drawText() scales the advance width by the same factor so layout reserves exactly
 // the right horizontal space for the scaled glyph.
-static void renderCharScaled(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode,
-                             const EpdFontFamily& fontFamily, const uint32_t cp, int cursorX, int cursorY,
-                             const bool pixelState, const EpdFontFamily::Style style, const int scaleNum,
-                             const int scaleDen) {
-  if (renderer.grayPlanesAreAbsolute()) renderMode = GfxRenderer::BW;
-  EpdGlyph scratch;
-  GlyphBitmapSource source;
-  const EpdGlyph* glyph = fontFamily.getGlyphMetrics(cp, scratch, style, &source);
-  const auto* fontData = source.font;
+static void renderCharScaled(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode, const EpdGlyph* glyph,
+                             const GlyphBitmapSource& source, int cursorX, int cursorY, const bool pixelState,
+                             const int scaleNum, const int scaleDen) {
   if (!glyph) return;
+  if (renderer.grayPlanesAreAbsolute()) renderMode = GfxRenderer::BW;
+  const auto* fontData = source.font;
 
   const int srcW = glyph->width;
   const int srcH = glyph->height;
@@ -574,18 +572,11 @@ static void renderCharScaled(const GfxRenderer& renderer, GfxRenderer::RenderMod
 }
 
 template <TextRotation rotation = TextRotation::None>
-static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode,
-                           const EpdFontFamily& fontFamily, const uint32_t cp, int cursorX, int cursorY,
-                           const bool pixelState, const EpdFontFamily::Style style) {
+static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode, const EpdGlyph* glyph,
+                           const GlyphBitmapSource& source, int cursorX, int cursorY, const bool pixelState) {
+  if (!glyph) return;
   if (renderer.grayPlanesAreAbsolute()) renderMode = GfxRenderer::BW;
-  EpdGlyph scratch;
-  GlyphBitmapSource source;
-  const EpdGlyph* glyph = fontFamily.getGlyphMetrics(cp, scratch, style, &source);
   const auto* fontData = source.font;
-  if (!glyph) {
-    if (!fontFamily.hasGlyphFallback()) LOG_ERR("GFX", "No glyph for codepoint %d", cp);
-    return;
-  }
 
   const bool is2Bit = fontData->is2Bit;
   const uint8_t width = glyph->width;
@@ -630,7 +621,7 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
   } else {
     frame = {cursorX + left, cursorY - top, 1, 0, 0, 1};
   }
-  renderer.drawGlyphBitmap(bitmap, width, height, frame, is2Bit, renderMode, pixelState);
+  renderer.drawGlyphBitmap(bitmap, width, height, frame, is2Bit, renderMode, pixelState, &source);
 }
 
 // Draw an unscaled glyph placed by a logical frame. Equivalent to calling
@@ -639,7 +630,7 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
 // once per pixel.
 void GfxRenderer::drawGlyphBitmap(const uint8_t* bitmap, const int width, const int height,
                                   const glyphBitmap::Frame& frame, const bool twoBit, const RenderMode mode,
-                                  const bool state) const {
+                                  const bool state, const GlyphBitmapSource* source) const {
   // Apply the logical clip rectangle before rotating, in glyph-local pixels.
   glyphBitmap::Clip clip{0, 0, width, height};
   glyphBitmap::clipToRect(frame, clipLeft_, clipTop_, clipRight_, clipBottom_, clip);
@@ -664,6 +655,17 @@ void GfxRenderer::drawGlyphBitmap(const uint8_t* bitmap, const int width, const 
                                    : mode == GRAYSCALE_MSB ? glyphBitmap::Plane::GrayMSB
                                                            : glyphBitmap::Plane::GrayLSB;
 #ifdef BOARD_HAS_PSRAM
+  if (twoBit && source && source->font->groups && !source->font->glyphMissCtx) {
+    // Built-in compressed data lives in flash. Page and hot-group bitmap pointers are transient.
+    using Cache = std::array<glyphBitmap::Masks, 64>;
+    static auto storage = HalMemory::allocatePsram(sizeof(Cache));
+    static Cache* cache = storage ? new (storage.get()) Cache : nullptr;
+    const auto maskPlane =
+        _grayPairMsb ? (absoluteGrayPlanes ? glyphBitmap::Plane::BW : glyphBitmap::Plane::GrayLSB) : plane;
+    if (cache && (*cache)[source->index % cache->size()].draw(source->font->bitmap, source->index, bitmap, width,
+                                                              height, target, clip, maskPlane, state, _grayPairMsb))
+      return;
+  }
   if (_grayPairMsb) {
     glyphBitmap::drawGrayPair(bitmap, width, height, twoBit, absoluteGrayPlanes, state, target, _grayPairMsb, clip);
     return;
@@ -841,14 +843,16 @@ void GfxRenderer::drawVisualText(const int fontId, const int resolvedFontId, con
     if (!isShapedGlyph && (utf8IsCombiningMark(cp) || BidiUtils::isTransparentMark(cp))) {
       // getGlyph falls back to U+FFFD, which would be stamped over the base.
       if (!font.hasCodepoint(cp, style)) continue;
-      const auto combiningGlyph = font.getGlyph(cp, style);
+      EpdGlyph scratch;
+      GlyphBitmapSource source;
+      const auto combiningGlyph = font.getGlyph(cp, scratch, style, &source);
       if (!combiningGlyph) continue;
       const auto anchor = combiningMark::anchorFor(cp);
       const int raiseBy =
           combiningMark::raiseAboveBase(anchor, combiningGlyph->top, combiningGlyph->height, lastBaseTop);
       const int combiningX = combiningMark::anchorOver(anchor, lastBaseX, lastBaseLeft, lastBaseWidth,
                                                        combiningGlyph->left, combiningGlyph->width);
-      renderCharImpl<TextRotation::None>(*this, renderMode, font, cp, combiningX, yPos - raiseBy, black, style);
+      renderCharImpl<TextRotation::None>(*this, renderMode, combiningGlyph, source, combiningX, yPos - raiseBy, black);
       continue;
     }
 
@@ -864,7 +868,9 @@ void GfxRenderer::drawVisualText(const int fontId, const int resolvedFontId, con
     const bool fromSmallFont = isSmallCap && smallFont != nullptr && !isSupSub;
     const EpdFontFamily& glyphFont = fromSmallFont ? *smallFont : font;
     EpdGlyph scratch;
-    const EpdGlyph* glyph = glyphFont.getGlyphMetrics(cp, scratch, style);
+    GlyphBitmapSource source;
+    const EpdGlyph* glyph = glyphFont.getGlyphMetrics(cp, scratch, style, &source);
+    if (!glyph && !glyphFont.hasGlyphFallback()) LOG_ERR("GFX", "No glyph for codepoint %d", cp);
     // Neither the UI font nor its built-in fallback covers cp.
     if (!glyph && !isShapedGlyph && glyphFont.hasGlyphFallback()) continue;
 
@@ -892,13 +898,13 @@ void GfxRenderer::drawVisualText(const int fontId, const int resolvedFontId, con
       dx /= 2;
       dy /= 2;
       // yPos already carries the vertical offset applied by TextBlock::render().
-      renderCharScaled(*this, renderMode, font, cp, lastBaseX + dx, yPos + dy, black, style,
+      renderCharScaled(*this, renderMode, glyph, source, lastBaseX + dx, yPos + dy, black,
                        scaledGlyph::SUP_SUB_SCALE_NUM, scaledGlyph::SUP_SUB_SCALE_DEN);
     } else if (isSmallCap && !fromSmallFont) {
-      renderCharScaled(*this, renderMode, font, cp, lastBaseX, yPos, black, style, scaledGlyph::SMALL_CAPS_SCALE_NUM,
+      renderCharScaled(*this, renderMode, glyph, source, lastBaseX, yPos, black, scaledGlyph::SMALL_CAPS_SCALE_NUM,
                        scaledGlyph::SMALL_CAPS_SCALE_DEN);
     } else {
-      renderCharImpl<TextRotation::None>(*this, renderMode, glyphFont, cp, lastBaseX + dx, yPos + dy, black, style);
+      renderCharImpl<TextRotation::None>(*this, renderMode, glyph, source, lastBaseX + dx, yPos + dy, black);
     }
     prevCp = cp;
     prevFromSmallFont = fromSmallFont;
@@ -1432,32 +1438,19 @@ void GfxRenderer::fillArc(const int maxRadius, const int cx, const int cy, const
 
   const int radiusSq = maxRadius * maxRadius;
 
-  // Avoid sqrt by scanning from outer radius inward while y grows.
-  int x = maxRadius;
-  for (int dy = 0; dy <= maxRadius; ++dy) {
-    while (x > 0 && (x * x + dy * dy) > radiusSq) {
-      --x;
-    }
-    if (x < 0) break;
-
-    const int py = cy + yDir * dy;
-    if (py < 0 || py >= getScreenHeight()) continue;
-
-    int x0 = cx;
-    int x1 = cx + xDir * x;
-    if (x0 > x1) std::swap(x0, x1);
-    const int width = x1 - x0 + 1;
-
-    if (width <= 0) continue;
-
-    if constexpr (color == Color::Black) {
-      fillRect(x0, py, width, 1, true);
-    } else if constexpr (color == Color::White) {
-      fillRect(x0, py, width, 1, false);
-    } else {
-      // LightGray / DarkGray: use existing dithered fill path.
-      fillRectDither(x0, py, width, 1, color);
-    }
+  // Group consecutive scanlines of equal length and fill along physical framebuffer rows.
+  const bool portrait = orientation == Portrait || orientation == PortraitInverted;
+  int extent = maxRadius;
+  for (int first = 0; first <= maxRadius;) {
+    while (extent * extent + first * first > radiusSq) --extent;
+    int last = first;
+    while (last < maxRadius && extent * extent + (last + 1) * (last + 1) <= radiusSq) ++last;
+    const int dx = portrait ? first : 0;
+    const int dy = portrait ? 0 : first;
+    const int right = portrait ? last : extent;
+    const int bottom = portrait ? extent : last;
+    fillRectImpl<color>(cx + (xDir > 0 ? dx : -right), cy + (yDir > 0 ? dy : -bottom), right - dx + 1, bottom - dy + 1);
+    first = last + 1;
   }
 }
 
@@ -1559,14 +1552,25 @@ void GfxRenderer::drawImage(const uint8_t bitmap[], const int x, const int y, co
 }
 
 void GfxRenderer::drawIcon(const uint8_t bitmap[], const int x, const int y, const int size) const {
-  // Plot the icon pixel-by-pixel through drawPixel (which applies the orientation
-  // transform) instead of the byte-aligned framebuffer blit. The blit snaps the
-  // icon's position to 8px (one byte) along the rotated axis, which prevents it
-  // from aligning with adjacent text; per-pixel plotting is pixel-precise.
-  // Icons are square and 1bpp (MSB-first, bit==0 = ink). The (size-1-row, col)
-  // mapping reproduces the Portrait orientation the blit produced; drawIcon is
-  // only called by the UI themes, which all render in forced Portrait.
+  // Icons are stored in portrait panel order, MSB first, zero = ink.
   const int rowBytes = (size + 7) / 8;
+  if (orientation == Portrait && !_stripActive && size > 0 && size % 8 == 0 && x >= 0 && y >= 0 &&
+      x + size <= panelHeight && y + size <= panelWidth && x >= clipLeft_ && y >= clipTop_ && x + size <= clipRight_ &&
+      y + size <= clipBottom_) {
+    const int shift = y & 7;
+    for (int row = 0; row < size; ++row) {
+      auto* dst = frameBuffer + (panelHeight - x - size + row) * panelWidthBytes + y / 8;
+      uint8_t carry = 0;
+      for (int col = 0; col < rowBytes; ++col) {
+        const uint8_t ink = ~bitmap[row * rowBytes + col];
+        dst[col] &= ~(carry | (ink >> shift));
+        carry = static_cast<uint8_t>(ink << (8 - shift));
+      }
+      if (carry) dst[rowBytes] &= ~carry;
+    }
+    return;
+  }
+
   for (int row = 0; row < size; row++) {
     for (int col = 0; col < size; col++) {
       const uint8_t byte = bitmap[row * rowBytes + (col >> 3)];
@@ -1838,7 +1842,8 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
 }
 
 void GfxRenderer::preserveImagePolarity(const int x, const int y, const int width, const int height) const {
-  if (renderMode != BW || !display.isInverted() || _stripActive || !frameBuffer || width <= 0 || height <= 0) {
+  uint8_t* const target = getWriteTarget();
+  if (renderMode != BW || !display.isInverted() || !target || width <= 0 || height <= 0) {
     return;
   }
 
@@ -1854,12 +1859,13 @@ void GfxRenderer::preserveImagePolarity(const int x, const int y, const int widt
 
   int left = std::max(0, std::min(ax, bx));
   int right = std::min(static_cast<int>(panelWidth) - 1, std::max(ax, bx));
-  int top = std::max(0, std::min(ay, by));
-  int bottom = std::min(static_cast<int>(panelHeight) - 1, std::max(ay, by));
+  const int originY = getWriteOriginY();
+  int top = std::max(originY, std::min(ay, by));
+  int bottom = std::min(originY + getWriteRows() - 1, std::max(ay, by));
   if (left > right || top > bottom) return;
 
   for (int row = top; row <= bottom; row++) {
-    uint8_t* rowData = frameBuffer + static_cast<uint32_t>(row) * panelWidthBytes;
+    uint8_t* rowData = target + static_cast<uint32_t>(row - originY) * panelWidthBytes;
     int col = left;
     while (col <= right && (col & 7) != 0) {
       rowData[col >> 3] ^= static_cast<uint8_t>(0x80U >> (col & 7));
@@ -2637,8 +2643,7 @@ int GfxRenderer::drawScaledCodepoint(const int fontId, const uint32_t cp, const 
         const int fx = (sx >> 8) & 0xFF;
         const int upper = sample(x0, y0) * (256 - fx) + sample(x0 + 1, y0) * fx;
         const int lower = sample(x0, y0 + 1) * (256 - fx) + sample(x0 + 1, y0 + 1) * fx;
-        // Interpolated coverage 0..3 in 16.16, rounded to a 2bpp level.
-        const int level = ((upper * (256 - fy) + lower * fy) + (1 << 15)) >> 16;
+        const int level = scaledGlyph::interpolatedLevel(upper * (256 - fy) + lower * fy, scale256);
         if (level == 0) continue;
         run[i >> 2] |= static_cast<uint8_t>(level << (6 - (i & 3) * 2));
         anyInk = true;
@@ -2738,7 +2743,9 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
     if (!isShapedGlyph && (utf8IsCombiningMark(cp) || BidiUtils::isTransparentMark(cp))) {
       // getGlyph falls back to U+FFFD, which would be stamped over the base.
       if (!font.hasCodepoint(cp, style)) continue;
-      const auto combiningGlyph = font.getGlyph(cp, style);
+      EpdGlyph scratch;
+      GlyphBitmapSource source;
+      const auto combiningGlyph = font.getGlyph(cp, scratch, style, &source);
       if (!combiningGlyph) continue;
       const auto anchor = combiningMark::anchorFor(cp);
       const int raiseBy =
@@ -2746,14 +2753,17 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
       const int combiningX = x - raiseBy;
       const int combiningY = combiningMark::anchorOverRotated90CW(anchor, lastBaseY, lastBaseLeft, lastBaseWidth,
                                                                   combiningGlyph->left, combiningGlyph->width);
-      renderCharImpl<TextRotation::Rotated90CW>(*this, renderMode, font, cp, combiningX, combiningY, black, style);
+      renderCharImpl<TextRotation::Rotated90CW>(*this, renderMode, combiningGlyph, source, combiningX, combiningY,
+                                                black);
       continue;
     }
 
     if (!isShapedGlyph) cp = font.applyLigatures(cp, text, style);
 
     EpdGlyph scratch;
-    const EpdGlyph* glyph = font.getGlyphMetrics(cp, scratch, style);
+    GlyphBitmapSource source;
+    const EpdGlyph* glyph = font.getGlyphMetrics(cp, scratch, style, &source);
+    if (!glyph && !font.hasGlyphFallback()) LOG_ERR("GFX", "No glyph for codepoint %d", cp);
     // Neither the UI font nor its built-in fallback covers cp.
     if (!glyph && !isShapedGlyph && font.hasGlyphFallback()) continue;
 
@@ -2770,8 +2780,8 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
     prevAdvanceFP = shaped.advanceOr(glyph ? glyph->advanceX : 0);  // 12.4 fixed-point
 
     // Text x runs along screen -y and text y along screen +x.
-    renderCharImpl<TextRotation::Rotated90CW>(*this, renderMode, font, cp, x + shaped.dy, lastBaseY - shaped.dx, black,
-                                              style);
+    renderCharImpl<TextRotation::Rotated90CW>(*this, renderMode, glyph, source, x + shaped.dy, lastBaseY - shaped.dx,
+                                              black);
     shaped.reset();
     prevCp = cp;
   }
@@ -2877,24 +2887,9 @@ bool GfxRenderer::storeBwBuffer() {
   return true;
 }
 
-/**
- * This can only be called if `storeBwBuffer` was called prior to the grayscale render.
- * It should be called to restore the BW buffer state after grayscale rendering is complete.
- * Uses chunked restoration to match chunked storage.
- */
-void GfxRenderer::restoreBwBuffer(const bool resyncPanelBaseline) {
-  // Check if all chunks are allocated
-  bool missingChunks = false;
-  for (const auto& bwBufferChunk : bwBufferChunks) {
-    if (!bwBufferChunk) {
-      missingChunks = true;
-      break;
-    }
-  }
-
-  if (missingChunks) {
-    freeBwBufferChunks();
-    return;
+bool GfxRenderer::copyStoredBwBuffer() {
+  for (const auto* chunk : bwBufferChunks) {
+    if (!chunk) return false;
   }
 
   for (size_t i = 0; i < bwBufferChunks.size(); i++) {
@@ -2903,7 +2898,11 @@ void GfxRenderer::restoreBwBuffer(const bool resyncPanelBaseline) {
     memcpy(frameBuffer + offset, bwBufferChunks[i], chunkSize);
   }
 
-  if (resyncPanelBaseline) {
+  return true;
+}
+
+void GfxRenderer::restoreBwBuffer(const bool resyncPanelBaseline) {
+  if (copyStoredBwBuffer() && resyncPanelBaseline) {
     display.cleanupGrayscaleBuffers(frameBuffer);
   }
 

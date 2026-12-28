@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "lib/Epub/Epub/hyphenation/HyphenationCommon.h"
+#include "lib/Epub/Epub/hyphenation/Hyphenator.h"
 #include "lib/Epub/Epub/hyphenation/LanguageHyphenator.h"
 #include "lib/Epub/Epub/hyphenation/LanguageRegistry.h"
 
@@ -233,3 +234,16 @@ TEST(HyphenationEval, Italian) { runLanguageEval("italian", "it", "italian_hyphe
 TEST(HyphenationEval, Polish) { runLanguageEval("polish", "pl", "polish_hyphenation_tests.txt", 98.92); }
 TEST(HyphenationEval, Swedish) { runLanguageEval("swedish", "sv", "swedish_hyphenation_tests.txt", 94.01); }
 TEST(HyphenationEval, Portuguese) { runLanguageEval("portuguese", "pt", "portuguese_hyphenation_tests.txt", 98.21); }
+
+TEST(Hyphenator, NonbreakingAndDiscretionaryHyphens) {
+  for (auto lang : {"", "en"}) {
+    Hyphenator::setPreferredLanguage(lang);
+    for (bool fallback : {false, true}) {
+      EXPECT_TRUE(Hyphenator::breakOffsets("Wi\u2011Fi", fallback).empty());
+      const auto breaks = Hyphenator::breakOffsets("Wi\u00adFi", fallback);
+      ASSERT_EQ(breaks.size(), 1u);
+      EXPECT_TRUE(breaks[0].requiresInsertedHyphen);
+    }
+  }
+  Hyphenator::setPreferredLanguage("");
+}

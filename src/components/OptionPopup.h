@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -19,15 +20,14 @@
 // task, gated by the uiReady handshake (same pattern as UiListActivity).
 // render() builds into InteractionBuffer's non-published generation
 // (beginPublishCycle()) and publishes it only once every hit() call for the
-// frame is done (publish()), so handleInput()'s routePublished()/
-// publishedData() reads on the loop task always see a complete table, never
-// one render is mid-rebuilding. uiReady closes when show() replaces the
-// popup's data, then stays open across ordinary repaints after the first
-// publication so a release cannot be dropped during a highlight repaint.
+// frame is done (publish()), so handleInput()'s routePublished() reads on the loop task always see a complete table,
+// never one render is mid-rebuilding. uiReady closes when show() replaces the popup's data, then stays open across
+// ordinary repaints after the first publication so a release cannot be dropped during a repaint.
 class OptionPopup {
  public:
   void show(StrId titleId, const StrId* optionIds, int optionCount, int currentIndex,
             std::function<void(int)> onSelect) {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex);
     title = I18N.get(titleId);
     headline.clear();
     ownedStrings.resize(optionCount);
@@ -39,6 +39,7 @@ class OptionPopup {
 
   void show(const char* titleStr, const char* const* options, int optionCount, int currentIndex,
             std::function<void(int)> onSelect) {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex);
     title = titleStr;
     headline.clear();
     ownedStrings.resize(optionCount);
@@ -52,6 +53,7 @@ class OptionPopup {
   // It wraps to several lines under the caption; the dialog grows to fit.
   void show(const char* titleStr, const char* headlineStr, const char* const* options, int optionCount,
             int currentIndex, std::function<void(int)> onSelect) {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex);
     show(titleStr, options, optionCount, currentIndex, std::move(onSelect));
     headline = headlineStr ? headlineStr : "";
   }
@@ -60,6 +62,7 @@ class OptionPopup {
   // Wi-Fi forget-network prompt. Pass an empty title for a message-only look.
   void showMessage(const char* titleStr, const char* messageStr, const char* const* options, int optionCount,
                    int currentIndex, std::function<void(int)> onSelect) {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex);
     show(titleStr, options, optionCount, currentIndex, std::move(onSelect));
     message = messageStr ? messageStr : "";
   }
@@ -68,6 +71,7 @@ class OptionPopup {
   // startOnAction puts the button cursor on the action. Pass false when a repeated press must not confirm.
   void showConfirm(const char* titleStr, const char* headlineStr, const char* messageStr, const char* action,
                    const char* cancel, const bool startOnAction, std::function<void(bool)> onAnswer) {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex);
     const char* options[] = {action, cancel};
     show(titleStr, headlineStr, options, 2, startOnAction ? 0 : 1,
          [answer = std::move(onAnswer)](const int index) { answer(index == 0); });
@@ -76,6 +80,7 @@ class OptionPopup {
   }
 
   void show(StrId titleId, std::vector<std::string> options, int currentIndex, std::function<void(int)> onSelect) {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex);
     title = I18N.get(titleId);
     headline.clear();
     ownedStrings = std::move(options);
@@ -110,18 +115,6 @@ class OptionPopup {
           haptic_feedback::touchAction();
           requestUpdate();
           return true;
-        }
-        if (snap.touchPressed) {
-          // Touch-down on an option moves the highlight (route() latched the
-          // hit as the active interaction; read it back, no re-hit-testing).
-          const int16_t idx = interactions.activeIndex();
-          if (idx >= 0) {
-            const freeink::ui::Interaction& hit = interactions.publishedData()[idx];
-            if (hit.action == ACTION_OPTION && selectedIndex != hit.value) {
-              selectedIndex = hit.value;
-              requestUpdate();
-            }
-          }
         }
       }
       if (!snap.touchReleased || snap.touchX >= 0) return true;
@@ -179,6 +172,7 @@ class OptionPopup {
   }
 
   void render(const GfxRenderer& renderer) const {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex);
     if (!active) return;
     namespace fui = freeink::ui;
 
@@ -195,8 +189,7 @@ class OptionPopup {
     // itself never dispatches, so it gets an empty snapshot.
     const fui::InputSnapshot noInput{};
 
-    // Builds into the generation handleInput()'s routePublished()/
-    // publishedData() aren't currently reading, so the loop task never sees
+    // Builds into the generation handleInput()'s routePublished() is not reading, so the loop task never sees
     // this table mid-rebuild — see publish() below and
     // InteractionBuffer::beginPublishCycle().
     interactions.beginPublishCycle();
@@ -295,7 +288,7 @@ class OptionPopup {
       options[row].state = index == selected ? fui::StateFocused : fui::StateNormal;
     }
     props.optionCount = static_cast<uint8_t>(visibleCount);
-    const int16_t height = fui::optionDialogHeight(target, props, width);
+    const int16_t height = fui::clampI16(singleOptionHeight + (visibleCount - 1) * (props.buttonHeight + props.gap));
     const fui::Rect dialogRect = fui::centeredRect(screen, fui::Size{width, height});
 
     // Chrome guard first, options after: route() scans newest-first, so the
@@ -358,7 +351,9 @@ class OptionPopup {
     active = count > 0;
   }
 
-  bool active = false;
+  // show() runs on the loop task and may replace the texts render() is drawing.
+  mutable std::recursive_mutex contentMutex;
+  std::atomic<bool> active{false};
   bool buttonStyle = false;
   std::string title;
   std::string headline;

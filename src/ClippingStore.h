@@ -4,8 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
+
+#include "clippings/ClippingPreview.h"
 
 #if defined(ARDUINO_ARCH_ESP32)
 #include <sdkconfig.h>
@@ -80,7 +83,8 @@ class ClippingStore {
   bool hasClippings() const { return clippingSize != 0; }
   size_t clippingCount() const { return clippingSize; }
   const Clipping* clippingAt(size_t index) const;
-  bool readClippingPreview(size_t index, char* out, size_t outSize, size_t& outLength) const;
+  using Preview = std::array<char, clippingPreview::BUFFER_BYTES>;
+  void readClippingPreviews(size_t start, std::span<Preview> previews) const;
   bool readClippingText(size_t index, std::string& out) const;
   bool readClippingText(const Clipping& clipping, std::string& out) const;
 

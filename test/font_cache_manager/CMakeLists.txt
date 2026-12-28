@@ -1,7 +1,7 @@
 add_executable(FontCacheManagerTest
   FontCacheManagerTest.cpp
   ${REPO_ROOT}/lib/GfxRenderer/FontCacheManager.cpp
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
+  $<TARGET_OBJECTS:test_utf8>
 )
 
 target_include_directories(FontCacheManagerTest PRIVATE

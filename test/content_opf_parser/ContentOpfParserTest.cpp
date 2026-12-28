@@ -4,6 +4,7 @@
 
 #include "ContentOpfParser.h"
 #include "Epub/BookMetadataCache.h"
+#include "test/Mutations.h"
 
 namespace {
 
@@ -13,6 +14,21 @@ void parse(ContentOpfParser& parser, const std::string& xml) {
 }
 
 }  // namespace
+
+TEST(ContentOpfParserMetadata, MutatedPackage) {
+  const std::string xml = R"(<package xmlns:dc="urn:dc"><metadata><dc:title>Book &amp; Author</dc:title></metadata>
+    <manifest><item id="p" href="p.xhtml" media-type="application/xhtml+xml"/></manifest>
+    <spine><itemref idref="p"/></spine></package>)";
+  checkMutations(xml, [](const std::string& input) {
+    Storage = {};
+    BookMetadataCache cache;
+    const std::string path = "/cache", base = "OPS/";
+    ContentOpfParser parser(path, base, input.size(), &cache);
+    ASSERT_TRUE(parser.setup());
+    EXPECT_LE(parser.write(reinterpret_cast<const uint8_t*>(input.data()), input.size()), input.size());
+    EXPECT_LE(parser.title.size(), 512u);
+  });
+}
 
 TEST(ContentOpfParserMetadata, EntityCallbackDoesNotSplitOneAuthor) {
   const std::string xml =
@@ -278,37 +294,40 @@ TEST(ContentOpfParserCover, GuideOnlyCoverHasAPathWithoutAResolvedImage) {
   EXPECT_EQ(parser.guideCoverPageHref, "OPS/cover.xhtml");
 }
 
-TEST(ContentOpfParserCover, ReadingParserStillOpensManifestCache) {
+TEST(ContentOpfParserSpine, UsesTemporaryStorageOnlyWhenPsramIsUnavailable) {
   const std::string xml = R"(<package><metadata/>
-    <manifest><item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/></manifest>
-    <spine/></package>)";
-  const std::string cachePath = "/reading-cache";
-  const std::string basePath = "OPS/";
-  BookMetadataCache cache;
-  Storage = {};
-  {
+    <manifest><item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
+    <item id="part" href="one.xhtml"/></manifest>
+    <spine><itemref idref="part"/></spine></package>)";
+  const std::string cachePath = "/reading-cache", basePath = "OPS/";
+  ScopedCleanup restore{[] { HalMemory::failAllocation = false; }};
+  for (bool fail : {false, true}) {
+    HalMemory::failAllocation = fail;
+    BookMetadataCache cache;
+    Storage = {};
     ContentOpfParser parser(cachePath, basePath, xml.size(), &cache);
     parse(parser, xml);
     EXPECT_EQ(parser.coverItemHref, "OPS/cover.png");
+    EXPECT_EQ(cache.spine, (std::vector<std::string>{"OPS/one.xhtml"}));
+    EXPECT_EQ(Storage.writeOpens, fail ? 1 : 0);
+    EXPECT_EQ(Storage.readOpens, fail ? 1 : 0);
   }
-  EXPECT_EQ(Storage.writeOpens, 1);
-  EXPECT_EQ(Storage.readOpens, 1);
 }
 
 TEST(ContentOpfParserSpine, ResolvesOutOfOrderReferencesAcrossBuffers) {
   std::string xml = "<package><manifest>";
-  for (int i = 0; i < 200; ++i) {
+  for (int i = 0; i < 5000; ++i) {
     const auto n = std::to_string(i);
     xml += "<item id=\"part" + n + "\" href=\"" + n + ".xhtml\"/>";
   }
-  xml += R"(</manifest><spine><itemref idref="part199"/><itemref idref="part0"/>
+  xml += R"(</manifest><spine><itemref idref="part4999"/><itemref idref="part0"/>
     <itemref idref="missing"/><itemref idref="part90"/></spine><guide/></package>)";
   const std::string cachePath = "/cache", basePath = "OPS/";
   BookMetadataCache cache;
   Storage = {};
   ContentOpfParser parser(cachePath, basePath, xml.size(), &cache);
   parse(parser, xml);
-  EXPECT_EQ(cache.spine, (std::vector<std::string>{"OPS/199.xhtml", "OPS/0.xhtml", "OPS/90.xhtml"}));
+  EXPECT_EQ(cache.spine, (std::vector<std::string>{"OPS/4999.xhtml", "OPS/0.xhtml", "OPS/90.xhtml"}));
   EXPECT_EQ(Storage.readOpens, 1);
 }
 
@@ -318,10 +337,41 @@ TEST(ContentOpfParserSpine, RejectsFailedManifestFlush) {
   const std::string path = "/cache";
   BookMetadataCache cache;
   Storage = {};
+  HalMemory::failAllocation = true;
+  ScopedCleanup restore{[] { HalMemory::failAllocation = false; }};
   Storage.failWrite = true;
   ContentOpfParser parser(path, path, xml.size(), &cache);
   ASSERT_TRUE(parser.setup());
   EXPECT_EQ(parser.write(reinterpret_cast<const uint8_t*>(xml.data()), xml.size()), 0u);
   EXPECT_TRUE(cache.spine.empty());
   EXPECT_EQ(Storage.readOpens, 0);
+}
+
+TEST(ContentOpfParserMetadata, LimitsInflatedPackageAndRetainedManifest) {
+  const std::string path = "/cache", base = "OPS/";
+  BookMetadataCache cache;
+  ContentOpfParser oversized(path, base, 5 * 1024 * 1024, &cache);
+  EXPECT_FALSE(oversized.setup());
+  for (const std::string item : {"<item/>", "<item media-type='text/css' href='style.css'/>"}) {
+    std::string xml = "<package><manifest>";
+    for (int i = 0; i < 33000; ++i) xml += item;
+    xml += "</manifest></package>";
+    ContentOpfParser parser(path, base, xml.size(), &cache);
+    ASSERT_TRUE(parser.setup());
+    EXPECT_EQ(parser.write(reinterpret_cast<const uint8_t*>(xml.data()), xml.size()), 0u);
+    EXPECT_LT(parser.cssFiles.size(), 33000u);
+  }
+}
+
+TEST(ContentOpfParserSpine, SkipsExcessStylesheetsBeforeSpine) {
+  std::string xml = "<package><manifest>";
+  for (int i = 0; i < 2049; ++i) xml += "<item media-type='text/css' href='" + std::to_string(i) + ".css'/>";
+  xml += "<item id='p' href='p.xhtml'/></manifest><spine><itemref idref='p'/></spine></package>";
+  Storage = {};
+  BookMetadataCache cache;
+  const std::string path = "/cache", base = "OPS/";
+  ContentOpfParser parser(path, base, xml.size(), &cache);
+  parse(parser, xml);
+  EXPECT_EQ(parser.cssFiles.size(), 2048u);
+  EXPECT_EQ(cache.spine, (std::vector<std::string>{"OPS/p.xhtml"}));
 }

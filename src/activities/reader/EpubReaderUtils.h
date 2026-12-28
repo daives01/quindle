@@ -46,17 +46,13 @@ inline bool savePace(const Epub& epub, const uint32_t ms, const uint32_t progres
   const uint32_t values[2] = {ms, progress};
   uint8_t data[sizeof(values)];
   for (size_t i = 0; i < sizeof(data); ++i) data[i] = values[i / 4] >> (i % 4 * 8);
-  HalFile file;
-  return Storage.openFileForWrite("ERS", epub.getCachePath() + "/pace.bin", file) &&
-         file.write(data, sizeof(data)) == sizeof(data);
+  return ProgressFile::writeAtomic(epub.getCachePath(), data, sizeof(data), "/pace.bin");
 }
 
 inline bool loadPace(const Epub& epub, uint32_t& ms, uint32_t& progress) {
-  const std::string path = epub.getCachePath() + "/pace.bin";
   HalFile file;
   uint8_t data[8];
-  if (!Storage.exists(path.c_str()) || !Storage.openFileForRead("ERS", path, file) ||
-      file.read(data, sizeof(data)) != sizeof(data)) {
+  if (!ProgressFile::open(epub.getCachePath(), file, "/pace.bin") || file.read(data, sizeof(data)) != sizeof(data)) {
     return false;
   }
   uint32_t values[2] = {};

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <new>
 
 struct ZipInflateCtx {
   HalFile* file = nullptr;
@@ -81,6 +82,13 @@ size_t zipFillCallback(void* vctx, const uint8_t** data) {
 }  // namespace
 
 bool ZipFile::scanDirectory(const DirectoryVisitor& visit, const bool fromCursor) {
+  if (directory) {
+    for (size_t i = 0; i < directory->count; ++i) {
+      const auto& entry = directory->entries[i];
+      if (!visit(entry.name, entry.stat, entry.crc)) break;
+    }
+    return true;
+  }
   const ScopedOpenClose zip{*this};
   if (!zip || !loadZipDetails()) return false;
 
@@ -119,20 +127,62 @@ bool ZipFile::scanDirectory(const DirectoryVisitor& visit, const bool fromCursor
 }
 
 bool ZipFile::loadAllFileStatSlims() {
-  fileStatSlimCache.clear();
-  const bool complete = scanDirectory([this](std::string_view name, const FileStatSlim& stat, uint32_t) {
-    fileStatSlimCache.emplace(name, stat);
-    return true;
-  });
-  if (!complete) fileStatSlimCache.clear();
-  return complete;
+  if (directory) return true;
+  const ScopedOpenClose zip{*this};
+  if (!zip || !loadZipDetails()) return false;
+  constexpr size_t MAX_DIRECTORY_BYTES = 512 * 1024;
+  const size_t count = zipDetails.totalEntries;
+  const size_t bytes = zipDetails.centralDirEnd - zipDetails.centralDirOffset;
+  if (!count || bytes > MAX_DIRECTORY_BYTES) return false;
+  const size_t capacity = bytes - count * CENTRAL_HEADER_BYTES;
+  const size_t allocation = count * (sizeof(Directory::Entry) + sizeof(uint16_t)) + capacity;
+  if (allocation > MAX_DIRECTORY_BYTES) return false;
+  auto index = makeUniqueNoThrow<Directory>();
+  if (!index) return false;
+  index->data = HalMemory::allocatePsram(allocation);
+  if (!index->data) return false;
+  index->entries = reinterpret_cast<Directory::Entry*>(index->data.get());
+  index->order = reinterpret_cast<uint16_t*>(index->entries + count);
+  index->fileSize = file.size();
+  index->endOfData = zipDetails.centralDirOffset;
+  auto* names = reinterpret_cast<char*>(index->order + count);
+  size_t used = 0;
+  bool valid = true;
+  if (!scanDirectory([&](std::string_view name, const FileStatSlim& stat, uint32_t crc) {
+        if (name.size() > capacity - used) {
+          valid = false;
+          return false;
+        }
+        memcpy(names + used, name.data(), name.size());
+        const size_t i = index->count++;
+        index->order[i] = i;
+        new (index->entries + i) Directory::Entry{{names + used, name.size()}, stat, crc};
+        used += name.size();
+        return true;
+      }) ||
+      !valid)
+    return false;
+  auto* order = index->order;
+  std::sort(order, order + index->count,
+            [&](uint16_t a, uint16_t b) { return index->entries[a].name < index->entries[b].name; });
+  // Duplicate names depend on the scan cursor. Preserve the original lookup semantics.
+  for (size_t i = 1; i < index->count; ++i) {
+    if (index->entries[order[i - 1]].name == index->entries[order[i]].name) return false;
+  }
+  ownedDirectory = std::move(index);
+  directory = ownedDirectory.get();
+  return true;
 }
 
 bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
-  if (!fileStatSlimCache.empty()) {
-    const auto it = fileStatSlimCache.find(filename);
-    if (it == fileStatSlimCache.end()) return false;
-    *fileStat = it->second;
+  if (directory) {
+    const std::string_view name(filename);
+    auto* end = directory->order + directory->count;
+    const auto* match = std::lower_bound(directory->order, end, name, [this](uint16_t i, std::string_view key) {
+      return directory->entries[i].name < key;
+    });
+    if (match == end || directory->entries[*match].name != name) return false;
+    *fileStat = directory->entries[*match].stat;
     return true;
   }
   if (lastLookupValid && lastLookupName == filename) {
@@ -163,7 +213,7 @@ bool ZipFile::seekToData(const FileStatSlim& stat) {
   }
   const uint64_t offset =
       uint64_t{stat.localHeaderOffset} + sizeof(header) + readLe16(header + 26) + readLe16(header + 28);
-  const uint64_t end = zipDetails.isSet ? zipDetails.centralDirOffset : file.size();
+  const uint64_t end = directory ? directory->endOfData : zipDetails.isSet ? zipDetails.centralDirOffset : file.size();
   if (offset + stat.compressedSize > end ||
       (stat.method == ZIP_METHOD_STORED && stat.compressedSize != stat.uncompressedSize))
     return false;
@@ -211,9 +261,8 @@ bool ZipFile::loadZipDetails() {
 }
 
 bool ZipFile::open() {
-  if (!Storage.openFileForRead("ZIP", filePath, file)) {
-    return false;
-  }
+  if (!Storage.openFileForRead("ZIP", filePath, file)) return false;
+  if (directory && file.size() != directory->fileSize) directory = nullptr;
   return true;
 }
 
@@ -292,7 +341,8 @@ uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const boo
 
     // Continue out of block with data set
   } else if (fileStat.method == ZIP_METHOD_DEFLATED) {
-    auto* fileReadBuffer = static_cast<uint8_t*>(malloc(1024));
+    const size_t readBufferSize = std::clamp<size_t>(deflatedDataSize, 1, 8192);
+    auto* fileReadBuffer = static_cast<uint8_t*>(malloc(readBufferSize));
     if (!fileReadBuffer) {
       LOG_ERR("ZIP", "Failed to allocate memory for zip file read buffer");
       free(data);
@@ -303,7 +353,7 @@ uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const boo
     ctx.file = &file;
     ctx.fileRemaining = deflatedDataSize;
     ctx.readBuf = fileReadBuffer;
-    ctx.readBufSize = 1024;
+    ctx.readBufSize = readBufferSize;
 
     // One-shot mode: `data` holds the entire output, so back-references
     // resolve inside it and no 32KB window is allocated.

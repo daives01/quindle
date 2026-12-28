@@ -51,8 +51,8 @@ except NameError:
 _UNAPPLIED = []
 
 
-def patch(path, anchor, replacement, what, marker=None):
-    """Insert `replacement` in place of `anchor`, once.
+def patch(path, anchor, replacement, what, marker=None, count=1):
+    """Insert `replacement` in place of `anchor`, once by default.
 
     `marker` is how "already applied" is decided, and it needs to be something
     the insertion leaves behind for good -- a symbol name, not the replacement
@@ -79,7 +79,7 @@ def patch(path, anchor, replacement, what, marker=None):
             f"[sim-catchup] !! DID NOT APPLY '{what}': anchor not found in {path.name}"
         )
         return
-    path.write_text(text.replace(anchor, replacement, 1))
+    path.write_text(text.replace(anchor, replacement, count))
     print(f"[sim-catchup] applied: {what}")
 
 
@@ -131,6 +131,21 @@ def main(env):
         "  }\n"
         "  void close() { image_ = simulator_image::DecodedImage{}; }",
         "JPEGDEC::openRAM",
+        marker="openRAM",
+    )
+    patch(
+        src / "PNGdec.h",
+        "  void close() { image_ = simulator_image::DecodedImage{}; }",
+        "  int openRAM(uint8_t *data, int size, PNG_DRAW_CALLBACK drawCb) {\n"
+        "    image_ = simulator_image::DecodedImage{};\n"
+        "    drawCb_ = drawCb;\n"
+        "    lastError_ = simulator_image::decodeImageBytes(data, static_cast<size_t>(size), 4, image_)\n"
+        "                     ? PNG_SUCCESS\n"
+        "                     : PNG_INVALID_FILE;\n"
+        "    return lastError_;\n"
+        "  }\n"
+        "  void close() { image_ = simulator_image::DecodedImage{}; }",
+        "PNG::openRAM",
         marker="openRAM",
     )
     patch(
@@ -237,10 +252,10 @@ def main(env):
     patch(
         src / "HalStorage.h",
         "  bool removeDir(const char *path);",
-        "  void prepareForDeepSleep();\n"
+        "  bool prepareForDeepSleep();\n"
         "  bool beginUsbDrive();\n"
         "  bool disconnectUsbDriveHost();\n"
-        "  void endUsbDrive();\n"
+        "  bool endUsbDrive();\n"
         "  UsbDriveState usbDriveState() const;\n"
         "  bool removeDir(const char *path);",
         "HalStorage USB Drive + deep sleep (header)",
@@ -250,10 +265,10 @@ def main(env):
     patch(
         src / "HalStorage.cpp",
         "bool HalStorage::begin() {",
-        "void HalStorage::prepareForDeepSleep() {}\n"
+        "bool HalStorage::prepareForDeepSleep() { return true; }\n"
         "bool HalStorage::beginUsbDrive() { return false; }\n"
         "bool HalStorage::disconnectUsbDriveHost() { return false; }\n"
-        "void HalStorage::endUsbDrive() {}\n"
+        "bool HalStorage::endUsbDrive() { return true; }\n"
         "UsbDriveState HalStorage::usbDriveState() const {\n"
         "  return UsbDriveState::Unsupported;\n"
         "}\n"
@@ -262,6 +277,12 @@ def main(env):
         "HalStorage USB Drive + deep sleep (impl)",
         marker="HalStorage::usbDriveState",
     )
+
+    patch(src / "HalStorage.h", "void prepareForDeepSleep() {}", "bool prepareForDeepSleep() { return true; }",
+          "checked storage shutdown", marker="bool prepareForDeepSleep()")
+    patch(src / "HalStorage.h", "void endUsbDrive();", "bool endUsbDrive();", "checked USB shutdown")
+    patch(src / "HalStorage.cpp", "void HalStorage::endUsbDrive() {}", "bool HalStorage::endUsbDrive() { return true; }",
+          "checked USB shutdown (impl)")
 
     # Upstream's new Library index asks every book for a modification time, to
     # skip re-reading one whose bytes have not changed
@@ -798,6 +819,21 @@ def main(env):
         "BoardProfile inputStyle (the X4 Pro's DigitalButtons)",
         marker="InputStyle inputStyle",
     )
+    # Epub shares its open archive with the content-protection binding.
+    patch(
+        src / "firmware_link_stubs.cpp",
+        "std::unique_ptr<freeink::content::ContentDecryptor> freeink::content::openProtectedBook(const std::string&,",
+        "class ZipFile;\n"
+        "namespace freeink::content {\n"
+        "std::unique_ptr<ContentDecryptor> openProtectedBook(const std::string&, std::string& err, ZipFile&) {\n"
+        "  err.clear();\n"
+        "  return nullptr;\n"
+        "}\n"
+        "}  // namespace freeink::content\n"
+        "std::unique_ptr<freeink::content::ContentDecryptor> freeink::content::openProtectedBook(const std::string&,",
+        "openProtectedBook with a shared archive",
+        marker="ZipFile&",
+    )
     # Two HalDisplay calls upstream added after the simulator's 84c3421d: the
     # reader's ReaderRefreshScope (#4362) tells the panel a book page is up, so
     # a panel with a reading waveform can use it, and the Picco's charge strip
@@ -812,6 +848,7 @@ def main(env):
         "  void setReaderRefresh(bool reading) { readerRefresh = reading; }\n"
         "  void restoreBaseline() {}\n"
         "  void promiseGrays() {}\n"
+        "  bool showsTextGrays() const { return false; }\n"
         "  bool readerRefresh = false;\n"
         "  bool displayRetainedGrayscaleOverlay(uint16_t, uint16_t, uint16_t, uint16_t, bool) { return false; }",
         "HalDisplay::setReaderRefresh + displayRetainedGrayscaleOverlay (no waveform on a host)",
@@ -832,6 +869,14 @@ def main(env):
         "  if (inverted) return {};\n  return {GrayscaleEncoding::OverlayMasks,\n",
         "HalDisplay: no grays while inverted",
         marker="if (inverted) return {};",
+    )
+    # The X4 Pro here has the UC8279, whose books show pictures in one refresh.
+    patch(
+        src / "HalDisplay.cpp",
+        "  return BoardConfig::ACTIVE.displayController;",
+        "  return BoardConfig::isX4Pro() ? Controller::UC8279 : BoardConfig::ACTIVE.displayController;",
+        "HalDisplay: the X4 Pro has a UC8279",
+        marker="Controller::UC8279 :",
     )
     # main.cpp powers the panel controller down between inputs (EEGO A4, #4494);
     # a host window has no controller to rest.
@@ -998,6 +1043,101 @@ void HalDisplay::continuePasses() {
         marker="touchContacts",
     )
 
+    # Keep script times, held keys, touch thresholds and firmware timers on one clock.
+    patch(
+        src / "freertos/FreeRTOS.h", "#pragma once",
+        """#pragma once
+#include <cstdlib>
+#include <chrono>
+#include <cstdint>
+inline int simulatorSpeed() {
+  static const char *value = std::getenv("CROSSPOINT_SIM_SPEED");
+  static const int speed = value ? std::atoi(value) : 1;
+  return speed > 0 && speed <= 100 ? speed : 1;
+}
+inline auto simulatorWait(int64_t ms) {
+  return std::chrono::microseconds(ms * 1000 / simulatorSpeed());
+}
+""", "simulator clock", marker="int simulatorSpeed()")
+    for unit in ("milliseconds", "microseconds"):
+        patch(src / "Arduino.h", f"duration_cast<{unit}>(steady_clock::now() - start)",
+              f"duration_cast<{unit}>((steady_clock::now() - start) * simulatorSpeed())",
+              f"scale {unit}")
+    patch(src / "Arduino.h", "std::chrono::milliseconds(ms)", "simulatorWait(ms)", "scale delay")
+    task = src / "freertos/task.h"
+    patch(task, "std::chrono::milliseconds(\n      static_cast<int64_t>(ticks)",
+          "simulatorWait(\n      static_cast<int64_t>(ticks)", "scale task delay")
+    patch(task, "std::chrono::milliseconds(ticksToWait)", "simulatorWait(ticksToWait)", "scale notify timeout")
+    gpio = src / "HalGPIO.cpp"
+    patch(gpio, "SDL_GetTicks()", "simulatorTicks()", "scale input timestamps", count=-1)
+    patch(gpio, "extern GfxRenderer renderer;", """extern GfxRenderer renderer;
+static unsigned long simulatorTicks() { return SDL_GetTicks() * simulatorSpeed(); }
+""", "scale held inputs", marker="unsigned long simulatorTicks()")
+
+    # TAPTEXT resolves the label on the last refresh, even if the next frame is being drawn.
+    screen = src / "SimScreenText.cpp"
+    patch(screen, "std::string lastLine;", "std::string lastLine;\nstd::vector<DrawnText> visible;", "visible text")
+    patch(screen, '    line = "[SIM] SCREEN:";', '    visible = drawn;\n    line = "[SIM] SCREEN:";', "snapshot labels")
+    patch(screen, "namespace sim_screen_text {", """bool simulatorLabel(const std::string &label, int &x, int &y) {
+  const std::lock_guard<std::mutex> lock(mutex);
+  for (const auto &item : visible) {
+    if (item.text != label) continue;
+    x = item.x + 4;
+    y = item.y + 4;
+    return true;
+  }
+  return false;
+}
+
+namespace sim_screen_text {""", "locate label", marker="bool simulatorLabel(")
+    patch(gpio, '      } else if (key == "QUIT") {', """      } else if (key == "TAPTEXT" && secondColon != std::string::npos) {
+        SyntheticEvent down{atMs, SyntheticAction::TouchDown};
+        down.text = item.substr(secondColon + 1);
+        syntheticEvents.push_back(down);
+        down.action = SyntheticAction::TouchUp;
+        down.atMs += 80;
+        syntheticEvents.push_back(down);
+      } else if (key == "QUIT") {""", "parse TAPTEXT", marker='key == "TAPTEXT"')
+    patch(gpio, "    event.handled = true;", r"""    static float labelX, labelY;
+    if (!event.text.empty() && (event.action == SyntheticAction::TouchDown ||
+                                event.action == SyntheticAction::TouchUp)) {
+      if (event.action == SyntheticAction::TouchDown) {
+        int x, y;
+        if (!simulatorLabel(event.text, x, y)) {
+          std::fprintf(stderr, "[SIM] Missing label: %s\n", event.text.c_str());
+          SimulatorLifecycle::setExitCode(1);
+          quitRequested.store(true);
+          return;
+        }
+        labelX = float(x) / (orientedPanelWidth() - 1);
+        labelY = float(y) / (orientedPanelHeight() - 1);
+      }
+      event.logicalNx = labelX;
+      event.logicalNy = labelY;
+    }
+    event.handled = true;""", "tap visible label", marker="Missing label:")
+    patch(gpio, "extern GfxRenderer renderer;", "extern GfxRenderer renderer;\nbool simulatorLabel(const std::string &, int &, int &);",
+          "declare label lookup", marker="bool simulatorLabel(")
+    patch(gpio, "    SDL_Delay(10);", "    extern HalDisplay display;\n    display.presentIfNeeded();\n    SDL_Delay(10);", "capture sleeping screen")
+
+    display = src / "HalDisplay.cpp"
+    saved = '    std::cerr << "[SIM] Saved screenshot: " << path << std::endl;'
+    patch(display, saved, saved + '\n    Serial.println(("[SIM] captured " + path).c_str());',
+          "signal screenshot completion", marker="[SIM] captured")
+    patch(display, "  if (!driven) return false;",
+          '  if (!driven) return false;\n  std::fprintf(stderr, "[SIM] REFRESH pass %s\\n", inverted ? "dark" : "light");',
+          "typing refresh", marker="REFRESH pass")
+    patch(display, "void HalDisplay::refreshDisplay(RefreshMode /*mode*/, bool /*turnOffScreen*/) {",
+          r"""static void logRefresh(const char *mode, bool inverted) {
+  std::fprintf(stderr, "[SIM] REFRESH %s %s\n", mode, inverted ? "dark" : "light");
+}
+void HalDisplay::refreshDisplay(RefreshMode mode, bool /*turnOffScreen*/) {
+  logRefresh(mode == FULL_REFRESH ? "full" : mode == HALF_REFRESH ? "half" : "fast", inverted);""",
+          "refresh mode and polarity", marker="static void logRefresh(")
+    patch(display, "  composeGrayscalePreview();", '  logRefresh("gray", inverted);\n  composeGrayscalePreview();\n  sim_screen_text::flush();',
+          "gray refresh")
+
+
     # -- the seam, checked rather than remembered -------------------------------
     #
     # lib/hal/HalStorage.h declares one surface; the simulator ships a SECOND
@@ -1103,7 +1243,7 @@ if env is not None:
         display.write_text(display.read_text().replace('public:', 'public:\n void setOverlayFullTone(bool) {}', 1))
     for header, methods in {
         'HalClock': 'bool utcNow(time_t&) const {return false;}',
-        'HalGPIO': 'bool verifyPowerButtonWakeup(unsigned long){return verifyPowerButtonWakeup();} bool consumeTouchEdge(){return false;}',
+        'HalGPIO': 'bool verifyPowerButtonWakeup(unsigned long){return verifyPowerButtonWakeup();} bool waitForTouch(unsigned long ms){delay(ms);return false;} bool inputPending(){return rawInputActive();}',
         'HalPowerManager': 'bool readBatteryPercentage(uint16_t& out) const {out=getBatteryPercentage(); return true;}',
         'HalDisplay': 'void imageGrayLevels(uint8_t* l) const {for(int i=0;i<4;i++) l[i]=85*i;}',
     }.items():
@@ -1111,11 +1251,26 @@ if env is not None:
         s = file.read_text()
         if methods not in s:
             file.write_text(s.replace('public:', 'public:\n  '+methods, 1))
-    sha=board.parent/'mbedtls/sha256.h'
-    if 'int mbedtls_sha256(' not in sha.read_text():
-        with sha.open('a') as out:
-            out.write("""
+    # The package's incremental SHA-256 only XORs bytes. The starter games check real hashes.
+    sha = board.parent / 'mbedtls/sha256.h'
+    if 'CC_SHA256_Init' not in sha.read_text():
+        sha.write_text("""#pragma once
 #include <CommonCrypto/CommonDigest.h>
+#include <cstddef>
+#include <cstdint>
+
+using mbedtls_sha256_context = CC_SHA256_CTX;
+inline void mbedtls_sha256_init(mbedtls_sha256_context*) {}
+inline void mbedtls_sha256_free(mbedtls_sha256_context*) {}
+inline int mbedtls_sha256_starts(mbedtls_sha256_context* ctx, int shortMode) {
+  return !shortMode && CC_SHA256_Init(ctx) ? 0 : -1;
+}
+inline int mbedtls_sha256_update(mbedtls_sha256_context* ctx, const unsigned char* p, size_t n) {
+  return n <= UINT32_MAX && CC_SHA256_Update(ctx, p, static_cast<CC_LONG>(n)) ? 0 : -1;
+}
+inline int mbedtls_sha256_finish(mbedtls_sha256_context* ctx, unsigned char* result) {
+  return CC_SHA256_Final(result, ctx) ? 0 : -1;
+}
 inline int mbedtls_sha256(const unsigned char* p, size_t n, unsigned char* result, int shortMode) {
   if (shortMode || n > UINT32_MAX) return -1;
   return CC_SHA256(p, static_cast<CC_LONG>(n), result) ? 0 : -1;

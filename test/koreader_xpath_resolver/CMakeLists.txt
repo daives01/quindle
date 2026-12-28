@@ -1,7 +1,8 @@
 add_executable(KOReaderXPathResolverTest
   KOReaderXPathResolverTest.cpp
   ${REPO_ROOT}/lib/KOReaderSync/ChapterXPathResolver.cpp
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
+  ${REPO_ROOT}/lib/Epub/Epub/htmlEntities.cpp
+  $<TARGET_OBJECTS:test_utf8>
   ${REPO_ROOT}/lib/expat/xmlparse.c
   ${REPO_ROOT}/lib/expat/xmlrole.c
   ${REPO_ROOT}/lib/expat/xmltok.c

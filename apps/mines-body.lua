@@ -3,10 +3,7 @@
 local s,board,queue,save={},{},{},{}
 local MINES={10,14,18}
 local mines=10
-local function clock(t)
-  local m,s=t//60%60,t%60
-  return (t<3600 and "" or t//3600 ..(m<10 and ":0" or ":"))..m..(s<10 and ":0" or ":")..s
-end
+-- clock
 local function reset(seed)
   for i=1,85 do s[i]=0 end
   for i=1,81 do board[i]=-32 end
@@ -16,6 +13,13 @@ local function near(i,j)
   local dx=(i-1)%9-(j-1)%9
   local dy=(i-1)//9-(j-1)//9
   return dx>=-1 and dx<=1 and dy>=-1 and dy<=1
+end
+local function flags(around)
+  local n=0
+  for i=1,81 do
+    if s[i]%4==2 and (not around or near(i,around)) then n=n+1 end
+  end
+  return n
 end
 local function plant(first)
   local seed=s[82]*83+first
@@ -90,6 +94,7 @@ local function menu()
 end
 return function(k,saved,_,passed)
   -- After the boards: per level, two bytes for the time of the board and two for the best.
+  local changed=k==101 and s[85]>0
   local running=k>0 and k<121 and s[83]==1 and s[85]==0
   if k==0 then
     for i=1,512 do save[i]=saved(i) end
@@ -104,10 +109,17 @@ return function(k,saved,_,passed)
   elseif k<=81 then
     if s[84]==1 then
       if s[k]%4==2 then s[k]=s[k]-2
-      elseif s[k]%4==0 then s[k]=s[k]+2 end
+      elseif s[k]%4==0 and flags()<mines then s[k]=s[k]+2 end
     elseif s[k]%4==0 then
       if s[83]==0 then plant(k) end
       if s[k]>=4 then s[85]=1 else open(k) end
+    elseif s[k]==1 and board[k]>48 and flags(k)==board[k]-48 then
+      for i=1,81 do
+        if near(k,i) and s[i]%4==0 then
+          if s[i]>=4 then s[85]=1; break end
+          open(i)
+        end
+      end
     end
   end
   local at=257+4*save[1]
@@ -123,15 +135,16 @@ return function(k,saved,_,passed)
     else board[i]=-32 end
     if s[85]==1 and s[i]>=4 then board[i]=42 end
   end
-  if opened==81-mines then s[85]=2 end
+  if s[85]==0 and opened==81-mines then s[85]=2 end
   for i=1,85 do save[1+85*save[1]+i]=s[i] end
+  if flags>mines then flags=mines end
   local msg=mines-flags..(mines-flags==1 and " mine" or " mines")
-  if s[85]==1 then msg="" end
+  if s[85]==1 then msg="Mine hit" end
   if s[85]==2 then
     if best==0 or time<best then best=time end
-    msg=clock(time)..(time==best and "" or "   Best "..clock(best))
+    msg="Won  "..clock(time)..(time==best and "" or "   Best "..clock(best))
   end
   save[at]=time%256; save[at+1]=time//256; save[at+2]=best%256; save[at+3]=best//256
   return msg,s[85]>0 and "*New game" or s[84]==1 and "Dig|*Flag" or "*Dig|Flag",board,save,nil,
-    menu()
-end
+    menu(),changed
+end,{box=0}

@@ -4,7 +4,7 @@ add_executable(HyphenationEvaluationTest
   ${REPO_ROOT}/lib/Epub/Epub/hyphenation/LanguageRegistry.cpp
   ${REPO_ROOT}/lib/Epub/Epub/hyphenation/LiangHyphenation.cpp
   ${REPO_ROOT}/lib/Epub/Epub/hyphenation/HyphenationCommon.cpp
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
+  $<TARGET_OBJECTS:test_utf8>
 )
 
 target_include_directories(HyphenationEvaluationTest PRIVATE

@@ -331,6 +331,7 @@ TEST(OtShaperRobustness, SurvivesTruncatedAndCorruptedFonts) {
   std::mt19937 rng(1757);
   for (const Fixture& fx : fixtures()) {
     const std::vector<uint8_t> original = readFixture(fx.file);
+    ASSERT_FALSE(original.empty()) << fx.file;
     for (int round = 0; round < 40; round++) {
       std::vector<uint8_t> font = original;
       if (round % 2 == 0) {
@@ -349,7 +350,6 @@ TEST(OtShaperRobustness, SurvivesTruncatedAndCorruptedFonts) {
       }
     }
   }
-  SUCCEED();
 }
 
 // Big-endian bytes of a hand-built table.

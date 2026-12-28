@@ -31,6 +31,7 @@ class BookFontSystem {
   void open(const std::shared_ptr<Epub>& epub, GfxRenderer& renderer);
   /// Unregister every font and free the font bytes.
   void close();
+  bool hasFamilies() const { return !families_.empty(); }
 
   /// Font id for `family` at `scale` times the reader size, or 0 when the book does not embed it.
   int resolve(uint32_t family, float scale);

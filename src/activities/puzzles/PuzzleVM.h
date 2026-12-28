@@ -39,7 +39,7 @@ class PuzzleVM {
   void* recordContext = nullptr;
   bool displayChanged = false;
   bool saveChanged = false;
-  // Many squares changed, as for another puzzle.
+  // A new puzzle, inferred from changed squares unless the app says so.
   bool boardChanged = false;
   PuzzleVM() = default;
   PuzzleVM(const PuzzleVM&) = delete;
@@ -74,7 +74,8 @@ class PuzzleVM {
     lua_pushcfunction(vm, readSave);
     lua_pushcfunction(vm, readData);
     lua_pushinteger(vm, seconds);
-    if (!call(4, 6) || !text(2, frame.message, sizeof(frame.message), true) ||
+    readsLeft = 8;
+    if (!call(4, 7) || !text(2, frame.message, sizeof(frame.message), true) ||
         !text(3, frame.tools, sizeof(frame.tools)) || !lua_istable(vm, 4) || !lua_istable(vm, 5))
       return fail();
     if (lua_isnil(vm, 7)) {
@@ -83,7 +84,8 @@ class PuzzleVM {
       return fail();
     }
     int changedCells = 0;
-    if ((layout.clues && !readClues()) || (layout.notes && !readNotes())) return fail();
+    bool cluesChanged = false;
+    if ((layout.clues && !readClues(cluesChanged)) || (layout.notes && !readNotes())) return fail();
     for (int i = 0; i < layout.columns * layout.rows; i++) {
       lua_rawgeti(vm, 4, i + 1);
       const auto v = lua_tointeger(vm, -1);
@@ -94,7 +96,8 @@ class PuzzleVM {
       frame.cells[i] = static_cast<int8_t>(v);
       lua_pop(vm, 1);
     }
-    boardChanged = changedCells > layout.columns * layout.rows / 4;
+    boardChanged =
+        lua_isboolean(vm, 8) ? lua_toboolean(vm, 8) : cluesChanged || 4 * changedCells >= layout.columns * layout.rows;
     // Keep the last complete save if a later frame fails validation.
     uint8_t next[saveSize];
     for (size_t i = 0; i < saveSize; i++) {
@@ -116,9 +119,10 @@ class PuzzleVM {
   size_t used = 0, high = 0;
   char record[maxRecord]{};
   size_t recordLength = 0;
-  int recordNumber = 0;
+  int recordNumber = 0, readsLeft = 0;
   bool fail() {
     stop();
+    layout = Layout{};
     return false;
   }
   static int readSave(lua_State* s) {
@@ -136,6 +140,8 @@ class PuzzleVM {
     const auto n = lua_tointeger(s, 1);
     if (n < 1 || !self.readRecord) return 0;
     if (self.recordNumber != n) {
+      if (!self.readsLeft) interrupt(s, nullptr);
+      --self.readsLeft;
       self.recordLength = self.readRecord(self.recordContext, n, self.record, sizeof(self.record));
       self.recordNumber = self.recordLength ? n : 0;
     }
@@ -181,11 +187,14 @@ class PuzzleVM {
     lua_settop(vm, 1);
     return layout.columns > 0 && layout.rows > 0 && layout.box >= 0;
   }
-  bool readClues() {
+  bool readClues(bool& changed) {
     if (!lua_istable(vm, 6)) return false;
     for (int i = 0; i < layout.columns + layout.rows; i++) {
       lua_rawgeti(vm, 6, i + 1);
+      char before[sizeof(frame.clues[i])];
+      memcpy(before, frame.clues[i], sizeof(before));
       if (!text(-1, frame.clues[i], sizeof(frame.clues[i]))) return false;
+      changed |= strcmp(before, frame.clues[i]) != 0;
       lua_pop(vm, 1);
     }
     return true;

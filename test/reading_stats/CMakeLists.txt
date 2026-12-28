@@ -3,7 +3,7 @@ add_executable(ReadingStatsTest
   ${REPO_ROOT}/src/stats/ReadingStats.cpp
 )
 
-target_include_directories(ReadingStatsTest PRIVATE ${REPO_ROOT}/src)
+target_include_directories(ReadingStatsTest PRIVATE ${REPO_ROOT}/src ${REPO_ROOT}/lib/LibraryIndex)
 
 target_link_libraries(ReadingStatsTest PRIVATE
   crosspoint_test_common

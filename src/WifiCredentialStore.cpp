@@ -109,44 +109,57 @@ bool WifiCredentialStore::fromJson(JsonVariantConst doc) {
   return true;
 }
 
-bool WifiCredentialStore::addCredential(const std::string& ssid, const std::string& password) {
-  {
-    std::lock_guard<std::mutex> lock(credentialMutex);
-
-    // Check if this SSID already exists and update it
-    const auto cred = find_if(credentials.begin(), credentials.end(),
-                              [&ssid](const WifiCredential& cred) { return cred.ssid == ssid; });
-    if (cred != credentials.end()) {
-      cred->password = password;
-      LOG_DBG("WCS", "Updated credentials for: %s", ssid.c_str());
-    } else {
-      // Check if we've reached the limit
-      if (credentials.size() >= MAX_NETWORKS) {
-        LOG_DBG("WCS", "Cannot add more networks, limit of %zu reached", MAX_NETWORKS);
-        return false;
-      }
-
-      // Add new credential
-      credentials.push_back({ssid, password});
-      LOG_DBG("WCS", "Added credentials for: %s", ssid.c_str());
-    }
+bool WifiCredentialStore::addCredential(const std::string& ssid, const std::string& password,
+                                        const std::string& oldSsid) {
+  if (ssid.empty() || password.size() > MAX_PASSWORD_LENGTH) return false;
+  std::lock_guard<std::mutex> storeLock(storeMutex);
+  std::unique_lock<std::mutex> lock(credentialMutex);
+  const auto find = [&](const std::string& name) {
+    return std::find_if(credentials.begin(), credentials.end(),
+                        [&](const WifiCredential& cred) { return cred.ssid == name; });
+  };
+  const bool rename = !oldSsid.empty() && oldSsid != ssid;
+  if (rename && find(ssid) != credentials.end()) return false;
+  const auto cred = find(rename ? oldSsid : ssid);
+  const bool added = cred == credentials.end();
+  WifiCredential previous;
+  const bool wasLast = rename && lastConnectedSsid == oldSsid;
+  if (added) {
+    if (rename || credentials.size() >= MAX_NETWORKS) return false;
+    credentials.push_back({ssid, password});
+  } else {
+    previous = std::move(*cred);
+    *cred = {ssid, password};
+    if (wasLast) lastConnectedSsid = ssid;
   }
-  return saveToFile();
+  lock.unlock();
+  if (saveLocked()) return true;
+  lock.lock();
+  if (added) {
+    credentials.pop_back();
+  } else {
+    *cred = std::move(previous);
+    if (wasLast) lastConnectedSsid = oldSsid;
+  }
+  return false;
 }
 
 bool WifiCredentialStore::removeCredential(const std::string& ssid) {
-  {
-    std::lock_guard<std::mutex> lock(credentialMutex);
-    const auto cred = find_if(credentials.begin(), credentials.end(),
-                              [&ssid](const WifiCredential& cred) { return cred.ssid == ssid; });
-    if (cred == credentials.end()) {
-      return false;  // Not found
-    }
-    credentials.erase(cred);
-    LOG_DBG("WCS", "Removed credentials for: %s", ssid.c_str());
-    if (ssid == lastConnectedSsid) lastConnectedSsid.clear();
-  }
-  return saveToFile();
+  std::lock_guard<std::mutex> storeLock(storeMutex);
+  std::unique_lock<std::mutex> lock(credentialMutex);
+  const auto cred = std::find_if(credentials.begin(), credentials.end(),
+                                 [&ssid](const WifiCredential& cred) { return cred.ssid == ssid; });
+  if (cred == credentials.end()) return false;
+  auto removed = std::move(*cred);
+  const auto next = credentials.erase(cred);
+  const bool wasLast = ssid == lastConnectedSsid;
+  if (wasLast) lastConnectedSsid.clear();
+  lock.unlock();
+  if (saveLocked()) return true;
+  lock.lock();
+  credentials.insert(next, std::move(removed));
+  if (wasLast) lastConnectedSsid = ssid;
+  return false;
 }
 
 std::optional<WifiCredential> WifiCredentialStore::findCredential(const std::string& ssid) const {
@@ -196,12 +209,13 @@ bool WifiCredentialStore::hasSavedCredential(const std::string& ssid) const {
 }
 
 void WifiCredentialStore::setLastConnectedSsid(const std::string& ssid) {
+  std::lock_guard<std::mutex> storeLock(storeMutex);
   {
     std::lock_guard<std::mutex> lock(credentialMutex);
     if (lastConnectedSsid == ssid) return;
     lastConnectedSsid = ssid;
   }
-  saveToFile();
+  saveLocked();
 }
 
 std::string WifiCredentialStore::getLastConnectedSsid() const {

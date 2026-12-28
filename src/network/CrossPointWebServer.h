@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "TransferBuffer.h"
+
 // Structure to hold file information
 struct FileInfo {
   String name;
@@ -50,12 +52,7 @@ class CrossPointWebServer {
     // the file only after the whole upload is written.
     bool staged = false;
 
-    // Upload write buffer - batches small writes into larger SD card operations
-    // 4KB is a good balance: large enough to reduce syscall overhead, small enough
-    // to keep individual write times short and avoid watchdog issues
-    static constexpr size_t UPLOAD_BUFFER_SIZE = 4096;  // 4KB buffer
-    std::unique_ptr<uint8_t[]> buffer;
-    size_t bufferPos = 0;
+    TransferBuffer buffer;
   } upload;
 
   CrossPointWebServer();
@@ -100,6 +97,7 @@ class CrossPointWebServer {
   // WebSocket upload state
   void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length);
   static void wsEventCallback(uint8_t num, WStype_t type, uint8_t* payload, size_t length);
+  void finishWsUpload(uint8_t num);
   void abortWsUpload(const char* tag);
 
   // File scanning
@@ -118,11 +116,6 @@ class CrossPointWebServer {
   void handleFileList() const;
   void handleFileListData() const;
   void handleDownload() const;
-  // Streams an already-open file to the client in 4KB chunks, feeding the
-  // watchdog per write and aborting cleanly (rather than looping past a dead
-  // connection) if a write stalls. Caller sets headers/content-length and
-  // closes the file.
-  void streamFileToClient(HalFile& file) const;
   void handleUpload(UploadState& state) const;
   void handleUploadPost(UploadState& state) const;
   void handleCreateFolder() const;
@@ -190,6 +183,7 @@ class CrossPointWebServer {
   // One /api/plugin-fs write in flight: chunks land in `tmp`, which replaces
   // `path` only after a complete, non-empty body.
   struct PluginFsUploadState {
+    TransferBuffer buffer;
     HalFile file;
     std::string path, tmp;
     size_t bytes = 0;

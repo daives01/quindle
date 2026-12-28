@@ -38,13 +38,14 @@ bool CatalogActivity::wifiConnected() {
 }
 
 void CatalogActivity::fail(const StrId message, const std::string& detail) {
+  RenderLock lock;
   state = State::ERROR;
-  // One assignment: a render may read errorMessage once the state is ERROR.
   errorMessage = detail.empty() ? std::string(I18N.get(message)) : std::string(I18N.get(message)) + " (" + detail + ")";
   requestUpdate();
 }
 
 void CatalogActivity::beginLoading() {
+  RenderLock lock;
   state = State::LOADING;
   statusMessage = tr(STR_LOADING);
   requestUpdate(true);
@@ -149,37 +150,46 @@ void CatalogActivity::navigateButtons() {
 }
 
 void CatalogActivity::beginDownload(const std::string& title) {
+  RenderLock lock;
   state = State::DOWNLOADING;
   statusMessage = title;
+  lastRenderedPercent = -1;
   downloadProgress = downloadTotal = 0;
   cancelDownload = goHomeAfterCancel = false;
   requestUpdate(true);
 }
 
 void CatalogActivity::onDownloadProgress(const size_t downloaded, const size_t total) {
-  downloadProgress = downloaded;
-  downloadTotal = total;
   // Home cancels immediately; other configured actions are deferred to the
   // next main-loop pass by the transfer input pump.
   mappedInput.update(true);
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) cancelDownload = true;
   if (mappedInput.wasHomeGesture()) cancelDownload = goHomeAfterCancel = true;
   routeTouch(mappedInput);
-  const int percent = total > 0 ? static_cast<int>(static_cast<uint64_t>(downloaded) * 100 / total) : 0;
-  const unsigned long now = millis();
-  if (percent >= 100 || lastRenderedPercent < 0 || percent >= lastRenderedPercent + 5 ||
-      now - lastProgressUpdateMs >= 5000) {
-    lastRenderedPercent = percent;
-    lastProgressUpdateMs = now;
+  if (shouldRenderProgress(downloaded, total)) {
+    RenderLock lock;
+    downloadProgress = downloaded;
+    downloadTotal = total;
     requestUpdate(true);
   }
+}
+
+bool CatalogActivity::shouldRenderProgress(size_t downloaded, size_t total) {
+  const int percent = total ? static_cast<int>(static_cast<uint64_t>(downloaded) * 100 / total) : 0;
+  const unsigned long now = millis();
+  const unsigned long elapsed = now - lastProgressUpdateMs;
+  const bool finished = percent >= 100 && lastRenderedPercent < 100;
+  const bool advanced = elapsed >= 1000 && percent >= lastRenderedPercent + 5;
+  if (lastRenderedPercent >= 0 && !finished && !advanced && elapsed < 5000) return false;
+  lastRenderedPercent = percent;
+  lastProgressUpdateMs = now;
+  return true;
 }
 
 HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& url, const std::string& dest,
                                                             const std::string& user, const std::string& password,
                                                             const std::vector<HttpDownloader::Header>& headers,
                                                             const std::string* postBody, const char* postContentType) {
-  downloadProgress = downloadTotal = 0;
   lastDownloadStatus = 0;
   lastRenderedPercent = -1;
   lastProgressUpdateMs = 0;
@@ -187,7 +197,11 @@ HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& u
   // a multi-MB file; release them up front (they repopulate on demand) and
   // refuse to start below the floor. A doomed transfer otherwise dies
   // mid-stream with MEMORY_E, or abort()s on an interior allocation.
-  if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+  {
+    RenderLock lock;
+    downloadProgress = downloadTotal = 0;
+    if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+  }
   if (ESP.getFreeHeap() < HttpDownloader::MIN_TLS_FREE_HEAP ||
       ESP.getMaxAllocHeap() < HttpDownloader::MIN_TLS_MAX_ALLOC) {
     LOG_ERR("CAT", "Low heap for download (%u free, %u max block)", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
@@ -199,8 +213,8 @@ HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& u
         [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload);
   }
   const auto result = HttpDownloader::downloadToFile(
-      url, dest, [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload,
-      user, password, headers);
+      url, dest, [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); },
+      [this] { return cancelDownload; }, user, password, headers);
   // lastStatus() is only fresh when this request reached the server.
   if (result == HttpDownloader::HTTP_ERROR || result == HttpDownloader::UNAUTHORIZED) {
     lastDownloadStatus = HttpDownloader::lastStatus();

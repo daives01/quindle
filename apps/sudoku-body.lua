@@ -15,10 +15,7 @@ local function digit(i)
   local v=given[i] and answer[i]+512 or get(i)
   return v>512 and v-512 or 0
 end
-local function clock(t)
-  local m,s=t//60%60,t%60
-  return (t<3600 and "" or t//3600 ..(m<10 and ":0" or ":"))..m..(s<10 and ":0" or ":")..s
-end
+-- clock
 -- Two bytes for the time of the board, then two for the best time of the level.
 local function seconds(at) return s[at]+256*s[at+1] end
 local function keep(at,t) s[at]=t%256; s[at+1]=t//256 end
@@ -36,7 +33,7 @@ local function open(read,step)
     local c=read(COUNT*s[1]+n,i)
     given[i]=c<58
     answer[i]=c<58 and c-48 or c-96
-    if step~=0 or given[i] or get(i)>521 then put(i,0) end
+    if step~=0 or given[i] or get(i)==512 or get(i)>521 then put(i,0) end
   end
 end
 local function peer(i,j)
@@ -46,7 +43,7 @@ end
 local function enter(d)
   local v=get(sel)
   if s[2]==1 then
-    if v>512 then v=0 end
+    if v>512 then return end
     put(sel,v~(1<<(d-1)))
   elseif v==512+d then put(sel,0)
   else
@@ -76,7 +73,7 @@ return function(k,saved,read,passed)
   elseif k>120 then
     if k<124 and k-121~=s[1] then s[1]=k-121; open(read,0) end
   elseif solved then
-    if k==101 then open(read,1) end
+    if k==101 then open(read,nextPuzzle(number())-number()) end
   elseif k<=81 then sel=(given[k] or sel==k) and 0 or k
   elseif k<=109 then
     if sel>0 then enter(k-100) end
@@ -101,7 +98,7 @@ return function(k,saved,read,passed)
   if solved then
     local t,best=seconds(time),seconds(time+2)
     if best==0 or t<best then best=t; keep(time+2,t) end
-    msg=clock(t)..(t==best and "" or "   Best "..clock(best))
+    msg="Solved  "..clock(t)..(t==best and "" or "   Best "..clock(best))
   end
   return msg,solved and "*Next" or "123456789/"..(ask==110 and "*<|" or "<|")..(s[2]==1 and "*" or "").."Notes|Check|"..(ask==113 and "*>" or ">"),
     board,s,notes,menu()

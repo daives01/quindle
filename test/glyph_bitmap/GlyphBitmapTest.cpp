@@ -1,10 +1,12 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "lib/GfxRenderer/GlyphBitmap.h"
+#include "lib/GfxRenderer/GlyphMasks.h"
 
 namespace {
 constexpr int PANEL_WIDTH = 40;
@@ -87,6 +89,14 @@ void compare(int orientation, int rotation, bool twoBit, Plane plane, bool state
   const auto [yx, yy] = physical(orientation, x + dyX, y + dyY);
   const glyphBitmap::Target target{
       actual.data() + 16, PANEL_WIDTH, STRIDE, originY, rows, {px, py, xx - px, xy - py, yx - px, yy - py}};
+  glyphBitmap::Masks masks;
+  if (twoBit) {
+    auto cached = actual;
+    auto cachedTarget = target;
+    cachedTarget.buffer = cached.data() + 16;
+    if (masks.draw(bitmap.data(), 0, bitmap.data(), width, height, cachedTarget, local, plane, state, nullptr))
+      EXPECT_EQ(expected, cached);
+  }
   glyphBitmap::draw(bitmap.data(), width, height, twoBit, plane, state, target, local);
   EXPECT_EQ(expected, actual);
   if (plane == Plane::GrayMSB) return;
@@ -99,6 +109,16 @@ void compare(int orientation, int rotation, bool twoBit, Plane plane, bool state
   const bool absolute = plane == Plane::BW;
   glyphBitmap::drawGrayPair(bitmap.data(), width, height, twoBit, absolute, state, pairedTarget, pairMsb.data() + 16,
                             local);
+  if (twoBit) {
+    auto cachedLsb = expected, cachedMsb = expected;
+    auto cachedTarget = target;
+    cachedTarget.buffer = cachedLsb.data() + 16;
+    if (masks.draw(bitmap.data(), 0, bitmap.data(), width, height, cachedTarget, local, plane, state,
+                   cachedMsb.data() + 16)) {
+      EXPECT_EQ(cachedLsb, pairLsb);
+      EXPECT_EQ(cachedMsb, pairMsb);
+    }
+  }
   auto referenceTarget = target;
   referenceTarget.buffer = referenceLsb.data() + 16;
   glyphBitmap::draw(bitmap.data(), width, height, twoBit, plane, state, referenceTarget, local);
@@ -139,6 +159,38 @@ TEST(GlyphBitmap, EmptyAndFullyClippedGlyphsDoNotWrite) {
       compare(orientation, rotation, true, Plane::BW, true, 0, 0, 0, 0, 0, 32, {0, 0, 40, 32});
       compare(orientation, rotation, true, Plane::BW, true, 11, 9, 100, 100, 0, 32, {0, 0, 40, 32});
       compare(orientation, rotation, true, Plane::BW, true, 11, 9, 0, 0, 0, 32, {12, 10, 15, 20});
+    }
+  }
+}
+
+TEST(GlyphBitmap, ReusesMasksAcrossBitOffsetsAndRebuildsOnRotationOrCollision) {
+  glyphBitmap::Masks masks;
+  uint8_t bitmap[2][75];
+  for (int i = 0; i < 75; ++i) {
+    bitmap[0][i] = i * 73 + 17;
+    bitmap[1][i] = i * 37 + 91;
+  }
+  // Reuse the same slot for different indices, then for a different face.
+  for (auto [face, index, data] : {std::tuple{bitmap[0], 0, bitmap[0]}, std::tuple{bitmap[0], 64, bitmap[1]},
+                                   std::tuple{bitmap[1], 64, bitmap[0]}}) {
+    for (const auto axes : AXES) {
+      for (int sign : {-1, 1}) {
+        const auto [xx, xy, yx, yy] = axes;
+        const int w = xx ? 25 : 12, h = xx ? 12 : 25;
+        for (int offset = 0; offset < 8; ++offset) {
+          const int left = offset + (sign * (xx + yx) < 0 ? w - 1 : 0);
+          const int top = sign * (xy + yy) < 0 ? h - 1 : 0;
+          std::array<uint8_t, PANEL_HEIGHT * STRIDE> lsb{}, msb{}, expectedLsb{}, expectedMsb{};
+          glyphBitmap::Target target{lsb.data(), PANEL_WIDTH,  STRIDE,
+                                     0,          PANEL_HEIGHT, {left, top, sign * xx, sign * xy, sign * yx, sign * yy}};
+          glyphBitmap::Clip clip{0, 0, 25, 12};
+          ASSERT_TRUE(masks.draw(face, index, data, 25, 12, target, clip, Plane::GrayLSB, true, msb.data()));
+          target.buffer = expectedLsb.data();
+          glyphBitmap::drawGrayPair(data, 25, 12, true, false, true, target, expectedMsb.data(), clip);
+          EXPECT_EQ(lsb, expectedLsb);
+          EXPECT_EQ(msb, expectedMsb);
+        }
+      }
     }
   }
 }

@@ -112,19 +112,15 @@ void LibraryListActivity::onEnter() {
   app.on(ACTION_VIEW, &LibraryListActivity::viewActionTrampoline, this);
   if (gridView()) gridCovers.begin();
 
-  // Recent is backed by the resident store. Prune before opening the index so
-  // its persistence write never overlaps the long-lived index reader.
-  if (RECENT_BOOKS.pruneMissing()) RECENT_BOOKS.saveToFile();
-
   // Rebuild when the index is missing, invalid, or was built with the other
   // metadata mode. Otherwise entering the screen stays instant.
   const bool readMetadata = SETTINGS.libraryUseMetadata != 0;
-  const bool rebuildNeeded = library::isLibraryIndexDirty() || !index.open(library::libraryIndexPath()) ||
+  const bool rebuildNeeded = library::isLibraryIndexDirty() || !index.openCached(library::libraryIndexPath()) ||
                              index.header().metadataEnabled != readMetadata;
   if (rebuildNeeded) {
     index.close();
     rebuildIndex();
-    if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot open library index");
+    if (!index.openCached(library::libraryIndexPath())) LOG_ERR("LIB", "cannot open library index");
   }
   degraded = index.isOpen() && index.ranksDegraded();
   if (index.isOpen() && index.dedupDegraded()) {
@@ -135,7 +131,6 @@ void LibraryListActivity::onEnter() {
   // Entered while Confirm was still held (typical when launched from the home
   // menu): ignore its release, or we would open whatever sits at row 0.
   lockNextConfirmRelease = mappedInput.isPressed(MappedInputManager::Button::Confirm);
-  requestUpdate(true);
 }
 
 void LibraryListActivity::onExit() {
@@ -195,7 +190,18 @@ const RecentBook* LibraryListActivity::storeBook(const int entry) const {
   return &books[static_cast<size_t>(isDescending(sortOrder) ? entry : count - 1 - entry)];
 }
 
-void LibraryListActivity::resolvePinned() {
+void LibraryListActivity::resolvePinned(bool refresh) {
+  static uint32_t lastSnapshot = 0, lastRevision = 0;
+  static uint16_t rows[RecentBooksStore::MAX_RECENT_BOOKS];
+  if (!refresh && index.snapshotId() && lastSnapshot == index.snapshotId() &&
+      lastRevision == RECENT_BOOKS.pathRevision()) {
+    pinnedTotal = RECENT_BOOKS.getCount();
+    std::copy_n(rows, pinnedTotal, pinnedAscRows);
+    refreshOverlap();
+    return;
+  }
+  lastSnapshot = 0;
+  if (RECENT_BOOKS.pruneMissing()) RECENT_BOOKS.saveToFile();
   const auto& books = RECENT_BOOKS.getBooks();
   pinnedTotal = static_cast<uint8_t>(std::min<size_t>(books.size(), RecentBooksStore::MAX_RECENT_BOOKS));
   for (int i = 0; i < pinnedTotal; i++) pinnedAscRows[i] = 0xFFFF;
@@ -208,7 +214,7 @@ void LibraryListActivity::resolvePinned() {
       // is the card's one open reader) falls back to hash-only matching.
       identities[i].fileSize = 0;
       HalFile file;
-      if (Storage.openFileForRead("LIB", path.c_str(), file)) {
+      if (!index.cached() && Storage.openFileForRead("LIB", path.c_str(), file)) {
         identities[i].fileSize = static_cast<uint32_t>(file.fileSize());
       }
     }
@@ -217,6 +223,10 @@ void LibraryListActivity::resolvePinned() {
       // also in the index; better to drop the pins than to show doubles.
       LOG_ERR("LIB", "recent-book lookup failed; overlay disabled");
       pinnedTotal = 0;
+    } else if (index.cached()) {
+      lastSnapshot = index.snapshotId();
+      lastRevision = RECENT_BOOKS.pathRevision();
+      std::copy_n(pinnedAscRows, pinnedTotal, rows);
     }
   }
   refreshOverlap();
@@ -234,11 +244,19 @@ void LibraryListActivity::refreshOverlap() {
   std::sort(overlapRows, overlapRows + overlapCount);
 }
 
-bool LibraryListActivity::pathFor(const int entry, std::string& path) {
+bool LibraryListActivity::pathFor(const int entry, std::string& path, std::string* thumb) {
   if (entry < pinnedCount()) {
     const RecentBook* book = storeBook(entry);
     if (!book) return false;
     path = book->path;
+    if (thumb) {
+      const auto row = pinnedAscRows[isDescending(sortOrder) ? entry : pinnedTotal - 1 - entry];
+      library::ClixRecord record{};
+      if (index.readRecord(index.ordinalForRow(library::SortOrder::RecentAsc, row), record))
+        *thumb = book_covers::thumbTemplate(path, record.fileSize, record.modificationTime);
+      else
+        *thumb = book->coverBmpPath.empty() ? book_covers::thumbTemplate(path) : book->coverBmpPath;
+    }
     return true;
   }
   if (!index.isOpen()) return false;
@@ -250,6 +268,7 @@ bool LibraryListActivity::pathFor(const int entry, std::string& path) {
     LOG_ERR("LIB", "cannot resolve path for row %d", entry);
     return false;
   }
+  if (thumb) *thumb = book_covers::thumbTemplate(path, record.fileSize, record.modificationTime);
   return true;
 }
 
@@ -264,7 +283,11 @@ void LibraryListActivity::openSelectedBook() {
 // hold a file open at a time, and the reader is about to open files of its own.
 void LibraryListActivity::openBookByPath(const std::string& path) {
   app.clearTapFlash();
-  index.close();
+  {
+    RenderLock lock(*this);  // a repaint may be reading the index
+    index.close();
+    library::LibraryIndexFile::invalidateCache();
+  }
   onSelectBook(path);
 }
 
@@ -374,12 +397,13 @@ void LibraryListActivity::promptRebuildIndex() {
   RenderLock lock(*this);
   index.close();
   rebuildIndex();
-  if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot open library index");
+  if (!index.openCached(library::libraryIndexPath())) LOG_ERR("LIB", "cannot open library index");
   resetAfterRebuild();
   requestUpdate(true);
 }
 
 void LibraryListActivity::resetAfterRebuild() {
+  degraded = index.ranksDegraded();
   // The last book of the last series may be gone.
   if (activeTabIndex >= tabCount()) {
     activeTabIndex = RECENT_TAB;
@@ -387,7 +411,7 @@ void LibraryListActivity::resetAfterRebuild() {
   }
   // Sort positions, group starts, and pinned rows all point into the old order.
   applyFilter();
-  resolvePinned();
+  resolvePinned(true);
   auto& nav = activeNav();
   const int count = listCount();
   if (count == 0) {
@@ -400,18 +424,21 @@ void LibraryListActivity::resetAfterRebuild() {
 
 void LibraryListActivity::promptRemoveRecentBook(const std::string& path, const std::string& title) {
   const bool reopenIndex = index.isOpen();
-  index.close();
+  {
+    RenderLock lock(*this);
+    index.close();
+  }
   auto confirmation =
       makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_REMOVE_FROM_RECENTS), title);
   if (!confirmation) {
     LOG_ERR("LIB", "OOM: recent removal confirmation");
-    if (reopenIndex && !index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
+    if (reopenIndex && !index.openCached(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
     return;
   }
 
   startActivityForResult(std::move(confirmation), [this, path, reopenIndex](const ActivityResult& result) {
     swallowHeldReleases();
-    if (reopenIndex && !index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
+    if (reopenIndex && !index.openCached(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
     if (!result.isCancelled && RECENT_BOOKS.removeByPath(path)) {
       resolvePinned();
       closeRouting();
@@ -446,12 +473,15 @@ void LibraryListActivity::promptDeleteBook(const int entry) {
 
 void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const std::string& title) {
   // The dialog and the delete both want the card; reopen when we resume.
-  index.close();
+  {
+    RenderLock lock(*this);
+    index.close();
+  }
   auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_ITEM_CONFIRM), title,
                                                               std::string{}, tr(STR_DELETE));
   if (!confirmation) {
     LOG_ERR("LIB", "OOM: delete confirmation");
-    if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
+    if (!index.openCached(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
     return;
   }
 
@@ -469,7 +499,7 @@ void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const 
         RECENT_BOOKS.removeByPath(path);  // saves on removal
         rebuildIndex();
       }
-      if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
+      if (!index.openCached(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
       if (!result.isCancelled) {
         resetAfterRebuild();
       }
@@ -530,7 +560,7 @@ void LibraryListActivity::selectTab(const int index, const bool toggleIfActive) 
   sortOrder = orderForTab(index, descendingTabs);
   // The filter and the overlap rows hold positions in the old order, so they
   // must be rebuilt.
-  applyFilter();
+  applyFilter(false);
   activeTabIndex = index;
   refreshOverlap();
   // Tab changes happen only while the bar owns focus. A tab's remembered row
@@ -607,6 +637,7 @@ std::string LibraryListActivity::seriesFor(const int entry, int32_t* number) {
 bool LibraryListActivity::buildGroupStarts() {
   const int count = bookRowCount();
   if (count <= 0) return false;
+  if (groupCount) return true;
   if (groupCapacity < count) {
     auto starts = makeUniqueNoThrow<uint16_t[]>(static_cast<size_t>(count));
     if (!starts) {
@@ -620,15 +651,13 @@ bool LibraryListActivity::buildGroupStarts() {
   groupCount = 0;
   uint32_t previousInitial = 0;
   std::string previousAuthor;  // or series
-  std::string title;
   std::string author;
-  previousAuthor.reserve(128);
-  title.reserve(128);
-  author.reserve(128);
   for (int entry = 0; entry < count; entry++) {
     bool startsGroup = entry == 0;
     if (isAuthorSort(sortOrder)) {
-      rowTextFor(entry, title, author);
+      const auto ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+      library::ClixRecord record{};
+      if (!index.readRecord(ordinal, record) || !index.readAuthor(record, author)) author.clear();
       startsGroup = startsGroup || author != previousAuthor;
       previousAuthor = author;
     } else if (isSeriesSort(sortOrder)) {
@@ -679,14 +708,9 @@ void LibraryListActivity::restoreExpandedList() {
   if (!groupsCollapsed) return;
   groupsCollapsed = false;
   activeNav() = expandedNav;
-  requestUpdate();
 }
 
-// One pass over the sort order, keeping what matches. No index, no cache: at the
-// 4096-book format cap this is 4096 comparisons of at most 96 bytes. The result
-// array is allocated once with the exact upper bound and fails back to an
-// explicit message rather than letting vector growth abort the firmware.
-void LibraryListActivity::applyFilter() {
+void LibraryListActivity::applyFilter(const bool rescan) {
   groupsCollapsed = false;
   groupCount = 0;
   filtered.reset();
@@ -697,49 +721,21 @@ void LibraryListActivity::applyFilter() {
   headerSearchTitle = query.empty() ? std::string() : "“" + query + "”";
   if (query.empty()) return;
 
-  const std::string needle = library::fold(query);
-  const int total = static_cast<int>(index.rowCount(sortOrder));
-  if (total <= 0) return;
-
-  auto matches = makeUniqueNoThrow<uint16_t[]>(static_cast<size_t>(total));
+  if (rescan) search.scan(index, query);
+  const uint16_t total = index.rowCount(sortOrder);
+  if (!total) return;
+  auto matches = makeUniqueNoThrow<uint16_t[]>(total);
   if (!matches) {
-    LOG_ERR("LIB", "cannot allocate %u-byte search result buffer", static_cast<unsigned>(total * sizeof(uint16_t)));
     filterFailed = true;
     return;
   }
-
-  const bool anySeries = index.rowCount(library::SortOrder::SeriesAsc) > 0;
-  uint16_t matchCount = 0;
-  std::string author;
-  std::string series;
-  int32_t number;
-  for (int row = 0; row < total; row++) {
-    const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(row));
-    library::ClixRecord record{};
-    if (ordinal == 0xFFFF || !index.readRecord(ordinal, record)) continue;
-    if (library::matchesQuery(std::string_view(record.fold, record.foldLen), needle)) {
-      matches[matchCount++] = static_cast<uint16_t>(row);
-      continue;
-    }
-    // The stored fold covers the title only, so the author has to be read and
-    // folded here. That is the search most worth having: the reader who knows
-    // the author usually also knows where the book is, while "emily" finding
-    // Alice Hunter is the case the shelf exists to answer.
-    author.clear();
-    if (index.readAuthor(record, author) && library::matchesQuery(library::fold(author), needle)) {
-      matches[matchCount++] = static_cast<uint16_t>(row);
-    } else if (anySeries && index.readSeries(record, series, number) &&
-               library::matchesQuery(library::fold(series), needle)) {
-      matches[matchCount++] = static_cast<uint16_t>(row);
-    }
-  }
+  filteredCount = search.project(index, sortOrder, matches.get());
   filtered = std::move(matches);
-  filteredCount = matchCount;
 }
 
 // Staged back-out, shared by the Back button and the header's back arrow:
-// clear the search, expand collapsed groups, return focus to the tabs, then
-// leave for home.
+// clear the search, expand collapsed groups, return button focus to the tabs,
+// then leave for home.
 void LibraryListActivity::handleBackAction() {
   auto& nav = activeNav();
   if (!query.empty()) {
@@ -750,7 +746,8 @@ void LibraryListActivity::handleBackAction() {
     requestUpdate();
   } else if (groupsCollapsed) {
     restoreExpandedList();
-  } else if (!tabsFocused() && !degraded) {
+    requestUpdate();
+  } else if (!mappedInput.hasTouch() && !tabsFocused() && !degraded) {
     // Keep the current list and viewport while returning focus to the tabs.
     nav.selected = 0;
     requestUpdate();
@@ -801,7 +798,7 @@ bool LibraryListActivity::rowTextFor(const int entry, std::string& title, std::s
 bool LibraryListActivity::handleCustomInput() {
   if (optionPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return true;
 
-  if (gridView()) {
+  if (gridView() && !mappedInput.wasBackGesture()) {
     switch (mappedInput.wasSwipe()) {
       case MappedInputManager::SwipeDir::Up:
       case MappedInputManager::SwipeDir::Left:
@@ -926,8 +923,7 @@ void LibraryListActivity::toggleView() {
     nav.drawnRows = 0;
     nav.followPending = false;
   }
-  if (!SETTINGS.saveToFile()) LOG_ERR("LIB", "cannot save the view");
-  requestUpdate();
+  saveSettingsAfterInput = true;
 }
 
 bool LibraryListActivity::turnGridPage(const int direction) {
@@ -947,28 +943,33 @@ void LibraryListActivity::loop() {
 }
 
 void LibraryListActivity::makeNextCover() {
-  if (coverTask.running()) return;
+  if (coverTask.running() || (!gridView() && coverBook.empty())) return;
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock()) return;
   if (!coverBook.empty()) {
-    RenderLock lock(*this);
-    for (int cell = 0; coverMade && cell < gridCells; ++cell) {
-      if (gridBooks[cell] != coverBook) continue;
-      gridHasThumb[cell] = true;
+    for (int cell = 0; cell < gridCells; ++cell) {
+      if (gridBooks[cell] != coverBook || gridThumbHeight != coverHeightInFlight) continue;
+      gridStates[cell] =
+          coverMade && generatedPath == gridThumbs[cell] ? book_covers::State::Ready : book_covers::State::None;
       gridCovers.invalidate(cell);
       ++gridNewCovers;
     }
     coverBook.clear();
   }
-  if (!gridView() || optionPopup.isActive() || gridNextCell >= 2 * gridCells) return;
-  RenderLock lock(*this);
+  if (!gridView() || optionPopup.isActive() || (gridNextCell >= 2 * gridCells && !gridNewCovers)) return;
   std::string book;
   while (gridNextCell < 2 * gridCells && book.empty()) {
     const int cell = gridNextCell++;
     if (cell < gridCells) {
-      book = gridBooks[cell];
-    } else if (const int entry = activeNav().top + cell; entry >= listCount() || !pathFor(entry, book)) {
-      book.clear();
+      if (gridStates[cell] == book_covers::State::Missing) book = gridBooks[cell];
+    } else {
+      std::string thumb;
+      const int entry = activeNav().top + cell;
+      if (entry >= listCount() || !pathFor(entry, book, &thumb) || thumb.empty() ||
+          book_covers::resolvedState(book, UITheme::getCoverThumbPath(thumb, gridThumbHeight)) !=
+              book_covers::State::Missing)
+        book.clear();
     }
-    if (!book.empty() && book_covers::thumbState(book, gridThumbHeight) != book_covers::State::Missing) book.clear();
   }
   // One refresh for each row of covers, not for each cover. The last one also removes the loading text.
   const bool pageDone = book.empty() || gridNextCell > gridCells;
@@ -978,9 +979,13 @@ void LibraryListActivity::makeNextCover() {
   }
   if (book.empty()) return;
   coverBook = std::move(book);
+  coverHeightInFlight = gridThumbHeight;
   coverMade = false;
-  const auto work = [this, height = gridThumbHeight] { coverMade = book_covers::makeThumb(coverBook, height); };
-  if (!coverTask.start(work)) coverBook.clear();
+  const auto work = [this, height = gridThumbHeight] {
+    coverMade = book_covers::makeThumb(coverBook, height, &generatedPath);
+    if (coverMade) generatedPath = UITheme::getCoverThumbPath(generatedPath, height);
+  };
+  if (!coverTask.start(work)) LOG_ERR("LIB", "could not start cover task");
 }
 
 void LibraryListActivity::buildGrid(UiScreen& screen) {
@@ -1016,25 +1021,20 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
   for (int cell = 0; cell < gridCells; ++cell) {
     const int entry = nav.top + cell;
     path.clear();
+    std::string thumb;
     if (entry < count) {
       rowTextFor(entry, winTitles[cell], author);
-      pathFor(entry, path);
+      pathFor(entry, path, &thumb);
     }
-    const bool changed = path != gridBooks[cell] || resized;
-    if (changed) {
+    const auto resolved = thumb.empty() ? thumb : UITheme::getCoverThumbPath(thumb, thumbHeight);
+    if (path != gridBooks[cell] || resized || resolved != gridThumbs[cell]) {
       gridBooks[cell] = path;
       gridCovers.invalidate(cell);
       gridNextCell = 0;
-    }
-    const std::string thumb = path.empty() ? std::string() : book_covers::thumbTemplate(path);
-    gridThumbs[cell] = thumb.empty() ? thumb : UITheme::getCoverThumbPath(thumb, thumbHeight);
-    // The cover being made now may already exist as an unfinished file.
-    const bool making = !path.empty() && path == coverBook;
-    if (changed) {
-      gridHasThumb[cell] = !making && !gridThumbs[cell].empty() && Storage.exists(gridThumbs[cell].c_str());
-    }
-    if (!path.empty() && !gridHasThumb[cell]) {
-      gridLoading |= making || book_covers::thumbState(path, thumbHeight) == book_covers::State::Missing;
+      gridThumbs[cell] = resolved;
+      gridStates[cell] = !path.empty() && path == coverBook && thumbHeight == coverHeightInFlight
+                             ? book_covers::State::Missing
+                             : book_covers::State::Unchecked;
     }
   }
 
@@ -1065,7 +1065,14 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
                          void* user) {
     auto& self = *static_cast<LibraryListActivity*>(user);
     const size_t cell = entry - self.activeNav().top;
-    if (self.gridHasThumb[cell]) return self.gridCovers.paint(rect, cell, self.gridThumbs[cell]);
+    auto& state = self.gridStates[cell];
+    HalFile opened;
+    // Check a new thumbnail at paint time so the decoder can use the same open file.
+    if (state == book_covers::State::Unchecked)
+      state = book_covers::resolvedState(self.gridBooks[cell], self.gridThumbs[cell], &opened);
+    if (state == book_covers::State::Ready)
+      return self.gridCovers.paint(rect, cell, self.gridThumbs[cell], std::move(opened));
+    self.gridLoading |= state == book_covers::State::Missing;
     // No cover: the title takes its place.
     target.fill(rect, fui::Paint::solid(fui::Color::White));
     target.stroke(rect, fui::Paint::solid(fui::Color::Black), 1);
@@ -1275,7 +1282,9 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
   if (!degraded) buildTabBar(screen);
   if (bookRowCount() == 0) {
     const char* message = tr(STR_LIBRARY_NO_RESULTS);
-    if (filterFailed) {
+    if (!index.isOpen()) {
+      message = tr(STR_LIBRARY_REBUILD_FAILED);
+    } else if (filterFailed) {
       message = tr(STR_LIBRARY_SEARCH_UNAVAILABLE);
     } else if (openedOnly() && index.bookCount() > 0) {
       message = tr(STR_LIBRARY_NO_OPENED);
@@ -1319,6 +1328,7 @@ void LibraryListActivity::drawPositionReadout() const {
 
 const char* LibraryListActivity::headerTitle() const {
   if (!headerSearchTitle.empty()) return headerSearchTitle.c_str();
+  if (index.truncated()) return tr(STR_LIBRARY_TRUNCATED);
   return degraded ? tr(STR_LIBRARY_TITLE_UNSORTED) : tr(STR_LIBRARY);
 }
 

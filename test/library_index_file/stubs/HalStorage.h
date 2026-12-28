@@ -27,6 +27,7 @@ class HalFile {
     position += len;
     return static_cast<int>(len);
   }
+  uint32_t modificationTime() { return 1; }
   uint64_t fileSize64() { return data ? data->size() : 0; }
   bool seekSet(size_t offset) {
     if (!isOpen() || !data || offset > data->size()) return false;

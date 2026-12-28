@@ -70,15 +70,15 @@ uint32_t foldedGroupInitial(std::string_view folded);
 // which needs the whole library and so belongs to the index build.
 std::string cleanPersonName(std::string_view author);
 
-// Order-insensitive identity for one person, at most AUTHOR_KEY_MAX_BYTES.
+// Order-insensitive identity for one person.
 //
 // Drops bracketed spans and everything after ';' (multi-author separator), folds,
 // drops single-character tokens (initials), sorts the remaining tokens and joins
 // them. "Lu, Xun", "Xun, Lu" and "Lu Xun [Xun, Lu]" all
-// collapse to one key. Truncation uses the longest complete UTF-8 byte prefix,
-// not a token boundary: the sort puts a short forename first, so a whole-token cut would reduce
-// "Wollstonecraft, Mary" to "alex" and merge every Alex in the library; the byte
-// cut keeps "mary wollsto", still a prefix of the full key.
+// collapse to one key.
+std::string authorIdentity(std::string_view author);
+
+// The record stores only a UTF-8 prefix. Compare full identities before voting.
 std::string authorKey(std::string_view author);
 
 // Does a book match what has been typed so far?

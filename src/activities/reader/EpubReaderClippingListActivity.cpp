@@ -10,7 +10,6 @@
 #include "ClippingStore.h"
 #include "DictionaryDefinitionActivity.h"
 #include "MappedInputManager.h"
-#include "clippings/ClippingPreview.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
 #include "fontIds.h"
@@ -29,7 +28,6 @@ EpubReaderClippingListActivity::EpubReaderClippingListActivity(GfxRenderer& rend
 
 void EpubReaderClippingListActivity::onEnter() {
   UiListActivity::onEnter();
-  initialListRender = true;
   rebuildRows();
 }
 
@@ -49,16 +47,10 @@ void EpubReaderClippingListActivity::refreshRowWindow(const int start) {
   if (clamped == windowStart) return;
 
   windowCount = std::min(ROW_WINDOW, total - clamped);
+  CLIPPINGS.readClippingPreviews(clamped, std::span(previews).first(windowCount));
   for (int slot = 0; slot < windowCount; ++slot) {
     const size_t clippingIndex = static_cast<size_t>(clamped + slot);
     const Clipping* clipping = CLIPPINGS.clippingAt(clippingIndex);
-    previewLengths[slot] = 0;
-    previews[slot][0] = '\0';
-    if (!clipping || !CLIPPINGS.readClippingPreview(clippingIndex, previews[slot].data(), previews[slot].size(),
-                                                    previewLengths[slot])) {
-      LOG_ERR("CLIP", "Failed to read clipping %u", static_cast<unsigned>(clippingIndex));
-    }
-
     fui::ListItem item;
     item.label = clipping && clipping->chapterTitle[0] != '\0' ? clipping->chapterTitle : tr(STR_CLIPPINGS);
     item.subtitle = previews[slot].data();
@@ -73,9 +65,10 @@ void EpubReaderClippingListActivity::openSelected() {
   if (confirmPopup.isActive() || nav.selected < 0 || nav.selected >= listCount()) return;
   const Clipping* clipping = CLIPPINGS.clippingAt(static_cast<size_t>(nav.selected));
   if (!clipping) return;
-  static constexpr StrId OPTIONS[] = {StrId::STR_OPEN, StrId::STR_GO_TO_PASSAGE};
   const bool anchored = hasBook && clipping->startOffset != UINT32_MAX && clipping->endOffset != UINT32_MAX;
-  confirmPopup.show(StrId::STR_CLIPPINGS, OPTIONS, anchored ? 2 : 1, 0, [this](const int index) {
+  if (!anchored) return readSelected();
+  static constexpr StrId OPTIONS[] = {StrId::STR_OPEN, StrId::STR_GO_TO_PASSAGE};
+  confirmPopup.show(StrId::STR_CLIPPINGS, OPTIONS, 2, 0, [this](const int index) {
     if (index == 0) {
       readSelected();
       return;
@@ -137,6 +130,8 @@ void EpubReaderClippingListActivity::deleteSelected() {
   if (nav.selected < 0 || nav.selected >= listCount()) return;
   if (!CLIPPINGS.removeClippingAt(static_cast<size_t>(nav.selected))) {
     LOG_ERR("CLIP", "Failed to delete clipping %d", static_cast<int>(nav.selected));
+    const char* options[] = {tr(STR_OK_BUTTON)};
+    confirmPopup.showMessage("", tr(STR_CLIPPING_DELETE_FAILED), options, 1, 0, [](int) {});
     return;
   }
   rebuildRows();
@@ -208,10 +203,5 @@ void EpubReaderClippingListActivity::buildScreen(UiScreen& screen) {
 
 void EpubReaderClippingListActivity::render(RenderLock&& lock) {
   if (confirmPopup.processRender(renderer, mappedInput)) return;
-  if (initialListRender && listCount() > 0) {
-    renderer.clearScreen();
-    GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
-  }
-  initialListRender = false;
   UiListActivity::render(std::move(lock));
 }

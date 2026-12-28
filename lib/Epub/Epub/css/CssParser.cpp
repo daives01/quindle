@@ -1,8 +1,10 @@
 #include "CssParser.h"
 
 #include <AsciiText.h>
+#include <BufferedFile.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <Print.h>
 
 #include <algorithm>
 #include <array>
@@ -428,38 +430,89 @@ bool interpretShade(const std::string_view value) {
   return luminance >= 128 && luminance < 240;
 }
 
-std::string_view stripTrailingImportant(std::string_view value) {
-  constexpr std::string_view IMPORTANT = "!important";
-
-  while (!value.empty() && isAsciiWhitespace(value.back())) {
-    value.remove_suffix(1);
-  }
-
-  if (value.size() < IMPORTANT.size()) {
-    return value;
-  }
-
-  const size_t suffixPos = value.size() - IMPORTANT.size();
-  if (!iequalsAscii(value.substr(suffixPos), IMPORTANT)) {
-    return value;
-  }
-
-  value.remove_suffix(IMPORTANT.size());
-  while (!value.empty() && isAsciiWhitespace(value.back())) {
-    value.remove_suffix(1);
-  }
-  return value;
-}
-
 constexpr std::array STYLE_LENGTH_FIELDS = {
     &CssStyle::textIndent,   &CssStyle::marginTop,   &CssStyle::marginBottom,  &CssStyle::marginLeft,
     &CssStyle::marginRight,  &CssStyle::paddingTop,  &CssStyle::paddingBottom, &CssStyle::paddingLeft,
     &CssStyle::paddingRight, &CssStyle::imageHeight, &CssStyle::imageWidth,    &CssStyle::fontSize,
 };
 constexpr size_t STYLE_LENGTH_FIELD_COUNT = STYLE_LENGTH_FIELDS.size();
-constexpr size_t STYLE_WIRE_BYTES = 5 + STYLE_LENGTH_FIELD_COUNT * (sizeof(decltype(CssLength::value)) + 1) + 6 + 14 +
-                                    sizeof(uint32_t) + sizeof(uint32_t);
+constexpr size_t STYLE_WIRE_BYTES =
+    5 + STYLE_LENGTH_FIELD_COUNT * (sizeof(decltype(CssLength::value)) + 1) + 6 + 14 + sizeof(uint32_t) * 3 + 2;
 constexpr uint8_t MAX_INITIAL_LETTER = 6;
+
+uint32_t propertyBits(const CssPropertyFlags& flags) {
+  uint32_t definedBits = 0;
+  if (flags.textAlign) definedBits |= 1 << 0;
+  if (flags.fontStyle) definedBits |= 1 << 1;
+  if (flags.fontWeight) definedBits |= 1 << 2;
+  if (flags.textDecoration) definedBits |= 1 << 3;
+  if (flags.textIndent) definedBits |= 1 << 4;
+  if (flags.marginTop) definedBits |= 1 << 5;
+  if (flags.marginBottom) definedBits |= 1 << 6;
+  if (flags.marginLeft) definedBits |= 1 << 7;
+  if (flags.marginRight) definedBits |= 1 << 8;
+  if (flags.paddingTop) definedBits |= 1 << 9;
+  if (flags.paddingBottom) definedBits |= 1 << 10;
+  if (flags.paddingLeft) definedBits |= 1 << 11;
+  if (flags.paddingRight) definedBits |= 1 << 12;
+  if (flags.imageHeight) definedBits |= 1 << 13;
+  if (flags.imageWidth) definedBits |= 1 << 14;
+  if (flags.display) definedBits |= 1 << 15;
+  if (flags.direction) definedBits |= 1 << 16;
+  if (flags.verticalAlign) definedBits |= 1 << 17;
+  if (flags.listStyleType) definedBits |= 1 << 18;
+  if (flags.fontSize) definedBits |= 1 << 19;
+  if (flags.smallCaps) definedBits |= 1 << 20;
+  if (flags.pageBreakBefore) definedBits |= 1 << 21;
+  if (flags.pageBreakAfter) definedBits |= 1 << 22;
+  if (flags.borderTop) definedBits |= 1 << 23;
+  if (flags.borderRight) definedBits |= 1 << 24;
+  if (flags.borderBottom) definedBits |= 1 << 25;
+  if (flags.borderLeft) definedBits |= 1 << 26;
+  if (flags.shaded) definedBits |= 1 << 27;
+  if (flags.floatLeft) definedBits |= 1 << 28;
+  if (flags.initialLetter) definedBits |= 1 << 29;
+  if (flags.whiteSpace) definedBits |= 1u << 30;
+  if (flags.fontFamily) definedBits |= 1u << 31;
+  return definedBits;
+}
+
+CssPropertyFlags propertyFlags(uint32_t definedBits) {
+  CssPropertyFlags flags;
+  flags.textAlign = (definedBits & 1 << 0) != 0;
+  flags.fontStyle = (definedBits & 1 << 1) != 0;
+  flags.fontWeight = (definedBits & 1 << 2) != 0;
+  flags.textDecoration = (definedBits & 1 << 3) != 0;
+  flags.textIndent = (definedBits & 1 << 4) != 0;
+  flags.marginTop = (definedBits & 1 << 5) != 0;
+  flags.marginBottom = (definedBits & 1 << 6) != 0;
+  flags.marginLeft = (definedBits & 1 << 7) != 0;
+  flags.marginRight = (definedBits & 1 << 8) != 0;
+  flags.paddingTop = (definedBits & 1 << 9) != 0;
+  flags.paddingBottom = (definedBits & 1 << 10) != 0;
+  flags.paddingLeft = (definedBits & 1 << 11) != 0;
+  flags.paddingRight = (definedBits & 1 << 12) != 0;
+  flags.imageHeight = (definedBits & 1 << 13) != 0;
+  flags.imageWidth = (definedBits & 1 << 14) != 0;
+  flags.display = (definedBits & 1 << 15) != 0;
+  flags.direction = (definedBits & 1 << 16) != 0;
+  flags.verticalAlign = (definedBits & 1 << 17) != 0;
+  flags.listStyleType = (definedBits & 1 << 18) != 0;
+  flags.fontSize = (definedBits & 1 << 19) != 0;
+  flags.smallCaps = (definedBits & 1 << 20) != 0;
+  flags.pageBreakBefore = (definedBits & 1 << 21) != 0;
+  flags.pageBreakAfter = (definedBits & 1 << 22) != 0;
+  flags.borderTop = (definedBits & 1 << 23) != 0;
+  flags.borderRight = (definedBits & 1 << 24) != 0;
+  flags.borderBottom = (definedBits & 1 << 25) != 0;
+  flags.borderLeft = (definedBits & 1 << 26) != 0;
+  flags.shaded = (definedBits & 1 << 27) != 0;
+  flags.floatLeft = (definedBits & 1 << 28) != 0;
+  flags.initialLetter = (definedBits & 1 << 29) != 0;
+  flags.whiteSpace = (definedBits & 1u << 30) != 0;
+  flags.fontFamily = (definedBits & 1u << 31) != 0;
+  return flags;
+}
 
 void encodeStyleWire(const CssStyle& style, uint8_t (&out)[STYLE_WIRE_BYTES]) {
   size_t offset = 0;
@@ -494,42 +547,21 @@ void encodeStyleWire(const CssStyle& style, uint8_t (&out)[STYLE_WIRE_BYTES]) {
   out[offset++] = style.preserveWhitespace ? 1 : 0;
   out[offset++] = static_cast<uint8_t>(style.textTransform);
 
-  uint32_t definedBits = 0;
-  if (style.defined.textAlign) definedBits |= 1 << 0;
-  if (style.defined.fontStyle) definedBits |= 1 << 1;
-  if (style.defined.fontWeight) definedBits |= 1 << 2;
-  if (style.defined.textDecoration) definedBits |= 1 << 3;
-  if (style.defined.textIndent) definedBits |= 1 << 4;
-  if (style.defined.marginTop) definedBits |= 1 << 5;
-  if (style.defined.marginBottom) definedBits |= 1 << 6;
-  if (style.defined.marginLeft) definedBits |= 1 << 7;
-  if (style.defined.marginRight) definedBits |= 1 << 8;
-  if (style.defined.paddingTop) definedBits |= 1 << 9;
-  if (style.defined.paddingBottom) definedBits |= 1 << 10;
-  if (style.defined.paddingLeft) definedBits |= 1 << 11;
-  if (style.defined.paddingRight) definedBits |= 1 << 12;
-  if (style.defined.imageHeight) definedBits |= 1 << 13;
-  if (style.defined.imageWidth) definedBits |= 1 << 14;
-  if (style.defined.display) definedBits |= 1 << 15;
-  if (style.defined.direction) definedBits |= 1 << 16;
-  if (style.defined.verticalAlign) definedBits |= 1 << 17;
-  if (style.defined.listStyleType) definedBits |= 1 << 18;
-  if (style.defined.fontSize) definedBits |= 1 << 19;
-  if (style.defined.smallCaps) definedBits |= 1 << 20;
-  if (style.defined.pageBreakBefore) definedBits |= 1 << 21;
-  if (style.defined.pageBreakAfter) definedBits |= 1 << 22;
-  if (style.defined.borderTop) definedBits |= 1 << 23;
-  if (style.defined.borderRight) definedBits |= 1 << 24;
-  if (style.defined.borderBottom) definedBits |= 1 << 25;
-  if (style.defined.borderLeft) definedBits |= 1 << 26;
-  if (style.defined.shaded) definedBits |= 1 << 27;
-  if (style.defined.floatLeft) definedBits |= 1 << 28;
-  if (style.defined.initialLetter) definedBits |= 1 << 29;
-  if (style.defined.whiteSpace) definedBits |= 1u << 30;
-  if (style.defined.fontFamily) definedBits |= 1u << 31;
+  const uint32_t definedBits = propertyBits(style.defined);
   memcpy(out + offset, &definedBits, sizeof(definedBits));
   offset += sizeof(definedBits);
   memcpy(out + offset, &style.fontFamily, sizeof(style.fontFamily));
+  offset += sizeof(style.fontFamily);
+  memcpy(out + offset, &style.important, sizeof(style.important));
+  offset += sizeof(style.important);
+  out[offset++] = style.importantBorders;
+  out[offset++] = style.importantTransform;
+}
+
+uint16_t styleFingerprint(const uint8_t (&wire)[STYLE_WIRE_BYTES]) {
+  uint32_t hash = 2166136261u;
+  for (const auto byte : wire) hash = (hash ^ byte) * 16777619u;
+  return static_cast<uint16_t>(hash ^ (hash >> 16));
 }
 
 bool decodeStyleWire(const uint8_t (&in)[STYLE_WIRE_BYTES], CssStyle& style) {
@@ -609,43 +641,36 @@ bool decodeStyleWire(const uint8_t (&in)[STYLE_WIRE_BYTES], CssStyle& style) {
   uint32_t definedBits = 0;
   memcpy(&definedBits, in + offset, sizeof(definedBits));
   offset += sizeof(definedBits);
-  style.defined.textAlign = (definedBits & 1 << 0) != 0;
-  style.defined.fontStyle = (definedBits & 1 << 1) != 0;
-  style.defined.fontWeight = (definedBits & 1 << 2) != 0;
-  style.defined.textDecoration = (definedBits & 1 << 3) != 0;
-  style.defined.textIndent = (definedBits & 1 << 4) != 0;
-  style.defined.marginTop = (definedBits & 1 << 5) != 0;
-  style.defined.marginBottom = (definedBits & 1 << 6) != 0;
-  style.defined.marginLeft = (definedBits & 1 << 7) != 0;
-  style.defined.marginRight = (definedBits & 1 << 8) != 0;
-  style.defined.paddingTop = (definedBits & 1 << 9) != 0;
-  style.defined.paddingBottom = (definedBits & 1 << 10) != 0;
-  style.defined.paddingLeft = (definedBits & 1 << 11) != 0;
-  style.defined.paddingRight = (definedBits & 1 << 12) != 0;
-  style.defined.imageHeight = (definedBits & 1 << 13) != 0;
-  style.defined.imageWidth = (definedBits & 1 << 14) != 0;
-  style.defined.display = (definedBits & 1 << 15) != 0;
-  style.defined.direction = (definedBits & 1 << 16) != 0;
-  style.defined.verticalAlign = (definedBits & 1 << 17) != 0;
-  style.defined.listStyleType = (definedBits & 1 << 18) != 0;
-  style.defined.fontSize = (definedBits & 1 << 19) != 0;
-  style.defined.smallCaps = (definedBits & 1 << 20) != 0;
-  style.defined.pageBreakBefore = (definedBits & 1 << 21) != 0;
-  style.defined.pageBreakAfter = (definedBits & 1 << 22) != 0;
-  style.defined.borderTop = (definedBits & 1 << 23) != 0;
-  style.defined.borderRight = (definedBits & 1 << 24) != 0;
-  style.defined.borderBottom = (definedBits & 1 << 25) != 0;
-  style.defined.borderLeft = (definedBits & 1 << 26) != 0;
-  style.defined.shaded = (definedBits & 1 << 27) != 0;
-  style.defined.floatLeft = (definedBits & 1 << 28) != 0;
-  style.defined.initialLetter = (definedBits & 1 << 29) != 0;
-  style.defined.whiteSpace = (definedBits & 1u << 30) != 0;
-  style.defined.fontFamily = (definedBits & 1u << 31) != 0;
+  style.defined = propertyFlags(definedBits);
   memcpy(&style.fontFamily, in + offset, sizeof(style.fontFamily));
-  return true;
+  offset += sizeof(style.fontFamily);
+  memcpy(&style.important, in + offset, sizeof(style.important));
+  offset += sizeof(style.important);
+  style.importantBorders = in[offset++];
+  if (in[offset] > 1) return false;
+  style.importantTransform = in[offset] != 0;
+  return !(style.important & ~definedBits) && !(style.importantBorders & ~borderComponents) &&
+         (!style.importantTransform || style.hasTextTransform());
 }
 
 }  // anonymous namespace
+
+void CssStyle::applyOver(const CssStyle& base) {
+  if (!important && !importantBorders && !importantTransform) {
+    applyDefined(base);
+  } else {
+    auto allowed = base;
+    allowed.defined = propertyFlags(propertyBits(base.defined) & (~important | base.important));
+    const uint8_t borders = ~importantBorders | base.importantBorders;
+    allowed.borderWidthsDefined &= borders;
+    allowed.borderStylesDefined &= borders >> 4;
+    if (importantTransform && !base.importantTransform) allowed.textTransform = CssTextTransform::Unset;
+    applyDefined(allowed);
+  }
+  important |= base.important;
+  importantBorders |= base.importantBorders;
+  importantTransform |= base.importantTransform;
+}
 
 int CssParser::compareEntryToPieces(const SelectorEntry& entry, const KeyPieces& key, const bool prefixOnly) const {
   const char* stored = selectorPool_.get() + entry.offset;
@@ -725,7 +750,7 @@ CssParser::PoolResult CssParser::ensureStyleCapacity(const size_t needed) {
   size_t capacity = styleCapacity_ ? styleCapacity_ * 2u : 16u;
   while (capacity < needed) capacity *= 2u;
   capacity = std::min(capacity, MAX_UNIQUE_STYLES);
-  auto grownStyles = makeUniqueNoThrow<CssStyle[]>(capacity);
+  auto grownStyles = makeUniqueNoThrow<PooledStyle[]>(capacity);
   if (!grownStyles) {
     LOG_ERR("CSS", "OOM: style pool (%zu styles)", capacity);
     return PoolResult::OutOfMemory;
@@ -739,10 +764,13 @@ CssParser::PoolResult CssParser::ensureStyleCapacity(const size_t needed) {
 CssParser::PoolResult CssParser::internStyle(const CssStyle& style, uint16_t& indexOut) {
   uint8_t wire[STYLE_WIRE_BYTES];
   encodeStyleWire(style, wire);
+  const auto fingerprint = styleFingerprint(wire);
   for (uint16_t i = 0; i < styleCount_; ++i) {
+    if (stylePool_[i].fingerprint != fingerprint) continue;
     uint8_t existingWire[STYLE_WIRE_BYTES];
-    encodeStyleWire(stylePool_[i], existingWire);
+    encodeStyleWire(stylePool_[i].style, existingWire);
     if (memcmp(existingWire, wire, STYLE_WIRE_BYTES) == 0) {
+      ++stylePool_[i].references;
       indexOut = i;
       return PoolResult::Ready;
     }
@@ -750,7 +778,7 @@ CssParser::PoolResult CssParser::internStyle(const CssStyle& style, uint16_t& in
 
   const PoolResult capacityResult = ensureStyleCapacity(static_cast<size_t>(styleCount_) + 1);
   if (capacityResult != PoolResult::Ready) return capacityResult;
-  stylePool_[styleCount_] = style;
+  stylePool_[styleCount_] = {style, fingerprint, 1};
   indexOut = styleCount_++;
   return PoolResult::Ready;
 }
@@ -770,18 +798,13 @@ CssParser::RuleInsertResult CssParser::insertOrMerge(const KeyPieces& key, const
   // Only adjacent rules can merge without moving older declarations past other selectors.
   if (exact && entries_[position].offset + entries_[position].length == selectorPoolSize_) {
     const uint16_t currentStyleIndex = entries_[position].styleIndex;
-    CssStyle merged = stylePool_[currentStyleIndex];
+    CssStyle merged = stylePool_[currentStyleIndex].style;
     merged.applyOver(style);
 
-    bool styleIsShared = false;
-    for (uint16_t i = 0; i < entryCount_; ++i) {
-      if (i != position && entries_[i].styleIndex == currentStyleIndex) {
-        styleIsShared = true;
-        break;
-      }
-    }
-    if (!styleIsShared) {
-      stylePool_[currentStyleIndex] = merged;
+    if (stylePool_[currentStyleIndex].references == 1) {
+      uint8_t wire[STYLE_WIRE_BYTES];
+      encodeStyleWire(merged, wire);
+      stylePool_[currentStyleIndex] = {merged, styleFingerprint(wire), 1};
       return RuleInsertResult::Merged;
     }
 
@@ -789,6 +812,7 @@ CssParser::RuleInsertResult CssParser::insertOrMerge(const KeyPieces& key, const
     const PoolResult result = internStyle(merged, styleIndex);
     if (result == PoolResult::Limit) return RuleInsertResult::Limit;
     if (result == PoolResult::OutOfMemory) return RuleInsertResult::OutOfMemory;
+    --stylePool_[currentStyleIndex].references;
     entries_[position].styleIndex = styleIndex;
     return RuleInsertResult::Merged;
   }
@@ -975,7 +999,7 @@ bool CssParser::tryInterpretFontSize(std::string_view val, CssLength& out) {
 
 // Declaration parsing
 
-void CssParser::parseDeclarationIntoStyle(std::string_view decl, CssStyle& style) {
+void CssParser::parseDeclarationIntoStyle(std::string_view decl, CssStyle& result) {
   const size_t colonPos = decl.find(':');
   if (colonPos == std::string_view::npos || colonPos == 0) return;
 
@@ -984,7 +1008,12 @@ void CssParser::parseDeclarationIntoStyle(std::string_view decl, CssStyle& style
 
   if (name.empty() || value.empty()) return;
 
-  value = stripTrailingImportant(value);
+  const auto bang = value.rfind('!');
+  const bool important =
+      bang != std::string_view::npos && iequalsAscii(trimAsciiWhitespace(value.substr(bang + 1)), "important");
+  if (important) value = trimAsciiWhitespace(value.substr(0, bang));
+  if (value.empty()) return;
+  CssStyle style;
 
   if (iequalsAscii(name, "white-space")) {
     const bool preserve =
@@ -1054,14 +1083,15 @@ void CssParser::parseDeclarationIntoStyle(std::string_view decl, CssStyle& style
           1;
     }
   } else if (iequalsAscii(name, "height")) {
-    CssLength len;
-    if (tryInterpretLength(value, len)) {
+    // A negative size represents explicit auto, which overrides earlier CSS and HTML dimensions.
+    CssLength len(-1, CssUnit::Pixels);
+    if (iequalsAscii(value, "auto") || tryInterpretLength(value, len)) {
       style.imageHeight = len;
       style.defined.imageHeight = 1;
     }
   } else if (iequalsAscii(name, "width")) {
-    CssLength len;
-    if (tryInterpretLength(value, len)) {
+    CssLength len(-1, CssUnit::Pixels);
+    if (iequalsAscii(value, "auto") || tryInterpretLength(value, len)) {
       style.imageWidth = len;
       style.defined.imageWidth = 1;
     }
@@ -1135,10 +1165,18 @@ void CssParser::parseDeclarationIntoStyle(std::string_view decl, CssStyle& style
     style.initialLetter = static_cast<uint8_t>(std::min<uint32_t>(lines, MAX_INITIAL_LETTER));
     style.defined.initialLetter = 1;
   } else if (iequalsAscii(name, "list-style-type")) {
-    const std::string_view listStyleValue = stripTrailingImportant(value);
-    style.listStyleType = iequalsAscii(listStyleValue, "none") ? CssListStyleType::None : CssListStyleType::Disc;
+    style.listStyleType = iequalsAscii(value, "none") ? CssListStyleType::None : CssListStyleType::Disc;
     style.defined.listStyleType = 1;
   }
+  if (important) {
+    auto flags = style.defined;
+    // Border widths and styles cascade independently on each side.
+    flags.borderTop = flags.borderRight = flags.borderBottom = flags.borderLeft = 0;
+    style.important = propertyBits(flags);
+    style.importantBorders = style.borderWidthsDefined | (style.borderStylesDefined << 4);
+    style.importantTransform = style.hasTextTransform();
+  }
+  result.applyOver(style);
 }
 
 void CssParser::parseBorderDeclaration(const std::string_view name, const std::string_view value, CssStyle& style) {
@@ -1302,11 +1340,21 @@ void CssParser::processRuleBlockWithStyle(std::string_view selectorGroup, const 
 // Main parsing entry point
 
 CssParser::ParseResult CssParser::loadFromStream(HalFile& source, const std::string_view baseDir) {
-  if (!source) {
-    LOG_ERR("CSS", "Cannot read from invalid file");
-    return ParseResult::Error;
-  }
+  if (!source) return ParseResult::Error;
+  return loadFromStream(
+      [&](Print& sink) {
+        uint8_t buffer[READ_BUFFER_SIZE];
+        while (source.available()) {
+          const int n = source.read(buffer, sizeof(buffer));
+          if (n <= 0 || sink.write(buffer, n) != static_cast<size_t>(n)) return false;
+        }
+        return true;
+      },
+      baseDir);
+}
 
+CssParser::ParseResult CssParser::loadFromStream(const std::function<bool(Print&)>& stream,
+                                                 const std::string_view baseDir) {
   size_t totalRead = 0;
 
   // Use stack-allocated buffers for parsing to avoid heap reallocations
@@ -1432,14 +1480,9 @@ CssParser::ParseResult CssParser::loadFromStream(HalFile& source, const std::str
     }
   };
 
-  char buffer[READ_BUFFER_SIZE];
-  while (source.available()) {
-    int bytesRead = source.read(buffer, sizeof(buffer));
-    if (bytesRead <= 0) break;
-
-    totalRead += static_cast<size_t>(bytesRead);
-
-    for (int i = 0; i < bytesRead; ++i) {
+  auto consume = [&](const uint8_t* buffer, const size_t bytesRead) {
+    totalRead += bytesRead;
+    for (size_t i = 0; i < bytesRead; ++i) {
       const char c = buffer[i];
 
       if (inComment) {
@@ -1471,7 +1514,17 @@ CssParser::ParseResult CssParser::loadFromStream(HalFile& source, const std::str
 
       handleChar(c);
     }
-  }
+  };
+  struct Sink final : Print {
+    decltype(consume)& feed;
+    explicit Sink(decltype(consume)& feed) : feed(feed) {}
+    size_t write(uint8_t c) override { return write(&c, 1); }
+    size_t write(const uint8_t* data, size_t size) override {
+      feed(data, size);
+      return size;
+    }
+  } sink(consume);
+  if (!stream(sink)) return ParseResult::Error;
 
   if (maybeSlash) {
     handleChar('/');
@@ -1663,7 +1716,7 @@ CssStyle CssParser::resolveStyle(const std::string_view tagName, const std::stri
     }
 
     for (size_t i = 0; i < matchCount; ++i) {
-      result.applyOver(stylePool_[entries_[matches[i].entryIndex].styleIndex]);
+      result.applyOver(stylePool_[entries_[matches[i].entryIndex].styleIndex].style);
     }
     if (matchCount > 0) {
       lastApplied = matches[matchCount - 1];
@@ -1730,29 +1783,24 @@ CssParser::CacheStatus CssParser::inspectCache() const {
     return CacheStatus::Invalid;
   }
 
-  uint8_t version = 0;
-  uint8_t flags = 0;
-  uint16_t ruleCount = 0;
-  if (file.read(&version, sizeof(version)) != sizeof(version) || version != CSS_CACHE_VERSION ||
-      file.read(&flags, sizeof(flags)) != sizeof(flags) || (flags & ~CSS_CACHE_KNOWN_FLAGS) != 0 ||
-      file.read(&ruleCount, sizeof(ruleCount)) != sizeof(ruleCount) || ruleCount > MAX_RULES) {
+  uint8_t header[4];
+  if (file.read(header, sizeof(header)) != sizeof(header) || header[0] != CSS_CACHE_VERSION ||
+      (header[1] & ~CSS_CACHE_KNOWN_FLAGS) != 0)
     return CacheStatus::Invalid;
-  }
+  uint16_t ruleCount;
+  memcpy(&ruleCount, header + 2, sizeof(ruleCount));
+  if (ruleCount > MAX_RULES) return CacheStatus::Invalid;
+  // Complete payloads are validated when a section first needs the rules.
+  if (!(header[1] & CSS_CACHE_FLAG_PARTIAL)) return CacheStatus::Complete;
 
-  const bool partial = (flags & CSS_CACHE_FLAG_PARTIAL) != 0;
-  if (!partial) {
-    // Complete caches are fully validated while hydrating, avoiding a second
-    // payload scan on every EPUB open.
-    return CacheStatus::Complete;
-  }
-
-  const auto skipBytes = [&file](const size_t byteCount) {
-    return static_cast<size_t>(file.available()) >= byteCount && file.seekCur(byteCount);
+  serialization::BufferedFileReader input(file, 4096);
+  const auto skipBytes = [&input](const size_t byteCount) {
+    return input.remaining() >= byteCount && input.seek(input.position() + byteCount);
   };
   size_t selectorBytes = 0;
   for (uint16_t i = 0; i < ruleCount; ++i) {
     uint16_t selectorLen = 0;
-    if (file.read(&selectorLen, sizeof(selectorLen)) != sizeof(selectorLen) || selectorLen == 0 ||
+    if (input.read(&selectorLen, sizeof(selectorLen)) != sizeof(selectorLen) || selectorLen == 0 ||
         selectorLen > MAX_STORED_KEY_LENGTH) {
       return CacheStatus::Invalid;
     }
@@ -1762,7 +1810,7 @@ CssParser::CacheStatus CssParser::inspectCache() const {
     }
   }
 
-  if (file.available() != 0) {
+  if (input.remaining() != 0) {
     return CacheStatus::Invalid;
   }
 
@@ -1797,23 +1845,10 @@ bool CssParser::saveToCache(const bool complete) const {
     return false;
   }
 
-  bool writeOk = true;
-  const auto writeBytes = [&file, &writeOk](const void* data, const size_t size) {
-    if (writeOk && size > 0 && file.write(data, size) != size) {
-      writeOk = false;
-    }
-  };
-  const auto writeByte = [&writeBytes](const uint8_t value) { writeBytes(&value, sizeof(value)); };
-
-  writeByte(CssParser::CSS_CACHE_VERSION);
-
-  // A partial cache can style the current low-memory session, but the next
-  // EPUB load must retry the source stylesheets instead of trusting it.
-  writeByte(complete ? 0 : CSS_CACHE_FLAG_PARTIAL);
-
-  // Write rule count
-  const uint16_t ruleCount = entryCount_;
-  writeBytes(&ruleCount, sizeof(ruleCount));
+  serialization::BufferedFileWriter output(file, 4096);
+  serialization::writePod(output, CSS_CACHE_VERSION);
+  serialization::writePod(output, static_cast<uint8_t>(complete ? 0 : CSS_CACHE_FLAG_PARTIAL));
+  serialization::writePod(output, entryCount_);
 
   // Write each rule: selector string + CssStyle fields
   for (uint16_t i = 0; i < entryCount_; ++i) {
@@ -1821,16 +1856,15 @@ bool CssParser::saveToCache(const bool complete) const {
     const std::string_view selector = selectorAt(entryIndex);
     // Write selector string (length-prefixed)
     const auto selectorLen = static_cast<uint16_t>(selector.size());
-    writeBytes(&selectorLen, sizeof(selectorLen));
-    writeBytes(selector.data(), selectorLen);
+    output.write(&selectorLen, sizeof(selectorLen));
+    output.write(selector.data(), selectorLen);
 
     uint8_t styleWire[STYLE_WIRE_BYTES];
-    encodeStyleWire(stylePool_[entries_[entryIndex].styleIndex], styleWire);
-    writeBytes(styleWire, sizeof(styleWire));
-    if (!writeOk) break;
+    encodeStyleWire(stylePool_[entries_[entryIndex].styleIndex].style, styleWire);
+    output.write(styleWire, sizeof(styleWire));
   }
 
-  if (!writeOk || !file.close()) {
+  if (!output.flush() || !file.close()) {
     LOG_ERR("CSS", "Failed to write temporary CSS cache");
     file.close();
     Storage.remove(tmpPath.c_str());
@@ -1858,7 +1892,7 @@ bool CssParser::saveToCache(const bool complete) const {
 
   Storage.remove(backupPath.c_str());
 
-  LOG_DBG("CSS", "Saved %u rules to %s cache", ruleCount, complete ? "complete" : "partial");
+  LOG_DBG("CSS", "Saved %u rules to %s cache", entryCount_, complete ? "complete" : "partial");
   return true;
 }
 
@@ -1942,9 +1976,10 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
   // Clear existing rules
   clear();
 
+  serialization::BufferedFileReader input(file, 4096);
   // Read and verify version
   uint8_t version = 0;
-  if (file.read(&version, 1) != 1 || version != CssParser::CSS_CACHE_VERSION) {
+  if (input.read(&version, 1) != 1 || version != CssParser::CSS_CACHE_VERSION) {
     LOG_DBG("CSS", "Cache version mismatch (got %u, expected %u), removing stale cache for rebuild", version,
             CssParser::CSS_CACHE_VERSION);
     // Explicitly close() file before calling Storage.remove()
@@ -1954,14 +1989,14 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
   }
 
   uint8_t flags = 0;
-  if (file.read(&flags, sizeof(flags)) != sizeof(flags) || (flags & ~CSS_CACHE_KNOWN_FLAGS) != 0) {
+  if (input.read(&flags, sizeof(flags)) != sizeof(flags) || (flags & ~CSS_CACHE_KNOWN_FLAGS) != 0) {
     LOG_DBG("CSS", "Invalid CSS cache flags: %u", flags);
     return CacheLoadResult::Invalid;
   }
 
   // Read rule count
   uint16_t ruleCount = 0;
-  if (file.read(&ruleCount, sizeof(ruleCount)) != sizeof(ruleCount)) {
+  if (input.read(&ruleCount, sizeof(ruleCount)) != sizeof(ruleCount)) {
     return CacheLoadResult::Invalid;
   }
 
@@ -1991,7 +2026,7 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
   for (uint16_t i = 0; i < ruleCount; ++i) {
     // Read selector string
     uint16_t selectorLen = 0;
-    if (file.read(&selectorLen, sizeof(selectorLen)) != sizeof(selectorLen)) {
+    if (input.read(&selectorLen, sizeof(selectorLen)) != sizeof(selectorLen)) {
       clear();
       return CacheLoadResult::Invalid;
     }
@@ -2002,13 +2037,13 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
       return CacheLoadResult::Invalid;
     }
 
-    if (file.read(selectorBuffer.get(), selectorLen) != selectorLen) {
+    if (input.read(selectorBuffer.get(), selectorLen) != selectorLen) {
       clear();
       return CacheLoadResult::Invalid;
     }
 
     uint8_t styleWire[STYLE_WIRE_BYTES];
-    if (file.read(styleWire, sizeof(styleWire)) != sizeof(styleWire)) {
+    if (input.read(styleWire, sizeof(styleWire)) != sizeof(styleWire)) {
       clear();
       return CacheLoadResult::Invalid;
     }
@@ -2037,7 +2072,7 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
     }
   }
 
-  if (file.available() != 0) {
+  if (input.remaining() != 0) {
     clear();
     return CacheLoadResult::Invalid;
   }

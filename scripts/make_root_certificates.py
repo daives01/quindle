@@ -3,9 +3,10 @@
 uv run --no-project --with certifi==2025.1.31 --with cryptography python scripts/make_root_certificates.py
 
 The reader has no room for the whole list. These are the public authorities
-that sign for Libby, OverDrive, Adobe and the content networks they use, with
-spares, since a service may change its authority at any time. The roots of
-Go Daddy and Starfield are missing: wolfSSL refuses their serial number, 0.
+that sign for Libby, OverDrive, Adobe, GitHub (firmware updates) and the
+content networks they use, with spares, since a service may change its
+authority at any time. The roots of Go Daddy and Starfield are missing: wolfSSL
+refuses their serial number, 0.
 """
 
 import certifi

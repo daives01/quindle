@@ -18,6 +18,7 @@ TEST(ProtectedPaths, SpellingVariantsCannotDodgeTheMatch) {
   EXPECT_TRUE(isSensitivePath("//.crosspoint//wifi.json"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/plugins/../wifi.json"));
   EXPECT_TRUE(isSensitivePath(".crosspoint/opds.json"));
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/WS-upload.part"));
 }
 
 TEST(ProtectedPaths, NamesSdFatWouldTrimOrAliasStillMatch) {

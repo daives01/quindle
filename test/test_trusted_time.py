@@ -1,6 +1,7 @@
 """Compile TrustedTime against host stubs and check its timezone contract."""
 
 from pathlib import Path
+from host_sources import emit_sources
 import subprocess
 import tempfile
 
@@ -150,6 +151,7 @@ int main() {
 '''
 
 
+emit_sources({"test.cpp": CHECK, **STUBS})
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="trusted-time-test-") as directory:
         work = Path(directory)

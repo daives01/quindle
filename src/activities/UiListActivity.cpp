@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #if FREEINK_CAP_TOUCH
@@ -136,6 +137,7 @@ void UiListActivity::onRowAction(const fui::ActionEvent& event) {
 
 bool UiListActivity::handleButtons() {
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    app.clearTapFlash();  // a Back swipe can start on a row
     onBackButton();
     return true;
   }
@@ -154,7 +156,7 @@ bool UiListActivity::routeListTouch() {
   // No pressed-state repaint: the render it triggers would drop a slow tap's
   // release inside the uiReady window (tap-to-activate needed two taps), and
   // it costs a second e-ink refresh per tap.
-  if (route.routed && app.invalidated()) requestUpdate();
+  if (route.routed && app.invalidated() && !saveSettingsAfterInput) requestUpdate();
   return static_cast<bool>(route);  // dispatched to the action handler
 }
 
@@ -167,6 +169,16 @@ void UiListActivity::moveSelectionTo(const int index) {
 }
 
 void UiListActivity::loop() {
+  handleListInput();
+  if (saveSettingsAfterInput) {
+    saveSettingsAfterInput = false;
+    // Wait until app.route has finished updating the interaction table before notifying the render task.
+    requestUpdate(true);
+    if (!SETTINGS.saveToFile()) LOG_ERR("LIST", "Cannot save settings");
+  }
+}
+
+void UiListActivity::handleListInput() {
   if (handleCustomInput()) return;
 #if FREEINK_CAP_TOUCH
   if (handleSwipeDeleteInput()) return;

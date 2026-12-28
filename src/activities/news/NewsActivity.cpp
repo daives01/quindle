@@ -19,6 +19,7 @@
 #include "components/UITheme.h"
 #include "components/icons/listIcons.h"
 #include "components/icons/newsIcons.h"
+#include "util/PluginEvents.h"
 
 namespace fui = freeink::ui;
 using news::Sync;
@@ -38,6 +39,8 @@ bool wifiConnected() { return WiFi.status() == WL_CONNECTED && WiFi.localIP() !=
 
 void wifiOff() {
   if (WiFi.getMode() == WIFI_MODE_NULL) return;
+  // Plugins that never ask for Wi-Fi themselves send what they have queued.
+  if (WiFi.status() == WL_CONNECTED) pluginevents::drain(nullptr, 4, {4, 3000});
   WiFi.disconnect(false);
   delay(30);
   WiFi.mode(WIFI_OFF);
@@ -339,13 +342,13 @@ void NewsActivity::updateStatus() {
 void NewsActivity::workFinished() {
   const Job done = job;
   job = Job::None;
-  if (done == Job::Add && result == Sync::Result::Ok && choices.empty()) {
-    tab = FEEDS;
-    openFeed = sync.added();
-    activeNav().reset(cursorHidden() ? 0 : 1);
-  }
   {
     RenderLock lock(*this);
+    if (done == Job::Add && result == Sync::Result::Ok && choices.empty()) {
+      tab = FEEDS;
+      openFeed = sync.added();
+      activeNav().reset(cursorHidden() ? 0 : 1);
+    }
     status.clear();
     rebuild();
   }
@@ -354,7 +357,7 @@ void NewsActivity::workFinished() {
       if (done == Job::Add && !choices.empty()) chooseFeed();
       break;
     case Sync::Result::NoConnection:
-      message(done == Job::Add ? StrId::STR_NEWS_NOT_FOUND : StrId::STR_CONNECTION_FAILED, done == Job::Add);
+      message(StrId::STR_CONNECTION_FAILED, done == Job::Add);
       break;
     case Sync::Result::NotFound:
       message(StrId::STR_NEWS_NOT_FOUND, true);
@@ -438,7 +441,7 @@ void NewsActivity::render(RenderLock&& lock) {
 }
 
 void NewsActivity::buildScreen(UiScreen& screen) {
-  const news::Feed* feed = job == Job::None && openFeed ? store.feed(openFeed) : nullptr;
+  const news::Feed* feed = status.empty() && openFeed ? store.feed(openFeed) : nullptr;
   const bool canRefresh = status.empty() && !store.feeds.empty();
   catalogScreenHeader(screen, renderer, feed ? feed->title.c_str() : tr(STR_NEWS),
                       canRefresh ? fui::bitmapFromIcon(icon_refresh_cw_32) : fui::BitmapRef{},

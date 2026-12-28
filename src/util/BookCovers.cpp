@@ -1,5 +1,6 @@
 #include "BookCovers.h"
 
+#include <Arduino.h>
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <HalPowerManager.h>
@@ -10,8 +11,8 @@
 #include <Xtc.h>
 
 #include <algorithm>
+#include <array>
 #include <mutex>
-#include <vector>
 
 #include "components/UITheme.h"
 
@@ -21,24 +22,42 @@ constexpr const char* CACHE_ROOT = "/.crosspoint";
 
 // The Library makes covers in the background while it draws.
 std::mutex failuresMutex;
-std::vector<std::string> failures;
+struct Failure {
+  size_t hash;
+  uint32_t at;
+};
+std::array<Failure, 32> failures{};
+size_t nextFailure = 0;
 
 bool failed(const std::string& path) {
   std::lock_guard<std::mutex> lock(failuresMutex);
-  return std::find(failures.begin(), failures.end(), path) != failures.end();
+  const auto hash = std::hash<std::string>{}(path);
+  const uint32_t now = millis();
+  return std::any_of(failures.begin(), failures.end(),
+                     [=](const Failure& f) { return f.hash == hash && now - f.at < 60000; });
 }
 
 void rememberFailure(const std::string& path) {
   std::lock_guard<std::mutex> lock(failuresMutex);
-  failures.push_back(path);
+  failures[nextFailure++ % failures.size()] = {std::hash<std::string>{}(path), static_cast<uint32_t>(millis())};
 }
 }  // namespace
 
-// EPUB and XTC objects are too large for the task stack. Their constructors only derive cache paths.
+// Same identity as Epub::makeCachePath. Generation still validates the source and migrates legacy caches.
+std::string thumbTemplate(const std::string& bookPath, uint32_t size, uint32_t modified) {
+  if (!FsHelpers::hasEpubExtension(bookPath)) return thumbTemplate(bookPath);
+  return std::string(CACHE_ROOT) + "/epub_" + std::to_string(std::hash<std::string>{}(bookPath)) + "_" +
+         std::to_string(size) + "_" + std::to_string(modified) + "/thumb_[HEIGHT].bmp";
+}
+
 std::string thumbTemplate(const std::string& bookPath) {
-  if (failed(bookPath)) return {};
   if (FsHelpers::hasReflowableBookExtension(bookPath)) {
-    if (const auto epub = makeUniqueNoThrow<Epub>(bookPath, CACHE_ROOT)) return epub->getThumbBmpPath();
+    if (Txt::isTxtOrMd(bookPath) && failed(bookPath)) return {};
+    if (const auto epub = makeUniqueNoThrow<Epub>(bookPath, CACHE_ROOT)) {
+      auto path = epub->getThumbBmpPath();
+      if (path.empty()) rememberFailure(bookPath);
+      return path;
+    }
     LOG_ERR("COVER", "OOM: EPUB thumbnail path");
   } else if (FsHelpers::hasXtcExtension(bookPath)) {
     if (const auto xtc = makeUniqueNoThrow<Xtc>(bookPath, CACHE_ROOT)) return xtc->getThumbBmpPath();
@@ -49,16 +68,23 @@ std::string thumbTemplate(const std::string& bookPath) {
 
 State thumbState(const std::string& bookPath, const int height) {
   const std::string path = thumbTemplate(bookPath);
-  if (path.empty()) return State::None;
-  if (Storage.exists(UITheme::getCoverThumbPath(path, height).c_str())) return State::Ready;
-  if (Txt::isTxtOrMd(bookPath) && Txt::findCompanionCoverImage(bookPath).empty()) {
-    rememberFailure(bookPath);
-    return State::None;
+  return resolvedState(bookPath, path.empty() ? path : UITheme::getCoverThumbPath(path, height));
+}
+
+State resolvedState(const std::string&, const std::string& thumbPath, HalFile* opened) {
+  if (thumbPath.empty()) return State::None;
+  auto file = Storage.open(thumbPath.c_str());
+  if (file) {
+    if (!file.fileSize64()) return State::None;
+    if (opened) *opened = std::move(file);
+    return State::Ready;
   }
+  if (failed(thumbPath)) return State::None;
   return State::Missing;
 }
 
-bool makeThumb(const std::string& bookPath, const int height) {
+bool makeThumb(const std::string& bookPath, const int height, std::string* generatedTemplate) {
+  std::string resolved;
   HalPowerManager::Lock fullSpeed;  // an idle reader runs slowly
   bool made = false;
   if (FsHelpers::hasReflowableBookExtension(bookPath)) {
@@ -67,21 +93,24 @@ bool makeThumb(const std::string& bookPath, const int height) {
       LOG_ERR("COVER", "OOM: cover EPUB");
       return false;
     }
-    if (Txt::isTxtOrMd(bookPath)) {
-      epub->setupCacheDir();
-      made = Txt::convertCoverImageToBmp(Txt::findCompanionCoverImage(bookPath), epub->getThumbBmpPath(height), height);
-    } else {
-      made = epub->generateThumbBmpFromSource(height);
-    }
+    resolved = epub->getThumbBmpPath();
+    made = epub->generateThumbBmpFromSource(height);
   } else if (FsHelpers::hasXtcExtension(bookPath)) {
     auto xtc = makeUniqueNoThrow<Xtc>(bookPath, CACHE_ROOT);
     if (!xtc) {
       LOG_ERR("COVER", "OOM: cover XTC");
       return false;
     }
+    resolved = xtc->getThumbBmpPath();
     made = xtc->load() && xtc->generateThumbBmp(height);
   }
-  if (!made) rememberFailure(bookPath);
+  if (resolved.empty()) return false;
+  const auto path = UITheme::getCoverThumbPath(resolved, height);
+  if (!made)
+    rememberFailure(path);
+  else
+    made = resolvedState(bookPath, path) == State::Ready;
+  if (made && generatedTemplate) *generatedTemplate = std::move(resolved);
   return made;
 }
 

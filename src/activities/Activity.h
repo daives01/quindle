@@ -39,6 +39,8 @@ class Activity {
   // If immediate is true, the update will be triggered immediately.
   // Otherwise, it will be deferred until the end of the current loop iteration.
   virtual void requestUpdate(bool immediate = false);
+  // Runs on the render task, holding the render lock, after requestIdleRender().
+  virtual void idleRender() {}
 
   // Request an immediate render and block until it completes.
   virtual void requestUpdateAndWait();

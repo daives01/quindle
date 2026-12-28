@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <string>
 
 #include "activities/Activity.h"
@@ -43,7 +44,7 @@ class SdFirmwareUpdateActivity : public Activity {
 
   std::string firmwarePath;
   size_t firmwareSize = 0;
-  size_t writtenBytes = 0;
+  std::atomic<unsigned> progressPercent{0};
   unsigned int lastRenderedPercent = 101;
   std::string errorMessage;
 

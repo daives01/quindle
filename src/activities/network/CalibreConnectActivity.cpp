@@ -3,6 +3,7 @@
 #include <ESPmDNS.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
+#include <Memory.h>
 #include <WiFi.h>
 
 #include "Branding.h"
@@ -73,8 +74,11 @@ void CalibreConnectActivity::onWifiSelectionComplete(const bool connected) {
 }
 
 void CalibreConnectActivity::startWebServer() {
-  state = CalibreConnectState::SERVER_STARTING;
-  requestUpdate();
+  {
+    RenderLock lock;
+    state = CalibreConnectState::SERVER_STARTING;
+    requestUpdate();
+  }
 
   MDNS.end();
   if (MDNS.begin(HOSTNAME)) {
@@ -82,16 +86,12 @@ void CalibreConnectActivity::startWebServer() {
     LOG_DBG("CAL", "mDNS started: http://%s.local/", HOSTNAME);
   }
 
-  webServer.reset(new CrossPointWebServer());
-  webServer->begin(renderer);
+  webServer = makeUniqueNoThrow<CrossPointWebServer>();
+  if (webServer) webServer->begin(renderer);
 
-  if (webServer->isRunning()) {
-    state = CalibreConnectState::SERVER_RUNNING;
-    requestUpdate();
-  } else {
-    state = CalibreConnectState::ERROR;
-    requestUpdate();
-  }
+  RenderLock lock;
+  state = webServer && webServer->isRunning() ? CalibreConnectState::SERVER_RUNNING : CalibreConnectState::ERROR;
+  requestUpdate();
 }
 
 void CalibreConnectActivity::loop() {
@@ -122,6 +122,12 @@ void CalibreConnectActivity::loop() {
     }
     lastHandleClientTime = millis();
 
+    // Keep serving uploads while the previous filename is still being drawn.
+    RenderLock lock(RenderLock::Mode::Try);
+    if (!lock.ownsLock()) {
+      if (exitRequested) finish();
+      return;
+    }
     const auto status = webServer->getWsUploadStatus();
     bool changed = false;
     if (status.inProgress) {
@@ -214,7 +220,7 @@ void CalibreConnectActivity::render(RenderLock&&) {
                           Rect{metrics.contentSidePadding, y + height + metrics.verticalSpacing,
                                pageWidth - metrics.contentSidePadding * 2, metrics.progressBarHeight},
                           lastProgressReceived, lastProgressTotal);
-      y += height + metrics.verticalSpacing * 2 + metrics.progressBarHeight;
+      y += height + metrics.verticalSpacing * 2 + metrics.progressBarHeight + BaseTheme::PROGRESS_LABEL_GAP + height;
     }
 
     if (lastCompleteAt > 0 && (millis() - lastCompleteAt) < 6000) {

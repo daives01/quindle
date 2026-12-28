@@ -8,18 +8,17 @@ time and logs whether both are the same.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
 import random
 import re
 import shutil
-import struct
-import subprocess
 import tempfile
-import zipfile
-import zlib
 
-REPO = Path(__file__).resolve().parents[1]
+if __package__:
+    from .sim import PROGRAM, errors, run, write_epub
+else:
+    from sim import PROGRAM, errors, run, write_epub
+
 WORDS = (
     "the of and lamp river quiet office waffle fjord AVATAR difficult running because however letter "
     "suddenly “quoted” it’s — naïve Zürich 1984 Type Toy affluent bookbinder illumination extraordinarily"
@@ -28,16 +27,11 @@ ARABIC = "كان يا ما في قديم الزمان ملك عظيم يحب ا�
 HEBREW = "היה היה פעם מלך גדול אשר אהב לקרוא ספרים יפים".split()
 
 
-def png(width, height, rng):
-    rows = b"".join(b"\0" + bytes((x * 255 // width + rng.randrange(20)) % 256 for x in range(width)) for _ in range(height))
-    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
-
-
 def write_book(path, rng):
     """A book with every kind of page: plain, styled, linked, right to left, with pictures, nearly empty."""
-    count = 9
+    kinds = ["plain", "styled", "links", "arabic", "short", "pictures", "hebrew", "pictures", "links"]
+    rng.shuffle(kinds)
+    count = len(kinds)
 
     def words(source, low, high):
         out = []
@@ -49,14 +43,14 @@ def write_book(path, rng):
         return " ".join(out)
 
     def chapter(n):
-        kind = ("plain", "styled", "links", "arabic", "short", "pictures", "hebrew", "plain", "links")[n]
+        kind = kinds[n]
         body = [f'<h1 id="top">Chapter {n + 1}</h1>']
-        for i in range(2 if kind == "short" else 45):
+        for i in range(2 if kind == "short" else 22):
             source = {"arabic": ARABIC, "hebrew": HEBREW}.get(kind, WORDS)
             text = words(source, 5, 110)
             if kind == "links" and rng.random() < 0.6:
                 target = rng.randrange(count)
-                text += f' <a href="c{target}.xhtml#p{rng.randrange(40)}">see there</a><a epub:type="noteref" href="#n{i % 5}">{i}</a>'
+                text += f' <a href="c{target}.xhtml#p{rng.randrange(20)}">see there</a><a epub:type="noteref" href="#n{i % 5}">{i}</a>'
             if kind == "styled" and i % 6 == 0:
                 body.append(f"<blockquote><p>{text}</p></blockquote><hr/>")
             elif kind == "styled" and i % 6 == 3:
@@ -64,7 +58,7 @@ def write_book(path, rng):
             else:
                 right = ' dir="rtl"' if source is not WORDS else ""
                 body.append(f'<p id="p{i}"{right}>{text}</p>')
-            if kind == "pictures" and i % 7 == 2:
+            if rng.random() < (0.5 if kind == "pictures" else 0.15):
                 body.append(f'<p><img src="{rng.choice(("a", "b"))}.png" alt=""/></p>')
         if kind == "links":
             body += [f'<aside epub:type="footnote" id="n{i}"><p>{words(WORDS, 4, 30)}</p></aside>' for i in range(5)]
@@ -74,35 +68,7 @@ def write_book(path, rng):
             "p{text-indent:1em}</style></head><body>" + "".join(body) + "</body></html>"
         )
 
-    ids = range(count)
-    manifest = "".join(f'<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>' for i in ids)
-    manifest += '<item id="a" href="a.png" media-type="image/png"/><item id="b" href="b.png" media-type="image/png"/>'
-    manifest += '<item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>'
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as book:
-        book.writestr("mimetype", "application/epub+zip", zipfile.ZIP_STORED)
-        book.writestr(
-            "META-INF/container.xml",
-            '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
-            '<rootfile full-path="b.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
-        )
-        book.writestr(
-            "b.opf",
-            '<package version="3.0" xmlns="http://www.idpf.org/2007/opf" unique-identifier="u">'
-            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">fuzz</dc:identifier>'
-            "<dc:title>Fuzz</dc:title><dc:creator>Nobody</dc:creator><dc:language>en</dc:language></metadata>"
-            f'<manifest>{manifest}</manifest><spine>{"".join(f"<itemref idref=%sc{i}%s/>" % (chr(34), chr(34)) for i in ids)}</spine></package>',
-        )
-        toc = "".join(f'<li><a href="c{i}.xhtml#top">Chapter {i + 1}</a></li>' for i in ids)
-        book.writestr(
-            "nav.xhtml",
-            '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>'
-            f'<nav epub:type="toc"><ol>{toc}</ol></nav></body></html>',
-        )
-        for i in ids:
-            book.writestr(f"c{i}.xhtml", chapter(i))
-        book.writestr("a.png", png(300, 200, rng))
-        book.writestr("b.png", png(60, 40, rng))
-
+    write_epub(path, rng, count, chapter)
 
 
 def settings(rng, font):
@@ -189,63 +155,53 @@ def script(rng, seconds, wide):
     # Whatever happened, end in the book.
     for event in ("BACK", "BACK", "HOME", "TAP:350,290"):
         do(event, 1200)
-    for _ in range(6):
-        do("DOWN", 600)
+    # Reverse over the same pages to exercise both directions of the draw-ahead cache.
+    for key in ("DOWN", "UP"):
+        for _ in range(6):
+            do(key, 600)
     do("QUIT", 0)
     return ";".join(events)
 
 
-def session(program, seed, seconds, font, keep):
+def session(program, seed, seconds, font, keep, speed):
     with tempfile.TemporaryDirectory(prefix="fuzz-reader-", ignore_cleanup_errors=True) as directory:
-        return read(program, seed, seconds, font, keep, Path(directory))
+        return read(program, seed, seconds, font, keep, speed, Path(directory))
 
 
-def read(program, seed, seconds, font, keep, root):
+def read(program, seed, seconds, font, keep, speed, root):
     rng = random.Random(seed)
     (root / "Books").mkdir()
-    (root / ".crosspoint").mkdir()
     write_book(root / "Books/Fuzz.epub", rng)
     if font:
         (root / "fonts").mkdir()
         shutil.copyfile(font, root / "fonts" / font.name)
     chosen = settings(rng, font)
-    (root / ".crosspoint/settings.json").write_text(json.dumps(chosen))
-    env = dict(
-        os.environ,
-        CROSSPOINT_SIM_HIDDEN="1",
-        CROSSPOINT_SIM_SD=str(root),
-        CROSSPOINT_SIM_HTTP_PORT=str(20000 + seed % 20000),
-        CROSSPOINT_SIM_INPUT_SCRIPT=script(rng, seconds, chosen["orientation"] % 2 == 1),
-    )
-    log = root / "log.txt"
-    with log.open("wb") as out:
-        try:
-            code = subprocess.run([program], env=env, stdout=out, stderr=out, timeout=seconds + 90).returncode
-        except subprocess.TimeoutExpired:
-            code = "hung"
-    text = log.read_text(errors="replace")
+    events = script(rng, seconds, chosen["orientation"] % 2 == 1)
+    code, text = run(program, root, chosen, events, speed=speed, screen_text=False, timeout=seconds / speed + 20)
     result = {
         "seed": seed,
         "code": code,
-        "checked": len(re.findall(r"\[CHECK\] Page \S+ same", text)),
+        "checked": len(re.findall(r"\[CHECK\] (?:Page|Picture) \S+ same", text)),
+        "pictures": len(re.findall(r"\[CHECK\] Picture", text)),
         "marked": len(re.findall(r"highlighted_words=[1-9]", text)),
         "ahead": len(re.findall(r"Drew page", text)),
-        "wrong": re.findall(r".*\[CHECK\] (?!Page \S+ same).*", text),
-        "errors": sorted(set(re.sub(r"^\[\d+\] ", "", line) for line in re.findall(r".*\[ERR\].*|.*(?:Sanitizer|runtime error).*", text))),
+        "wrong": re.findall(r".*\[CHECK\] (?!(?:Page|Picture) \S+ same).*", text),
+        "errors": errors(text),
     }
     if keep and (code or result["wrong"]):
-        shutil.copy2(log, keep / f"{seed}.log")
-        (keep / f"{seed}.json").write_text(json.dumps({"settings": chosen, "script": env["CROSSPOINT_SIM_INPUT_SCRIPT"]}, indent=1))
+        shutil.copy2(root / "log.txt", keep / f"{seed}.log")
+        (keep / f"{seed}.json").write_text(json.dumps({"settings": chosen, "script": events}, indent=1))
     return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--program", type=Path, default=REPO / ".pio/build/simulator/program")
+    parser.add_argument("--program", type=Path, default=PROGRAM)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--sessions", type=int, default=8)
     parser.add_argument("--seconds", type=int, default=40)
-    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--jobs", type=int, choices=range(1, 7), default=4)
+    parser.add_argument("--speed", type=int, choices=range(1, 11), default=5, help="simulated seconds per second")
     parser.add_argument("--font", type=Path, help="a TrueType font to use in some sessions")
     parser.add_argument("--keep", type=Path, help="folder for the logs of failed sessions")
     args = parser.parse_args()
@@ -253,9 +209,9 @@ def main():
         args.keep.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(args.jobs) as pool:
         seeds = range(args.seed, args.seed + args.sessions)
-        results = list(pool.map(lambda seed: session(args.program, seed, args.seconds, args.font, args.keep), seeds))
+        results = list(pool.map(lambda seed: session(args.program, seed, args.seconds, args.font, args.keep, args.speed), seeds))
     for r in results:
-        print(f"seed {r['seed']}: {r['checked']} pages checked, {r['ahead']} drawn ahead, {r['marked']} drawn with marks, exit {r['code']}")
+        print(f"seed {r['seed']}: {r['checked']} pages checked, {r['pictures']} with pictures, {r['ahead']} drawn ahead, {r['marked']} drawn with marks, exit {r['code']}")
         for line in r["wrong"][:5] + r["errors"][:8]:
             print("   ", line[:200])
     checked = sum(r["checked"] for r in results)

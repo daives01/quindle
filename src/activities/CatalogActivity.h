@@ -72,6 +72,7 @@ class CatalogActivity : public UiListActivity {
   void checkAndConnectWifi();
   void launchWifiSelection();
   void launchSearch();
+  bool shouldRenderProgress(size_t downloaded, size_t total);
   void beginDownload(const std::string& title);
   // `detail` (e.g. "HTTP 404") follows the failure message when not empty.
   void finishDownload(HttpDownloader::DownloadError result, const std::string& detail = {});

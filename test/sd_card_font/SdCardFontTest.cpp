@@ -11,6 +11,7 @@
 #include <new>
 #include <string>
 
+#include "test/Mutations.h"
 namespace {
 size_t failNextArraySize = 0;
 size_t nothrowArrayAllocations = 0;
@@ -587,7 +588,9 @@ TEST(SdCardFontTest, ShortAdvancePreparationAvoidsLargeScratchAndRepeatedReads) 
   ASSERT_TRUE(font.load("fixture"));
   const std::string text = page(FIRST, 3);
   failNextArraySize = (768 + 2) * sizeof(uint32_t);
+  sdFontTestReads = 0;
   const int result = font.buildAdvanceTable(text.c_str(), 1);
+  EXPECT_EQ(sdFontTestReads, 1u);
   failNextArraySize = 0;
   ASSERT_EQ(result, 0);
   for (uint32_t cp = FIRST; cp < FIRST + 3; ++cp) EXPECT_EQ(32 << 4, font.getAdvance(cp, 0));
@@ -736,3 +739,23 @@ TEST(SdCardFontTest, BitmapBatchesReduceReadsAndKeepTheSamePixels) {
   sdFontFailPsram = false;
 }
 #endif
+
+TEST(SdCardFontTest, DamagedFontsKeepEveryGlyphInsideItsBitmap) {
+  const auto text = latinPage("ABCDEF", 0x100, 20);
+  makeKerningFont(20, 2, 2, true);
+  checkMutations(sdFontTestFile, [&](const auto& bytes) {
+    sdFontTestFile = bytes;
+    SdCardFont font;
+    if (!font.load("fixture")) return;
+    font.prewarm(text.c_str(), 1);
+    const auto* data = font.getEpdFont()->data;
+    for (uint32_t i = 0; i < data->intervalCount; ++i) {
+      ASSERT_LE(data->intervals[i].first, data->intervals[i].last);
+      ASSERT_LE(data->intervals[i].last, 0x10FFFFu);
+    }
+    for (const uint32_t cp : {0x41u, 0x46u, 0x100u, 0xFFFDu}) {
+      EpdGlyph scratch;
+      font.getEpdFont()->getGlyph(cp, scratch);
+    }
+  });
+}

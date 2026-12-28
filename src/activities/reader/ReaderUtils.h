@@ -149,6 +149,19 @@ inline TouchPageTurn detectTouchPageTurn(const GfxRenderer& renderer, const Mapp
   return result;
 }
 
+// Counts a page and picks its refresh. 1 page left asks for a clean one. 0 asks for one only because
+// another screen or a popup was there before: in night mode that page goes without, since a clean
+// refresh swings the black background through white.
+inline HalDisplay::RefreshMode nextRefresh(int& pagesUntilFullRefresh) {
+  if (pagesUntilFullRefresh > 1) {
+    pagesUntilFullRefresh--;
+    return HalDisplay::FAST_REFRESH;
+  }
+  const bool flashes = pagesUntilFullRefresh < 1 && display.isInverted();
+  pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+  return flashes ? HalDisplay::FAST_REFRESH : HalDisplay::HALF_REFRESH;
+}
+
 // Tap in the center third of the screen: the tap path into the reader menu on
 // every touch board. Reader pages reserve this rectangle for the menu,
 // so it stays free in tap mode. The Off/Swipe Up
@@ -191,16 +204,11 @@ inline bool isTouchMenuGesture(const GfxRenderer& renderer, const MappedInputMan
 // renderer.waitRefreshComplete() and must rebuild the differential baseline
 // before the next page turn (the tiled grayscale cleanup does).
 inline void displayWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh, bool async = false) {
-  const auto mode = (pagesUntilFullRefresh <= 1) ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
+  const auto mode = nextRefresh(pagesUntilFullRefresh);
   if (async) {
     renderer.displayBufferAsync(mode);
   } else {
     renderer.displayBuffer(mode);
-  }
-  if (pagesUntilFullRefresh <= 1) {
-    pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
-  } else {
-    pagesUntilFullRefresh--;
   }
 }
 
@@ -214,21 +222,22 @@ inline void displayBaseWithRefreshCycle(const GfxRenderer& renderer, int& pagesU
     displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
     return;
   }
-  const auto mode = (pagesUntilFullRefresh <= 1) ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
-  renderer.displayGrayscaleBase(mode);
-  if (pagesUntilFullRefresh <= 1) {
-    pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
-  } else {
-    pagesUntilFullRefresh--;
-  }
+  renderer.displayGrayscaleBase(nextRefresh(pagesUntilFullRefresh));
 }
 
-// Book page presentation: lets the panel use its reading waveform.
+// Book page presentation: lets the panel use its reading waveform. May nest; needs the RenderLock.
 struct ReaderRefreshScope {
-  ReaderRefreshScope() { display.setReaderRefresh(true); }
-  ~ReaderRefreshScope() { display.setReaderRefresh(false); }
+  ReaderRefreshScope() {
+    if (depth++ == 0) display.setReaderRefresh(true);
+  }
+  ~ReaderRefreshScope() {
+    if (--depth == 0) display.setReaderRefresh(false);
+  }
   ReaderRefreshScope(const ReaderRefreshScope&) = delete;
   ReaderRefreshScope& operator=(const ReaderRefreshScope&) = delete;
+
+ private:
+  static inline int depth = 0;
 };
 
 struct BackNavCallback {

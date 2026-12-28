@@ -538,6 +538,9 @@ bool KeyboardEntryActivity::cursorPositionFromPoint(const int x, const int y, si
   // never the text field, so skip the wrap/measure work entirely.
   if (y >= keyboardRect(currentLayout()).y) return false;
 
+  // Measuring the field can fault glyphs into the same font cache as draw().
+  RenderLock lock;
+
   const auto& metrics = UITheme::getInstance().getMetrics();
   // Text and cursor hit-testing live in the same bezel-safe content box the
   // field underline (drawTextField) and keyboard use; deriving the margin from
@@ -781,12 +784,14 @@ bool KeyboardEntryActivity::handleTouch() {
 }
 
 void KeyboardEntryActivity::loop() {
-  std::lock_guard<std::mutex> textLock(textMutex);
   int tx = 0;
   int ty = 0;
 
   size_t touchedCursorPos = 0;
-  if (mappedInput.wasScreenTapped(tx, ty) && cursorPositionFromPoint(tx, ty, touchedCursorPos)) {
+  // Measure before taking textMutex. The render task takes the locks in that order.
+  const bool cursorTap = mappedInput.wasScreenTapped(tx, ty) && cursorPositionFromPoint(tx, ty, touchedCursorPos);
+  std::lock_guard<std::mutex> textLock(textMutex);
+  if (cursorTap) {
     haptic_feedback::touchAction();
     cursorPos = std::min(touchedCursorPos, text.length());
     // The masked text field maps taps per byte; snap back to a boundary so
@@ -990,19 +995,22 @@ void KeyboardEntryActivity::draw(const bool whole) {
   const int lineHeight = renderer.getLineHeight(UI_12_FONT_ID);
   int inputHeight = 0;
 
-  std::string text, displayText;
-  size_t cursorPos;
-  int darkKey;
-  const fui::KeyboardLayout* layoutNow;
-  {
-    std::lock_guard<std::mutex> textLock(textMutex);
-    text = this->text;
-    cursorPos = this->cursorPos;
-    displayText = displayTextForCurrentState();
-    darkKey = pressedKey;
-    layoutNow = &currentLayout();
-  }
-  const fui::KeyboardLayout& layout = *layoutNow;
+  std::unique_lock<std::mutex> textLock(textMutex);
+  const auto text = this->text;
+  const auto cursorPos = this->cursorPos;
+  auto displayText = displayTextForCurrentState();
+  const auto& layout = currentLayout();
+  const auto layoutId = this->layoutId;
+  const bool cursorMode = this->cursorMode;
+  const bool togglePos = this->togglePos;
+  const bool passwordVisible = this->passwordVisible;
+  const bool hintVisible = this->hintVisible;
+  const bool shifted = this->shifted;
+  const bool symbols = this->symbols;
+  const bool urlPanel = this->urlPanel;
+  const int darkKey = pressedKey;
+  const int selection = mappedInput.hasTouch() || cursorMode ? -1 : selectedLogicalIndex();
+  textLock.unlock();
 
   const int inputStartY = inputTop(layout);
   const fui::Rect kbRect = keyboardRect(layout);
@@ -1241,7 +1249,7 @@ void KeyboardEntryActivity::draw(const bool whole) {
   if (mappedInput.hasTouch()) {
     props.selectedIndex = static_cast<int16_t>(darkKey);
   } else {
-    props.selectedIndex = cursorMode ? -1 : static_cast<int16_t>(selectedLogicalIndex());
+    props.selectedIndex = static_cast<int16_t>(selection);
     props.background = fui::Paint::none();
   }
   // The 12-column Arabic rows need the smaller font for wide isolated letters.

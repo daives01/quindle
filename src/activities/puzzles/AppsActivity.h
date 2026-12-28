@@ -54,7 +54,7 @@ class AppsActivity final : public Activity, private UiAppHost {
   // Built-in apps have the first tiles, then come the files.
   static bool isBuiltin(int index) { return index < static_cast<int>(builtinApps().size()); }
   static int fileIndex(int file) { return static_cast<int>(builtinApps().size()) + file; }
-  const std::string& fileAt(int index) const { return files[index - builtinApps().size()]; }
+  const std::string& fileAt(int index) const { return files[index - builtinApps().size()].name; }
   int firstGame() const { return fileIndex(static_cast<int>(appFiles)); }
   int tileCount() const { return fileIndex(0) + static_cast<int>(files.size()) + 1; }
   Layout layout() const;
@@ -68,17 +68,21 @@ class AppsActivity final : public Activity, private UiAppHost {
   bool isAddTile(int index) const { return index == tileCount() - 1; }
   std::string label(int index) const;
   void loadApps();
-  // Selects a tile, reading the icons of its page when the page changes.
   void select(int place);
-  void loadIcons();
-  void open(int index, bool resume = false);
+  void showLauncher();
+  void open(int index);
   void confirmDelete(int index);
 
   std::string openFile;
-  std::vector<std::string> files;  // apps, then games
+  struct Entry {
+    std::string name;
+    size_t slot = 0;
+    bool isApp = false;
+  };
+  std::vector<Entry> files;  // apps, then games
   size_t appFiles = 0;
   Layout grid;
-  std::array<AppIcon, MAX_PAGE_TILES> icons;  // the icons on the shown page
+  std::unique_ptr<AppIcon[]> icons;
   ButtonNavigator buttonNavigator;
   Filter filter = Filter::All;
   int tappedTab = -1;

@@ -31,11 +31,6 @@ void SettingsListActivity::onEnter() {
   rebuildRows();
 }
 
-void SettingsListActivity::onExit() {
-  UiListActivity::onExit();
-  UITheme::getInstance().reload();  // Re-apply theme in case it was changed
-}
-
 void SettingsListActivity::loop() {
   if (pendingSection != SettingsSection::End) {
     const SettingsSection section = pendingSection;
@@ -95,7 +90,6 @@ void SettingsListActivity::openSection(const SettingsSection section) {
   }
   startActivityForResult(std::move(activity), [this](const ActivityResult&) {
     rebuildRows();
-    // A theme change inside the section must restyle this screen too.
     resetUi();
     requestUpdate();
   });

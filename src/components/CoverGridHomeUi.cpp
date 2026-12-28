@@ -26,8 +26,7 @@ constexpr int16_t HEADER_HEIGHT = 64;
 constexpr int16_t ICON_SIZE = 32;
 constexpr int16_t MENU_WIDTH = 270;
 constexpr int16_t MENU_ROW_HEIGHT = 76;
-// The slot heights from the last Home visit, so the first draw of the next one
-// already has the cover paths instead of drawing twice.
+// Use the last slot heights until the first layout of this visit.
 std::array<int, 2> rememberedThumbHeights{};
 }  // namespace
 

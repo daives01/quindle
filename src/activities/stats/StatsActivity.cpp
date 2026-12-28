@@ -106,7 +106,8 @@ void StatsActivity::render(RenderLock&&) {
   const int streak = stats->streak();
   drawTile(SIDE, y, column, std::to_string(streak) + " " + (streak == 1 ? tr(STR_STATS_DAY) : tr(STR_STATS_DAYS)),
            tr(STR_STATS_STREAK));
-  drawTile(right, y, column, std::to_string(stats->finished().size()), tr(STR_STATS_FINISHED));
+  drawTile(right, y, column, std::to_string(stats->finishedCount()) + (stats->limited() ? "+" : ""),
+           tr(STR_STATS_FINISHED));
   y += TILE_HEIGHT + 8;
   drawWeek(y, CHART_HEIGHT);
   y += CHART_HEIGHT + 28;

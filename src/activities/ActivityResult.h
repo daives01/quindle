@@ -41,8 +41,9 @@ struct PageResult {
 };
 
 struct ClippingResult {
-  enum class Action : uint8_t { Clip, Lookup, Bookmark, Search };
+  enum class Action : uint8_t { Clip, Lookup, Bookmark, Search, Remove };
   Action action = Action::Clip;
+  int heldClipping = -1;  // the clipping to remove
   std::string text;
   uint16_t startPageOffset = 0;
   uint16_t endPageOffset = 0;

@@ -7,7 +7,7 @@ add_executable(FontDecompressorTest
   ${REPO_ROOT}/lib/EpdFont/FontDecompressor.cpp
   ${REPO_ROOT}/lib/InflateReader/InflateReader.cpp
   ${REPO_ROOT}/lib/uzlib/src/tinflate.c
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
+  $<TARGET_OBJECTS:test_utf8>
 )
 
 target_include_directories(FontDecompressorTest PRIVATE

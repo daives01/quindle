@@ -5,7 +5,7 @@
 #include <vector>
 
 #include "LibraryIndexFile.h"
-
+#include "test/Mutations.h"
 namespace library {
 
 std::string joinLibraryPath(const std::string_view folder, const std::string_view name) {
@@ -223,4 +223,42 @@ TEST(LibraryIndexFile, RejectsFolderRecordBeyondFolderBlob) {
   ASSERT_TRUE(index.open("/library.clx"));
   std::string path;
   EXPECT_FALSE(index.readPath(record, path));
+}
+
+TEST(LibraryIndexFile, DamagedIndexKeepsEveryLookupInBounds) {
+  library::ClixHeader header{};
+  std::memcpy(header.magic, library::CLIX_MAGIC, sizeof(header.magic));
+  header.formatVersion = library::CLIX_FORMAT_VERSION;
+  header.foldVersion = library::CLIX_FOLD_VERSION;
+  header.bookCount = 2;
+  header.folderCount = 1;
+  const uint8_t folder[] = {6, '/', 'b', 'o', 'o', 'k', 's'};
+  const auto blob = makeBlob(1, {'x', 1, 'a', 1, 't', 1, 'O'});
+  library::layoutSections(header, sizeof(folder), 2 * blob.size());
+  std::vector<uint8_t> bytes(header.selfSize, 0);
+  std::memcpy(bytes.data(), &header, sizeof(header));
+  std::memcpy(bytes.data() + header.folderStart, folder, sizeof(folder));
+  for (uint16_t i = 0; i < 2; i++) {
+    library::ClixRecord record{};
+    record.nameLen = 1;
+    record.nameOff = i * blob.size();
+    std::memcpy(bytes.data() + library::recordOffset(header, i), &record, sizeof(record));
+    std::memcpy(bytes.data() + header.nameStart + record.nameOff, blob.data(), blob.size());
+  }
+  checkMutations(bytes, [](const auto& damaged) {
+    Storage.setFile("/library.clx", damaged);
+    library::LibraryIndexFile index;
+    if (!index.open("/library.clx")) return;
+    const uint16_t count = index.bookCount();
+    for (int order = 0; order < 6; order++) {
+      const uint16_t ordinal = index.ordinalForRow(static_cast<library::SortOrder>(order), 0);
+      EXPECT_TRUE(ordinal < count || ordinal == 0xFFFF);
+      library::ClixRecord record{};
+      if (ordinal == 0xFFFF || !index.readRecord(ordinal, record)) continue;
+      std::string text;
+      if (index.readTitle(record, text)) EXPECT_LE(text.size(), 255u);
+      if (index.readAuthor(record, text)) EXPECT_LE(text.size(), 255u);
+      if (index.readPath(record, text)) EXPECT_LE(text.size(), damaged.size());
+    }
+  });
 }

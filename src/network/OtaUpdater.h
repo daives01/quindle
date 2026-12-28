@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <string>
 
 class OtaUpdater {
@@ -7,7 +8,7 @@ class OtaUpdater {
   std::string latestVersion;
   std::string otaUrl;
   size_t otaSize = 0;
-  size_t processedSize = 0;
+  std::atomic<size_t> processedSize{0};
   size_t totalSize = 0;
 
  public:
@@ -22,6 +23,7 @@ class OtaUpdater {
     INTERNAL_UPDATE_ERROR,
     OOM_ERROR,
     WRONG_DEVICE_ERROR,
+    CLOCK_ERROR,
   };
 
   size_t getProcessedSize() const { return processedSize; }

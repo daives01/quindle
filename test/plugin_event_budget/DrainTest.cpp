@@ -176,6 +176,17 @@ TEST(PluginDrainBudget, ReplayAfterLostResponseKeepsId) {
   EXPECT_FALSE(Storage.exists("/plugins/a/events.jsonl"));
 }
 
+TEST(PluginDrainBudget, FailedDownloadCloseKeepsPreviousFileAndQueue) {
+  setup({"a"}, download, line);
+  Storage.files["/frame.dat"] = "previous bytes";
+  SecureHttpClient::replies = {{200, "replacement", 1}};
+  HalFile::failClose = true;
+  pluginevents::drain(nullptr, 4, {1, 5000});
+  EXPECT_EQ(Storage.files["/frame.dat"], "previous bytes");
+  EXPECT_FALSE(Storage.exists("/frame.dat.part"));
+  EXPECT_EQ(Storage.files["/plugins/a/events.jsonl"], line);
+}
+
 TEST(PluginDrainBudget, CancelDuringDownloadKeepsPreviousFile) {
   setup({"a"}, download, line);
   Storage.files["/frame.dat"] = "previous bytes";

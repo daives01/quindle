@@ -81,7 +81,7 @@ bool write(const std::string& bookPath, const uint8_t* key, const size_t keyLen,
   const std::string tmp = path + ".tmp";
   {
     HalFile f;
-    if (!Storage.openFileForWrite("BKEY", tmp, f) || f.write(file, fileLen) != fileLen) {
+    if (!Storage.openFileForWrite("BKEY", tmp, f) || f.write(file, fileLen) != fileLen || !f.close()) {
       LOG_ERR("BKEY", "Write failed: %s", tmp.c_str());
       return false;
     }

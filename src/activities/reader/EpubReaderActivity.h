@@ -7,6 +7,7 @@
 #include <HalMemory.h>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -67,7 +68,9 @@ class EpubReaderActivity final : public ReaderActivity {
   bool idlePrewarmBackward = false;
   unsigned long lastRenderCompleteMs = 0;
   bool bookmarkRemoved = false;
+  bool bookmarkSaveFailed = false;
   std::vector<BookmarkEntry> cachedBookmarks;
+  bool bookmarksReadable = false;
   bool recentsEntryRemoved = false;
   unsigned long bookmarkMessageTime = 0UL;
   bool pendingReadFolderMove = false;
@@ -79,6 +82,8 @@ class EpubReaderActivity final : public ReaderActivity {
   // Written by the loop task and read by the render task, which paints the
   // overlay as soon as it sees it open.
   std::atomic<Overlay> overlay{Overlay::None};
+  std::atomic<bool> listMenuPending{false};
+  bool menuRequested() const { return overlay != Overlay::None || listMenuPending; }
   int focusedTool = 0;  // toolbar tool focus: 0=Contents, 1=Text, 2=More
   int panelIndex = 0;   // selected row within the active panel
   // Panel list navigation: a tap steps one row, a hold jumps PANEL_HOLD_STEP rows in one go
@@ -139,11 +144,12 @@ class EpubReaderActivity final : public ReaderActivity {
   int lastSavedSpineIndex = -1;
   int lastSavedPage = -1;
   int lastSavedPageCount = -1;
-  // Chapter title shown in the status bar, cached per spine item.
+  std::optional<uint32_t> lastSavedVisibleOffset;
+  // Chapter title shared by the status bar and toolbar, cached per spine item.
   mutable int statusTitleSpine = -1;
   mutable std::string statusTitle;
 
-  static constexpr int BUILD_PAGES_PER_CHUNK = 8;
+  static constexpr int BUILD_PAGES_PER_CHUNK = 1;
   static constexpr int BACKGROUND_BUILD_PAGES_PER_TICK = 2;
   static constexpr size_t BACKGROUND_BUILD_MIN_FREE_HEAP = 32 * 1024;
   static constexpr size_t BACKGROUND_BUILD_MIN_MAX_ALLOC = 16 * 1024;
@@ -157,6 +163,8 @@ class EpubReaderActivity final : public ReaderActivity {
   // Returns true if a repaint was requested (caller should skip idle prewarm for this frame).
   bool backgroundBuildTick();
   void idlePrewarmTick();
+  bool nearsNextChapter() const;
+  void idleRender() override;
   DrawnPages drawnPages;
   int shownSpine = -1;
   int shownPage = -1;
@@ -164,12 +172,18 @@ class EpubReaderActivity final : public ReaderActivity {
   int idleDrawings = 0;  // neighbors of the shown page tried while idle
   // Whether this panel and these settings can show a page drawn ahead, and with grays.
   bool drawsPagesAhead(bool& gray) const;
+  bool showsPicturesDirectly() const;
+  bool dithersPictures() const;
   void updatePageLook(bool gray, int marginTop, int marginLeft);
-  DrawnPage* drawPage(const Page& page, int number, bool ahead);
-  void drawNeighbor(bool backward);
-  void showDrawnPage(const DrawnPage& page);
+  DrawnPage* drawPage(const Page& page, int number, bool ahead, bool decode = true);
+  void drawNeighbor(bool backward, bool decode);
+  int preparedSpine = -1;  // the chapter prepareNextChapter() last tried
+  void prepareNextChapter();
+  void showWithoutPictures(const Page& page);
+  void showDrawnPage(const DrawnPage& page, bool withClippingMessage);
+  void showDrawnPicture(const DrawnPage& page);
 #ifdef QUINDLE_CHECK_PAGES
-  void checkDrawnPage(const DrawnPage& page);
+  void checkDrawnPage(const DrawnPage& page, const uint8_t* grays);
 #endif
   bool anyButtonPressed() const;
   // A background build failed in this spine. The error would likely recur, so from then on the
@@ -196,7 +210,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool pageTurnLocked(bool isForward);  // Caller holds RenderLock.
   void rememberCurrentContentOffset();
   bool saveProgress(int spineIndex, int currentPage, int pageCount);
-  void jumpToPercent(int percent);
+  void jumpToPermille(int permille);
   void onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action);
   int currentTocIndex() const;
   // Live section position, or the values cached before a child screen
@@ -211,7 +225,8 @@ class EpubReaderActivity final : public ReaderActivity {
   void discardOverlayPage();
   void handleOverlayInput();
   void renderOverlay();
-  std::string currentChapterTitle() const;
+  void redrawOverlay(bool restorePage = false);
+  const std::string& currentChapterTitle() const;
   // Text panel rows (font, size, line spacing, alignment, focus reading).
   std::string textRowName(int row) const;
   std::string textRowValue(int row) const;
@@ -219,9 +234,8 @@ class EpubReaderActivity final : public ReaderActivity {
   // Persist + re-paginate + re-render under the open panel (live preview).
   void applyTextSettingLive();
   void paintOverlayPopup();
-  // Persist the reader text settings, (re)load the selected SD font, and
-  // re-paginate the current chapter so changes apply without re-opening the book.
-  void applyReaderTextSettings();
+  void openTextSettings();
+  void resetTextLayout();
   // More panel rows.
   void buildMoreActions();
   std::string moreRowName(int row) const;
@@ -232,7 +246,7 @@ class EpubReaderActivity final : public ReaderActivity {
   // Selection to restore when returning from a dictionary lookup.
   ClipSelectionActivity::Selection pendingLookupSelection;
   ClipSelectionActivity::Selection lookupReturnSelection;
-  void startClipSelection(int initialX = -1, int initialY = -1,
+  bool startClipSelection(int initialX = -1, int initialY = -1,
                           ClipSelectionActivity::Mode mode = ClipSelectionActivity::Mode::Clip);
   std::string searchQuery;  // the last one, offered again
   // The match jumped to, marked until the page turns.
@@ -241,7 +255,6 @@ class EpubReaderActivity final : public ReaderActivity {
     uint32_t start = 0;
     uint32_t end = 0;
   } foundMatch;
-  int clippingAtPoint(const Page& page, int x, int y) const;
   void openClippings();
   void openSearch();
   void searchFor(std::string query);
@@ -253,6 +266,7 @@ class EpubReaderActivity final : public ReaderActivity {
   void loadCachedBookmarks();
   void addBookmark();
   void updateBookmarkFlag();
+  std::function<bool(const BookmarkEntry&)> bookmarkOnPage() const;
 
   void navigateToHref(const std::string& href, bool savePosition = false);
   void pushReturnPlace(bool jump);  // Caller holds RenderLock.
@@ -312,6 +326,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool skipPages(int amount) override;
   bool remoteShortcut(bool readerMenu) override;
   bool isAtEndOfBook() const override;
+  bool preventAutoSleep() override { return automaticPageTurnActive && overlay == Overlay::None; }
   void onReturnFromEndOfBook() override;
 
   bool skipLoopDelay() override;

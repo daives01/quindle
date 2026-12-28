@@ -27,7 +27,6 @@ class SettingsListActivity final : public UiListActivity {
   explicit SettingsListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                 SettingsSection openSection = SettingsSection::End);
   void onEnter() override;
-  void onExit() override;
   void loop() override;
   NavTab navTab() const override { return NavTab::Other; }
 };

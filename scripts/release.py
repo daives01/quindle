@@ -11,15 +11,17 @@ import shutil
 import subprocess
 import sys
 
+import check
+
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 OUTPUT = PROJECT_DIR / ".pio" / "release"
 BOARD = "x4pro"
 REPOSITORY = "daives01/quindle"
 
 
-def run(*command: str | Path, env: dict[str, str] | None = None) -> None:
+def run(*command: str | Path) -> None:
     print("$", *command, flush=True)
-    if subprocess.run(command, cwd=PROJECT_DIR, env=env).returncode != 0:
+    if subprocess.run(command, cwd=PROJECT_DIR).returncode != 0:
         sys.exit(f"Stopped: {command[0]} failed. Nothing was published.")
 
 
@@ -64,18 +66,14 @@ def main() -> None:
         check_publishable(version)
     revision = output("git", "rev-parse", "HEAD")
 
-    run("cmake", "-S", "test", "-B", "build/test")
-    run("cmake", "--build", "build/test", "-j", "4")
-    run("ctest", "--test-dir", "build/test", "-j", "4", "--output-on-failure", "--progress")
-
-    env = {k: v for k, v in os.environ.items() if k != "QUINDLE_FAST_LINK"}
-    run("uv", "tool", "run", "--python", "3.13", "--from", "platformio", "--with-requirements", "requirements.txt",
-        "pio", "run", "--silent", "-e", "quindle", env=env)
+    os.chdir(PROJECT_DIR)
+    if not check.validate({"cpp", "firmware"}, jobs=8, fast=False):
+        sys.exit("Checks failed. Nothing was published.")
 
     shutil.rmtree(OUTPUT, ignore_errors=True)
     OUTPUT.mkdir(parents=True)
     firmware = OUTPUT / f"quindle-{version}-{BOARD}.bin"
-    shutil.copyfile(PROJECT_DIR / ".pio" / "build" / "quindle" / "firmware.bin", firmware)
+    shutil.copyfile(check.FIRMWARE, firmware)
     if version.encode() + b"\0" not in firmware.read_bytes():
         sys.exit(f"The firmware is not version {version}.")
     licenses = OUTPUT / "LICENSE"

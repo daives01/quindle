@@ -30,10 +30,15 @@ void PuzzleActivity::onEnter() {
   char backup[sizeof(save) + 4];
   snprintf(backup, sizeof(backup), "%s.bak", save);
   if (Storage.exists(save)) {
-    // The SDK would discard the primary before a write if a backup also exists.
+    // With both, power went after the new save was in place and before the old one was deleted. The
+    // SDK would go back to the old one at the next write, so delete it, if the new one is whole.
     if (Storage.exists(backup)) {
-      requestUpdate();
-      return;
+      const bool whole = Storage.openFileForRead("Puzzle", save, f) && f.size() == PuzzleVM::saveSize;
+      f.close();
+      if (!whole || !Storage.remove(backup)) {
+        requestUpdate();
+        return;
+      }
     }
     source = SaveSource::Primary;
   } else if (Storage.exists(backup)) {
@@ -59,49 +64,38 @@ void PuzzleActivity::onEnter() {
 }
 
 bool PuzzleActivity::loadApp() {
-  static constexpr std::string_view MARKER = "\n-- data";
   HalFile f;
   char path[sizeof("/Apps/.lua") + MAX_STEM];
   snprintf(path, sizeof(path), "/Apps/%s.lua", title);
   if (!Storage.openFileForRead("Puzzle", path, f)) return false;
   const size_t size = f.size();
-  const size_t n = std::min(size, PuzzleVM::maxSource);
+  const size_t n = std::min(size, PuzzleSource::prefix);
   // A bounded, fallible source buffer keeps the chunk off the loop stack.
   auto src = makeUniqueNoThrow<char[]>(n);
   if (!src || !n || f.read(src.get(), n) != static_cast<int>(n)) return false;
-  const std::string_view text(src.get(), n);
-  const size_t code = text.find(MARKER);
-  if (code == std::string_view::npos) {
-    if (size > n) return false;
-  } else {
-    // The first record gives the length of all of them.
+  if (!app.parse({src.get(), n}, size)) return false;
+  if (app.data) {
     char line[PuzzleVM::maxRecord + 2];
-    const size_t markerEnd = text.find('\n', code + MARKER.size());
-    if (markerEnd == std::string_view::npos || !f.seek(markerEnd + 1)) return false;
+    if (!f.seek(app.data)) return false;
     const int got = f.read(line, sizeof(line));
-    const size_t length = std::string_view(line, std::max(got, 0)).find('\n');
-    if (length == std::string_view::npos) return false;
-    dataStart = markerEnd + 1;
-    recordStride = length + 1;
+    if (got <= 0 || !app.records({line, static_cast<size_t>(got)}, size)) return false;
   }
   if (!f.close()) return false;
   game.readRecord = &PuzzleActivity::readRecord;
   game.recordContext = this;
-  return game.start(src.get(), std::min(code, n));
+  return game.start(src.get(), app.code);
 }
 
 size_t PuzzleActivity::readRecord(void* context, const int n, char* dst, const size_t capacity) {
   const auto& self = *static_cast<PuzzleActivity*>(context);
-  if (!self.recordStride) return 0;
+  if (n < 1 || static_cast<size_t>(n) > self.app.count || self.app.length > capacity) return 0;
   char path[sizeof("/Apps/.lua") + MAX_STEM];
   snprintf(path, sizeof(path), "/Apps/%s.lua", self.title);
   HalFile f;
   if (!Storage.openFileForRead("Puzzle", path, f)) return 0;
-  const size_t length = std::min(self.recordStride - 1, capacity);
-  const uint64_t start = self.dataStart + static_cast<uint64_t>(n - 1) * self.recordStride;
-  if (start + length > f.size() || !f.seek(static_cast<size_t>(start)) ||
-      f.read(dst, length) != static_cast<int>(length))
-    return 0;
+  const size_t start = self.app.data + (n - 1) * self.app.stride;
+  const size_t length = self.app.length;
+  if (!f.seek(start) || f.read(dst, length) != static_cast<int>(length)) return 0;
   return length;
 }
 
@@ -125,6 +119,9 @@ bool PuzzleActivity::persist() {
   snprintf(tmp, sizeof(tmp), "%s.tmp", save);
   HalFile f;
   if (!Storage.openFileForWrite("Puzzle", tmp, f)) return false;
+  ScopedCleanup cleanup{[&] {
+    if (dirty) Storage.remove(tmp);
+  }};
   const bool written = f.write(game.frame.save, PuzzleVM::saveSize) == PuzzleVM::saveSize;
   if (!f.close() || !written) return false;
   // A failed initial lookup can look like a missing save. Never replace one we did not load.
@@ -158,11 +155,12 @@ void PuzzleActivity::passTime() {
 }
 
 void PuzzleActivity::prepareForSleep() {
-  passTime();
+  if (!leaving && !saveFailed) passTime();
+  leaving = true;
   if (!persist()) LOG_ERR("Puzzle", "save failed");
 }
 void PuzzleActivity::onExit() {
-  if (!persist()) LOG_ERR("Puzzle", "save failed");
+  prepareForSleep();
   game.stop();
   Activity::onExit();
 }
@@ -300,11 +298,9 @@ bool PuzzleActivity::applyTaps() {
     ready = game.step(key, menu ? 0 : seconds);
     dirty |= game.saveChanged;
     LOG_DBG("Puzzle", "tap=%d ready=%d", key, ready);
-    if (ready && !game.displayChanged && !saveFailed && !menu) continue;
+    if (ready && !game.displayChanged && !game.boardChanged && !menu) continue;
     newScreen = menu || game.boardChanged;
-    if (newScreen) drawsUntilClean = 0;
     menu = false;
-    saveFailed = false;
     painted = false;
     redraw = true;
   }
@@ -312,20 +308,48 @@ bool PuzzleActivity::applyTaps() {
   return redraw;
 }
 
-void PuzzleActivity::loop() {
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    if (!saveFailed) {
+bool PuzzleActivity::saveBeforeLeaving() {
+  if (!saveFailed) {
+    RenderLock lock(*this);
+    passTime();
+  }
+  if (!persist()) {
+    {
       RenderLock lock(*this);
-      passTime();
+      painted = false;
+      saveFailed = true;
     }
-    if (!saveFailed && !persist()) {
-      {
-        RenderLock lock(*this);
-        saveFailed = true;
+    requestUpdate();
+    return false;
+  }
+  return true;
+}
+
+bool PuzzleActivity::handleHomeGesture() {
+  if (!saveBeforeLeaving()) return true;
+  leaving = true;
+  return false;
+}
+
+void PuzzleActivity::loop() {
+  bool back = mappedInput.wasReleased(MappedInputManager::Button::Back);
+  if (saveFailed) {
+    int x, y;
+    const int top = renderer.getScreenHeight() / 2;
+    if (painted && mappedInput.wasScreenTapped(x, y) && y >= top && y < top + LEVEL_HEIGHT && x >= SIDE &&
+        x < renderer.getScreenWidth() - SIDE) {
+      if (x >= renderer.getScreenWidth() / 2) {
+        dirty = false;
+        leaving = true;
+        finish();
+        return;
       }
-      requestUpdate();
-      return;
+      back = true;
     }
+    if (!back) return;
+  }
+  if (back) {
+    if (!saveBeforeLeaving()) return;
     if (ready && !menu && game.frame.levels[0]) {
       {
         RenderLock lock(*this);
@@ -338,6 +362,7 @@ void PuzzleActivity::loop() {
       requestUpdate();
       return;
     }
+    leaving = true;
     finish();
     return;
   }
@@ -367,8 +392,10 @@ void PuzzleActivity::drawCells(const Board& g) {
     const char glyph[] = {static_cast<char>(code < 10 ? '0' + code : code), 0};
     const auto style = code < 10 ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
     if (layout.chess) {
-      if ((column + row) % 2) renderer.fillRectDither(x, y, p, p, Color::LightGray);
-      drawPiece(x, y, p, glyph[0]);
+      // Night mode swaps black and white, so swap the squares and pieces to keep their colors.
+      const bool night = display.isInverted();
+      if (((column + row) % 2 != 0) != night) renderer.fillRectDither(x, y, p, p, Color::LightGray);
+      drawPiece(x, y, p, night && glyph[0] >= 'A' ? static_cast<char>(glyph[0] ^ 0x20) : glyph[0]);
       if (v < 0) renderer.drawRect(x + 1, y + 1, p - 1, p - 1, 4, true);
       continue;
     }
@@ -508,7 +535,6 @@ void PuzzleActivity::drawMenu() {
 
 void PuzzleActivity::render(RenderLock&&) {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const auto g = board();
   // The name of the app, and in a game also its level: "Sudoku: Easy".
   char heading[MAX_STEM + 32];
   snprintf(heading, sizeof(heading), "%s", title);
@@ -522,14 +548,18 @@ void PuzzleActivity::render(RenderLock&&) {
   }
   renderer.clearScreen();
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight}, heading);
-  if (!ready)
-    renderer.drawCenteredText(UI_10_FONT_ID, renderer.getScreenHeight() / 2,
-                              saveFailed ? tr(STR_SAVE_PROGRESS_FAILED) : tr(STR_FILE_OPEN_FAILED));
-  else if (menu) {
+  if (saveFailed) {
+    const int top = renderer.getScreenHeight() / 2;
+    renderer.drawCenteredText(UI_10_FONT_ID, top - LEVEL_HEIGHT, tr(STR_SAVE_PROGRESS_FAILED));
+    drawButtons(std::string(tr(STR_RETRY)) + "|" + tr(STR_EXIT), SIDE, top, renderer.getScreenWidth() - 2 * SIDE,
+                LEVEL_HEIGHT, UI_12_FONT_ID);
+  } else if (!ready) {
+    renderer.drawCenteredText(UI_10_FONT_ID, renderer.getScreenHeight() / 2, tr(STR_FILE_OPEN_FAILED));
+  } else if (menu) {
     drawMenu();
   } else {
-    renderer.drawCenteredText(UI_10_FONT_ID, g.messageY,
-                              saveFailed ? tr(STR_SAVE_PROGRESS_FAILED) : game.frame.message);
+    const auto g = board();
+    renderer.drawCenteredText(UI_10_FONT_ID, g.messageY, game.frame.message);
     if (game.layout.clues) drawClues(g);
     drawCells(g);
     int y = g.toolsY;
@@ -541,10 +571,12 @@ void PuzzleActivity::render(RenderLock&&) {
       rest.remove_prefix(std::min(row.size() + 1, rest.size()));
     }
   }
-  const bool clean = ready && !menu && drawsUntilClean == 0;
-  if (ready && !menu) drawsUntilClean = clean ? CLEAN_EVERY : drawsUntilClean - 1;
-  if (clean || !ready || menu) {
+  const bool playing = ready && !menu && !saveFailed;
+  const bool clean = playing && ((newScreen && !display.isInverted()) || drawsUntilClean == 1);
+  if (playing) drawsUntilClean = clean ? CLEAN_EVERY : drawsUntilClean - 1;
+  if (clean || !playing) {
     renderer.displayBuffer(clean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+    if (clean) display.beginTyping();
   } else {
     renderer.displayInPasses();
   }

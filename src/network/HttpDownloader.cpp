@@ -8,7 +8,9 @@
 #include <functional>
 #include <string>
 
+#include "TransferBuffer.h"
 #include "WifiPowerSaveGuard.h"
+#include "libby/RootCertificates.h"
 
 extern "C" void wolfSSL_Arduino_Serial_Print(const char* const msg) { LOG_DBG("WOLFSSL", "%s", msg); }
 
@@ -47,8 +49,9 @@ std::string g_lastContentDisposition;
 HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::string& username,
                                            const std::string& password,
                                            const std::vector<HttpDownloader::Header>& headers,
-                                           const freeink::FetchSink& sink, const bool* cancelFlag = nullptr,
-                                           size_t* bytesOut = nullptr, const bool downgradeRedirectsToHttp = false,
+                                           const freeink::FetchSink& sink,
+                                           const std::function<bool()>& cancelled = nullptr, size_t* bytesOut = nullptr,
+                                           const bool downgradeRedirectsToHttp = false,
                                            freeink::SecureHttpClient** clientOut = nullptr) {
   WifiPowerSaveGuard psGuard;
   freeink::FetchOptions options;
@@ -69,7 +72,7 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
         LOG_DBG("HTTP", "wolfSSL GET: %s (heap %u, max block %u)", url.c_str(), (unsigned)ESP.getFreeHeap(),
                 (unsigned)ESP.getMaxAllocHeap());
       },
-      sink, [cancelFlag] { return cancelFlag && *cancelFlag; });
+      sink, cancelled);
   if (bytesOut) *bytesOut = result.bytes;
   // FetchResult::status is -1 when no response arrived (bad URL, DNS, connect, TLS).
   g_lastStatus = result.status < 0 ? 0 : result.status;
@@ -101,12 +104,73 @@ bool HttpDownloader::lastAnswerRedirected() { return g_lastRedirected; }
 const std::string& HttpDownloader::lastContentDisposition() { return g_lastContentDisposition; }
 
 bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData, const std::string& username,
-                              const std::string& password, const std::vector<Header>& headers) {
+                              const std::string& password, const std::vector<Header>& headers,
+                              const std::function<bool()>& cancelled) {
   LOG_DBG("HTTP", "Fetching: %s", url.c_str());
   freeink::FetchSink sink;
   sink.write = onData;
-  return runGetSecure(url, username, password, headers, sink) == OK;
+  return runGetSecure(url, username, password, headers, sink, cancelled) == OK;
 }
+
+#ifndef SIMULATOR  // only firmware updates use this
+bool HttpDownloader::fetchVerified(const std::string& url, const DataCallback& onData) {
+  // fetchResumable does not expose the URL of each hop. Check it before connecting,
+  // including when a firmware download resumes at a CDN.
+  WifiPowerSaveGuard psGuard;
+  std::string current = url;
+  size_t received = 0, total = 0;
+  int redirects = 0, stalled = 0;
+  for (int attempt = 0; attempt < 20 && stalled < 3; ++attempt) {
+    freeink::SecureHttpClient http;
+    g_lastStatus = 0;
+    g_lastRedirected = freeink::fetchOrigin(current) != freeink::fetchOrigin(url);
+    if (current.rfind("https://", 0) != 0 || !http.begin(current)) return false;
+    applyCommonClientSetup(http);
+    http.setCACert(libby::ROOT_CERTIFICATES);
+    http.setReserveFullRecord(true);
+    const size_t start = received;
+    if (start) http.addHeader("Range", "bytes=" + std::to_string(start) + "-");
+    size_t end = 0;
+    const int status = http.GET([&](const uint8_t* data, size_t len) {
+      const int code = http.getStatus();
+      if (code != 200 && code != 206) return true;
+      if (received == start) {
+        if (code == 206) {
+          size_t first, last, size;
+          if (!freeink::parseFetchContentRange(http.getHeader("content-range"), first, last, size) || first != start ||
+              (total && size != total) || (http.hasContentLength() && http.getContentLength() != last - first + 1))
+            return false;
+          total = size;
+          end = last + 1;
+        } else {
+          if (start) return false;  // The flash writer cannot rewind.
+          end = total = http.hasContentLength() ? http.getContentLength() : 0;
+        }
+      }
+      if (len > (end ? end : SIZE_MAX) - received || !onData(data, len)) return false;
+      received += len;
+      return true;
+    });
+    g_lastStatus = status > 0 ? status : 0;
+    if (http.callbackAborted()) return false;
+    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+      const auto location = http.getHeader("location");
+      if (++redirects > MAX_REDIRECTS || location.empty() ||
+          !freeink::SecureHttpClient::resolveUrl(current, location, current))
+        return false;
+      --attempt;
+      continue;
+    }
+    if (status != 200 && status != 206) return false;
+    if (http.responseComplete()) {
+      if (received == start || (end && received != end)) return false;
+      if (!total || received == total) return true;
+    }
+    stalled = received == start ? stalled + 1 : 0;
+  }
+  return false;
+}
+#endif
 
 bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData, const FetchOptions& options) {
   // OPDS fetches need what fetchResumable withholds: the final HTTP status
@@ -119,8 +183,11 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
   int status = 0;
   bool sinkStopped = false;
   if (options.wwwAuthenticateOut) options.wwwAuthenticateOut->clear();
+  freeink::SecureHttpClient local;
+  auto& http = options.session ? *options.session : local;
   for (int hop = 0; hop <= MAX_REDIRECTS; ++hop) {
-    freeink::SecureHttpClient http;
+    if (!options.session || ESP.getMaxAllocHeap() < MIN_TLS_MAX_ALLOC) http.end();
+    http.clearBasicAuth();
     if (!http.begin(current)) {
       LOG_ERR("HTTP", "bad URL: %s", current.c_str());
       status = 0;
@@ -141,16 +208,18 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
     if (!options.acceptLanguage.empty()) http.addHeader("Accept-Language", options.acceptLanguage);
 
     LOG_DBG("HTTP", "wolfSSL GET: %s", current.c_str());
-    status = http.GET([&](const uint8_t* data, size_t len) {
-      const int st = http.getStatus();
-      const bool wanted = (st >= 200 && st < 300) || (options.captureErrorBody && st == 401);
-      if (!wanted) return true;  // redirect or error body: drain
-      if (!onData(data, len)) {
-        sinkStopped = true;
-        return false;
-      }
-      return true;
-    });
+    status = http.GET(
+        [&](const uint8_t* data, size_t len) {
+          const int st = http.getStatus();
+          const bool wanted = (st >= 200 && st < 300) || (options.captureErrorBody && st == 401);
+          if (!wanted) return true;  // redirect or error body: drain
+          if (!onData(data, len)) {
+            sinkStopped = true;
+            return false;
+          }
+          return true;
+        },
+        options.cancelled);
     if (options.wwwAuthenticateOut) *options.wwwAuthenticateOut = http.getCombinedHeader("www-authenticate");
     if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
       const std::string location = http.getHeader("location");
@@ -162,7 +231,12 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
   g_lastStatus = status > 0 ? status : 0;
   g_lastRedirected = freeink::fetchOrigin(current) != startOrigin;
   if (options.statusOut) *options.statusOut = g_lastStatus;
-  return status >= 200 && status < 300 && !sinkStopped;
+  const bool complete = status >= 200 && status < 300 && !sinkStopped && http.responseComplete();
+  if (complete && status == 200 && !g_lastRedirected) {
+    if (options.etagOut) *options.etagOut = http.getHeader("etag");
+    if (options.lastModifiedOut) *options.lastModifiedOut = http.getHeader("last-modified");
+  }
+  return complete;
 }
 
 bool HttpDownloader::postForm(const std::string& url, const std::string& formBody, std::string& outResponse,
@@ -183,10 +257,10 @@ bool HttpDownloader::postForm(const std::string& url, const std::string& formBod
                                         const size_t room =
                                             MAX_RESPONSE_BYTES - std::min(outResponse.size(), MAX_RESPONSE_BYTES);
                                         outResponse.append(reinterpret_cast<const char*>(data), std::min(len, room));
-                                        return true;
+                                        return len <= room;
                                       });
   if (statusOut) *statusOut = status > 0 ? status : 0;
-  return status >= 200 && status < 300;
+  return status >= 200 && status < 300 && http.responseComplete();
 }
 
 HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url, const std::string& body,
@@ -198,6 +272,7 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
   const std::string partPath = destPath + ".part";
   Storage.remove(partPath.c_str());
   HalFile file;
+  TransferBuffer buffer;
   if (!Storage.openFileForWrite("HTTP", partPath.c_str(), file)) {
     LOG_ERR("HTTP", "Failed to open file for writing");
     return FILE_ERROR;
@@ -218,7 +293,7 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
       [&](const uint8_t* data, size_t len) {
         const int st = http.getStatus();
         if (st < 200 || st >= 300) return true;  // drain the error body
-        if (file.write(data, len) != len) {
+        if (!buffer.write(file, data, len)) {
           writeFailed = true;
           return false;
         }
@@ -229,12 +304,12 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
       [cancelFlag] { return cancelFlag && *cancelFlag; });
   // Close before any remove() on the same path; DESTRUCTOR_CLOSES_FILE would
   // otherwise close only after the remove.
-  if (file.isOpen()) file.close();
+  const bool closed = !file.isOpen() || buffer.close(file);
 
   DownloadError result = OK;
   if (http.aborted()) {
     result = ABORTED;
-  } else if (writeFailed) {
+  } else if (writeFailed || !closed) {
     result = FILE_ERROR;
   } else if (status < 200 || status >= 300) {
     LOG_ERR("HTTP", "POST failed: status %d: %s", status, url.c_str());
@@ -242,8 +317,8 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
   } else if (downloaded == 0) {
     LOG_ERR("HTTP", "no data received");
     result = HTTP_ERROR;
-  } else if (http.hasContentLength() && downloaded != http.getContentLength()) {
-    LOG_ERR("HTTP", "POST response incomplete: %zu of %zu bytes", downloaded, (size_t)http.getContentLength());
+  } else if (!http.responseComplete()) {
+    LOG_ERR("HTTP", "POST response incomplete: %zu bytes", downloaded);
     result = HTTP_ERROR;
   }
   if (result != OK) {
@@ -260,7 +335,8 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
 }
 
 HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& url, const std::string& destPath,
-                                                             ProgressCallback progress, const bool* cancelFlag,
+                                                             ProgressCallback progress,
+                                                             const std::function<bool()>& cancelled,
                                                              const std::string& username, const std::string& password,
                                                              const std::vector<Header>& headers,
                                                              bool downgradeRedirectsToHttp) {
@@ -271,6 +347,7 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
   const std::string partPath = destPath + ".part";
   Storage.remove(partPath.c_str());
   HalFile file;
+  TransferBuffer buffer;
   if (!Storage.openFileForWrite("HTTP", partPath.c_str(), file)) {
     LOG_ERR("HTTP", "Failed to open file for writing");
     return FILE_ERROR;
@@ -281,32 +358,33 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
   g_lastContentDisposition.clear();
   freeink::SecureHttpClient* client = nullptr;
   freeink::FetchSink sink;
-  sink.write = [&file, &client](const uint8_t* data, size_t len) {
+  sink.write = [&file, &client, &buffer](const uint8_t* data, size_t len) {
     if (client) {
       std::string value = client->getCombinedHeader("content-disposition");
       // A resumed 206 may omit it; a 200 restart replaces the discarded response.
       if (!value.empty() || client->getStatus() != 206) g_lastContentDisposition = std::move(value);
       client = nullptr;
     }
-    return file.write(data, len) == len;
+    return buffer.write(file, data, len);
   };
   // Reopening for write truncates: the server restarted the body from byte 0.
-  sink.rewind = [&file, &partPath] {
-    file.close();
+  sink.rewind = [&file, &partPath, &buffer] {
+    buffer = {};
+    if (!file.close()) return false;
     return Storage.openFileForWrite("HTTP", partPath.c_str(), file);
   };
   sink.progress = progress;
 
   size_t downloaded = 0;
   const DownloadError result =
-      runGetSecure(url, username, password, headers, sink, cancelFlag, &downloaded, downgradeRedirectsToHttp, &client);
+      runGetSecure(url, username, password, headers, sink, cancelled, &downloaded, downgradeRedirectsToHttp, &client);
   // Close before any remove() on the same path; DESTRUCTOR_CLOSES_FILE would
   // otherwise close only after the remove. A failed rewind leaves no open handle.
-  if (file.isOpen()) file.close();
+  const bool closed = !file.isOpen() || buffer.close(file);
 
-  if (result != OK) {
+  if (result != OK || !closed) {
     Storage.remove(partPath.c_str());
-    return result;
+    return result != OK ? result : FILE_ERROR;
   }
   if (downloaded == 0) {
     LOG_ERR("HTTP", "no data received");

@@ -38,6 +38,17 @@ local function mark(level,n)
   local i,bit=DONE+63*level+(n+7)//8,1<<(n-1)%8
   if s[i]&bit==0 then s[i]=s[i]|bit; tally[level]=tally[level]+1 end
 end
+local function nextPuzzle(n)
+  local level=s[1]
+  local size=last(level)
+  if tally[level]<size then
+    for offset=1,size-1 do
+      local p=(n+offset-1)%size+1
+      if s[DONE+63*level+(p+7)//8]&(1<<(p-1)%8)==0 then return p end
+    end
+  end
+  return n%size+1
+end
 local function count()
   for level=0,#NAMES-1 do
     local total=0
@@ -83,7 +94,7 @@ local function open(read,step)
     local c=read(COUNT*s[1]+n,i)
     given[i]=c<58
     answer[i]=c<58 and c-48 or c-96
-    if step~=0 or given[i] or get(i)>521 then put(i,0) end
+    if step~=0 or given[i] or get(i)==512 or get(i)>521 then put(i,0) end
   end
 end
 local function peer(i,j)
@@ -93,7 +104,7 @@ end
 local function enter(d)
   local v=get(sel)
   if s[2]==1 then
-    if v>512 then v=0 end
+    if v>512 then return end
     put(sel,v~(1<<(d-1)))
   elseif v==512+d then put(sel,0)
   else
@@ -123,7 +134,7 @@ return function(k,saved,read,passed)
   elseif k>120 then
     if k<124 and k-121~=s[1] then s[1]=k-121; open(read,0) end
   elseif solved then
-    if k==101 then open(read,1) end
+    if k==101 then open(read,nextPuzzle(number())-number()) end
   elseif k<=81 then sel=(given[k] or sel==k) and 0 or k
   elseif k<=109 then
     if sel>0 then enter(k-100) end
@@ -148,7 +159,7 @@ return function(k,saved,read,passed)
   if solved then
     local t,best=seconds(time),seconds(time+2)
     if best==0 or t<best then best=t; keep(time+2,t) end
-    msg=clock(t)..(t==best and "" or "   Best "..clock(best))
+    msg="Solved  "..clock(t)..(t==best and "" or "   Best "..clock(best))
   end
   return msg,solved and "*Next" or "123456789/"..(ask==110 and "*<|" or "<|")..(s[2]==1 and "*" or "").."Notes|Check|"..(ask==113 and "*>" or ">"),
     board,s,notes,menu()

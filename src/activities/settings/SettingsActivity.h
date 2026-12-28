@@ -11,6 +11,7 @@
 #include "SettingsSection.h"
 #include "activities/UiListActivity.h"
 #include "components/OptionPopup.h"
+#include "util/DictionaryRegistry.h"
 
 enum class SettingType { TOGGLE, ENUM, ACTION, VALUE, STRING };
 
@@ -200,6 +201,9 @@ class SettingsActivity final : public UiListActivity {
   const SettingsSection section;
   const ControlsGroup controlsGroup;
   std::vector<SettingInfo> settings;
+  std::vector<DictionaryEntry> dictionaries;
+  std::vector<std::string> pictures;
+  bool picturesLoaded = false;
 
   bool preserveQuickResumeTimeoutOn = false;
   bool quickResumeTimeoutAutoEnabled = false;
@@ -220,7 +224,6 @@ class SettingsActivity final : public UiListActivity {
   void openBooksFolderPicker();
   void setBooksFolder(const std::string& folder);
   void refreshLibrary();
-  void applyUiSettingChange(uint8_t CrossPointSettings::* valuePtr);
   void syncQuickResumeTimeoutForSleepScreen(bool sleepScreenChanged, bool quickResumeTimeoutChanged);
   static std::string settingValueText(const SettingInfo& setting);
 

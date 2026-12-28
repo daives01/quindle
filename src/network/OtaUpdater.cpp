@@ -8,6 +8,7 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <ReleaseJsonParser.h>
+#include <TrustedTime.h>
 #include <esp_ota_ops.h>
 // clang-format on
 
@@ -22,10 +23,17 @@
 OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   LOG_DBG("OTA", "Checking for update (current: %s)", branding::VERSION);
 
+  // Certificates have dates. A clock restored after a power-off can lag, so ask
+  // for the time first and settle for the restored one.
+  if (!trustedtime::syncNow(5000) && !trustedtime::trustedNow()) {
+    LOG_ERR("OTA", "Clock not set");
+    return CLOCK_ERROR;
+  }
+
   // Stream the ~32KB release JSON straight into the parser as it arrives.
   // Buffering the whole body in a std::string would add a growing allocation
   // on top of the TLS session's heap during the fetch; with -fno-exceptions an
-  // OOM there aborts. fetchUrl handles the verified-https GET, redirects, and
+  // OOM there aborts. fetchVerified handles the https GET, redirects, and
   // User-Agent (see HttpDownloader).
   // Heap-allocated: the parser embeds a 2 KB JSON token buffer.
   auto releaseParserPtr = makeUniqueNoThrow<ReleaseJsonParser>();
@@ -45,7 +53,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   }
   char assetName[48] = {};
   bool assetNameSet = false;
-  const bool ok = HttpDownloader::fetchUrl(branding::RELEASE_URL, [&](const uint8_t* data, size_t len) {
+  const bool ok = HttpDownloader::fetchVerified(branding::RELEASE_URL, [&](const uint8_t* data, size_t len) {
     size_t offset = 0;
     while (!assetNameSet && offset < len) {
       releaseParser.feed(reinterpret_cast<const char*>(data + offset), 1);
@@ -171,7 +179,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   // the inactive OTA slot, but esp_ota_abort() below means it never becomes
   // the boot target.
   board_tag::Scanner tagScanner;
-  const bool fetchOk = HttpDownloader::fetchUrl(otaUrl, [&](const uint8_t* data, size_t len) {
+  const bool fetchOk = HttpDownloader::fetchVerified(otaUrl, [&](const uint8_t* data, size_t len) {
     if (hdrLen < sizeof(hdr)) {
       const size_t take = std::min(len, sizeof(hdr) - hdrLen);
       std::memcpy(hdr + hdrLen, data, take);

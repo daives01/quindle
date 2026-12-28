@@ -116,7 +116,10 @@ bool LibbyActivity::needsAccount() const {
 
 void LibbyActivity::begin(const Task next) {
   task = next;
-  statusMessage = tr(STR_LOADING);
+  {
+    RenderLock lock;
+    statusMessage = tr(STR_LOADING);
+  }
   checkAndConnectWifi();
 }
 
@@ -157,12 +160,14 @@ void LibbyActivity::startBrowse() {
     case Task::Download:
       if (downloadIndex < 0 || downloadIndex >= listCount()) return showList();
       homeAfterCancel = false;
-      lastPercent = -1;
       device->http.received = device->http.total = 0;
       beginDownload(rows[downloadIndex].title);
       startWork([this] {
-        return shelf->download(downloadIndex, device->libby, device->adept,
-                               accountReady ? &device->store.account() : nullptr);
+        const Status status = shelf->download(downloadIndex, device->libby, device->adept,
+                                              accountReady ? &device->store.account() : nullptr);
+        if (status.ok() && accountReady && !shelf->loans()[downloadIndex].isOpenFormat() && !device->store.saveCaches())
+          LOG_ERR("LIBBY", "Could not save fulfillment cache");
+        return status;
       });
       break;
   }
@@ -180,6 +185,7 @@ void LibbyActivity::startWork(std::function<Status()> work) {
       clockReady = true;
     }
     workStatus = work();
+    device->http.close();
   });
   if (!started) fail(StrId::STR_MEMORY_ERROR);
 }
@@ -419,8 +425,11 @@ void LibbyActivity::askPassword() {
 // Opens a screen of the sign-in. Leaving it goes back to the QR code.
 void LibbyActivity::ask(std::unique_ptr<Activity> screen, std::function<void(const ActivityResult&)> next) {
   if (!screen) return fail(StrId::STR_MEMORY_ERROR);
-  state = State::SEARCH_INPUT;
-  statusMessage.clear();
+  {
+    RenderLock lock;
+    state = State::SEARCH_INPUT;
+    statusMessage.clear();
+  }
   startActivityForResult(std::move(screen), [this, next = std::move(next)](const ActivityResult& result) {
     if (result.isCancelled) return begin(Task::Setup);
     next(result);
@@ -438,13 +447,8 @@ std::string LibbyActivity::activeCode() const {
 void LibbyActivity::pollDownload() {
   const size_t received = device->http.received;
   const size_t total = device->http.total;
-  if (received == 0) return;
-  const int percent = total ? static_cast<int>(static_cast<uint64_t>(received) * 100 / total) : 0;
-  const unsigned long now = millis();
-  // Each step is an e-ink refresh.
-  if (lastPercent >= 0 && percent < lastPercent + 5 && now - lastProgressAt < 5000) return;
-  lastPercent = percent;
-  lastProgressAt = now;
+  if (received == 0 || !shouldRenderProgress(received, total)) return;
+  RenderLock lock;
   downloadProgress = received;
   downloadTotal = total;
   requestUpdate();

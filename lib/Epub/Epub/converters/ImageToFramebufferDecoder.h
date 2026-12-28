@@ -1,4 +1,5 @@
 #pragma once
+#include <HalMemory.h>
 #include <HalStorage.h>
 
 #include <cstdint>
@@ -22,7 +23,10 @@ struct RenderConfig {
   float sourceCropX = 0.0f;         // Fraction cropped equally from the left and right edges
   float sourceCropY = 0.0f;         // Fraction cropped equally from the top and bottom edges
   bool preserveAlpha = false;       // Skip transparent pixels instead of compositing them against white
-  std::string cachePath;            // If non-empty, decoder will write pixel cache to this path
+  uint8_t* data = nullptr;          // The whole image file, read instead of the path. JPEG and PNG only.
+  size_t dataSize = 0;
+  HalMemory::PsramBuffer* replayPixels = nullptr;  // Receives successfully cached pixels at exact dimensions.
+  std::string cachePath;                           // If non-empty, decoder will write pixel cache to this path
 };
 
 class ImageToFramebufferDecoder {

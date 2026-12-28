@@ -37,6 +37,7 @@ void BookSearchActivity::onEnter() {
   storage = HalMemory::allocatePsram(sizeof(Match) * MAX_MATCHES);
   if (!storage || !worker.start([this] { search(); })) {
     LOG_ERR("FIND", "No memory to search");
+    emptyText = StrId::STR_MEMORY_ERROR;
     done = true;
   }
 }
@@ -51,20 +52,24 @@ void BookSearchActivity::search() {
   int lastToc = -2;
   const int chapters = epub->getSpineItemsCount();
   for (int spine = 0; spine < chapters && count < MAX_MATCHES && !worker.cancelled(); ++spine) {
+    const auto item = epub->getSpineItem(spine);
     TextSearch text(query, [&](TextSearch::Match&& match) {
       Match& slot = matches()[count];
       slot.start = match.start;
       slot.end = match.end;
       slot.spineIndex = static_cast<uint16_t>(spine);
       copyText(slot.snippet, sizeof(slot.snippet), match.snippet);
-      const int toc = epub->getTocIndexForSpineIndex(spine);
+      const int toc = item.tocIndex;
       copyText(slot.chapter, sizeof(slot.chapter),
                toc == lastToc ? "" : (toc >= 0 ? epub->getTocItem(toc).title : std::string(tr(STR_UNNAMED))));
       lastToc = toc;
       found.store(++count, std::memory_order_release);
       return count < MAX_MATCHES && !worker.cancelled();
     });
-    if (!text.ready()) break;
+    if (!text.ready()) {
+      emptyText = StrId::STR_MEMORY_ERROR;
+      break;
+    }
     // Reading ends early on Back as well as on the last match.
     struct Cancellable final : Print {
       TextSearch& text;
@@ -75,10 +80,11 @@ void BookSearchActivity::search() {
         return worker.cancelled() ? 0 : text.write(data, size);
       }
     } sink{text, worker};
-    if (!epub->readItemContentsToStream(epub->getSpineItem(spine).href, sink, CHUNK, true)) {
+    if (!epub->readItemContentsToStream(item.href, sink, CHUNK, true) && !worker.cancelled() && count < MAX_MATCHES) {
+      emptyText = StrId::STR_SEARCH_INCOMPLETE;
       LOG_ERR("FIND", "Could not search chapter %d", spine);
     }
-    if (!worker.cancelled()) text.finish();
+    if (!worker.cancelled() && !text.finish()) emptyText = StrId::STR_SEARCH_INCOMPLETE;
   }
   done = true;
 }
@@ -90,10 +96,12 @@ void BookSearchActivity::loop() {
   const bool due = painted < ROW_WINDOW && count > painted && millis() - lastUpdate >= UPDATE_MS;
   if ((ended && !finished) || due) {
     RenderLock lock(*this);
+    const bool changed = count != painted || count == 0;
     painted = count;
     finished = ended;
+    if (ended && count == MAX_MATCHES) title += " (" + std::to_string(count) + "+)";
     lastUpdate = millis();
-    requestUpdate();
+    if (changed) requestUpdate();
   }
   UiListActivity::loop();
 }
@@ -120,7 +128,7 @@ void BookSearchActivity::buildScreen(UiScreen& screen) {
       static_cast<int16_t>(renderer.getScreenHeight() - (safe.y + safe.height)), static_cast<int16_t>(safe.x)});
   screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
   if (painted == 0) {
-    screen.centeredText(finished ? tr(STR_NO_MATCHES) : tr(STR_SEARCHING), screen.theme().bodyText);
+    screen.centeredText(finished ? I18N.get(emptyText) : tr(STR_SEARCHING), screen.theme().bodyText);
     return;
   }
 

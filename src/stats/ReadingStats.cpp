@@ -1,5 +1,7 @@
 #include "ReadingStats.h"
 
+#include <LibraryFormat.h>
+
 #include <algorithm>
 #include <numeric>
 
@@ -49,7 +51,18 @@ void ReadingStats::add(const Session& session, const bool article) {
   lastPath = session.path;
   lastTitle = session.title;
   at = session.to;
-  Book& book = books[lastPath];
+  const uint64_t hash = library::clixPathHash(lastPath.data(), lastPath.size()) | 1ULL << 63;
+  current = hash % books.size();
+  while (books[current].hash && books[current].hash != hash) current = (current + 1) % books.size();
+  Book& book = books[current];
+  if (!book.hash) {
+    if (tracked >= books.size() * 3 / 4) {
+      overflow |= at >= FINISHED;
+      return;
+    }
+    book.hash = hash;
+    ++tracked;
+  }
   // Longer jumps than pages turned in the time are skips, not reading.
   const uint32_t moved = session.to > session.from ? session.to - session.from : 0;
   if (moved > 0 && moved <= session.seconds * 10) {
@@ -58,7 +71,7 @@ void ReadingStats::add(const Session& session, const bool article) {
   }
   if (at >= FINISHED && !book.finished) {
     book.finished = true;
-    finishedTitles.push_back(lastTitle);
+    ++finished;
   }
 }
 
@@ -67,11 +80,10 @@ uint32_t ReadingStats::secondsThisWeek() const { return std::accumulate(week.beg
 int ReadingStats::streak() const { return runEnd >= today - 1 ? runLength : 0; }
 
 uint32_t ReadingStats::secondsLeft() const {
-  const auto found = books.find(lastPath);
-  if (at >= FINISHED || found == books.end()) return 0;
-  const Book& current = found->second;
-  if (current.seconds < PACE_SECONDS || current.progress < PACE_PROGRESS) return 0;
-  const uint64_t left = uint64_t{10000u - at} * current.seconds / current.progress;
+  if (at >= FINISHED) return 0;
+  const Book& book = books[current];
+  if (book.seconds < PACE_SECONDS || book.progress < PACE_PROGRESS) return 0;
+  const uint64_t left = uint64_t{10000u - at} * book.seconds / book.progress;
   return left > MAX_SECONDS_LEFT ? 0 : static_cast<uint32_t>(left);
 }
 

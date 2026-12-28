@@ -91,8 +91,6 @@ class LibbyActivity final : public CatalogActivity {
   bool homeAfterCancel = false;
   bool refreshArmed = false;
   unsigned long setupDoneAt = 0;
-  unsigned long lastProgressAt = 0;
-  int lastPercent = -1;
   uint32_t shownCode = 0;
 
   std::vector<Row> rows;

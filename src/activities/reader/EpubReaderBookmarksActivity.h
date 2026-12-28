@@ -16,13 +16,10 @@ class EpubReaderBookmarksActivity final : public UiListActivity {
   std::shared_ptr<Epub> epub;
   std::string epubPath;
   std::vector<BookmarkEntry> bookmarks;
-  // Row buffers derived from `bookmarks`, rebuilt only when it changes
-  // (onEnter() load, post-delete) instead of on every repaint — buildScreen()
-  // used to re-compose a percentage/chapter/TOC-title subtitle string per
-  // bookmark on every render (cursor move, tap flash, ...).
+  int windowStart = -1;
   std::vector<std::string> bookmarkSubtitles;
   std::vector<freeink::ui::ListItem> bookmarkRowItems;
-  void rebuildBookmarkRowItems();
+  void refreshBookmarkRows(int start, int count);
   bool confirmingDelete = false;
   OptionPopup confirmPopup;
 
@@ -50,6 +47,7 @@ class EpubReaderBookmarksActivity final : public UiListActivity {
   void openSelectedBookmark();
 
   void startRename();
+  void showSaveError();
   void showBookmarkActions();
 
   // Opens the Cancel/Delete confirmation for the selected bookmark.

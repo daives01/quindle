@@ -70,9 +70,9 @@ bool ClippingsManager::saveClipping(const std::string& bookTitle, const std::str
 
   const bool ok = file.write(buffer.data(), buffer.size()) == buffer.size();
   const bool rolledBack = ok || file.truncate(originalSize);
-  file.flush();
+  const bool closed = file.close();
 
-  if (!ok) {
+  if (!ok || !closed) {
     if (!rolledBack) LOG_ERR("CLIP", "Failed to roll back partial write to %s", CLIPPINGS_PATH);
     LOG_ERR("CLIP", "Failed to write clipping to %s", CLIPPINGS_PATH);
     return false;

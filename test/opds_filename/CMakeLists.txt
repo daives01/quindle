@@ -2,7 +2,7 @@ add_executable(OpdsFilenameTest
   OpdsFilenameTest.cpp
   ${REPO_ROOT}/src/util/OpdsFilename.cpp
   ${REPO_ROOT}/src/util/StringUtils.cpp
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
+  $<TARGET_OBJECTS:test_utf8>
 )
 
 target_include_directories(OpdsFilenameTest PRIVATE

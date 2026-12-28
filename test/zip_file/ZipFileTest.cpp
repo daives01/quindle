@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "test/Mutations.h"
+
 namespace {
 
 constexpr uint16_t METHOD_STORED = 0;
@@ -173,6 +175,20 @@ class ZipFileTest : public ::testing::Test {
   uint32_t centralDirOffset = 0;
 };
 
+TEST_F(ZipFileTest, MutatedArchive) {
+  ZipBuilder builder;
+  builder.addStored("mimetype", "application/epub+zip")
+      .addDeflated("chapter.xhtml", DEFLATED_BYTES, static_cast<uint32_t>(DEFLATED_TEXT.size()));
+  checkMutations(builder.build(), [&](const auto& bytes) {
+    Storage.setFile(path, bytes);
+    ZipFile zip(path);
+    size_t size = 0;
+    if (!zip.getInflatedFileSize("chapter.xhtml", &size) || size > 4096) return;
+    VectorSink sink;
+    if (zip.readFileToStream("chapter.xhtml", sink, 16)) EXPECT_EQ(sink.text().size(), size);
+  });
+}
+
 TEST_F(ZipFileTest, ReportsSizesForStoredAndDeflatedEntries) {
   ZipBuilder builder;
   builder.addStored("mimetype", "application/epub+zip")
@@ -312,6 +328,7 @@ TEST_F(ZipFileTest, PreloadedDirectoryServesLookupsWithoutOpeningTheArchive) {
   ZipFile zip(path);
   ASSERT_TRUE(zip.loadAllFileStatSlims());
   const int opensAfterPreload = Storage.openCount;
+  ASSERT_TRUE(zip.loadAllFileStatSlims());
   EXPECT_EQ(sizeOf(zip, "a.txt"), 4u);
   EXPECT_EQ(sizeOf(zip, "b.txt"), 2u);
   EXPECT_EQ(Storage.openCount, opensAfterPreload);
@@ -380,3 +397,37 @@ TEST_F(ZipFileTest, RejectsArchivesWithoutAnEndOfCentralDirectoryRecord) {
 }
 
 }  // namespace
+
+TEST_F(ZipFileTest, SharesDirectoryAcrossIndependentReaders) {
+  ZipBuilder builder;
+  for (int i = 0; i < 1000; ++i) builder.addStored("chapter-" + std::to_string(i) + ".xhtml", "test");
+  builder.addDeflated("compressed", DEFLATED_BYTES, static_cast<uint32_t>(DEFLATED_TEXT.size()));
+  install(builder);
+  ZipFile archive(path);
+  ASSERT_TRUE(archive.loadAllFileStatSlims());
+  for (int i = 0; i < 500; ++i) {
+    auto reader = archive.reader();
+    ASSERT_EQ(sizeOf(reader, ("chapter-" + std::to_string(2 * i) + ".xhtml").c_str()), 4u);
+  }
+  EXPECT_LT(HalFile::readOffsets.size(), 40u);
+  EXPECT_EQ(Storage.openCount, 1);
+  auto reader = archive.reader();
+  size_t size = 0;
+  EXPECT_FALSE(reader.getInflatedFileSize("missing", &size));
+  EXPECT_EQ(extract(reader, "compressed"), DEFLATED_TEXT);
+}
+
+TEST_F(ZipFileTest, DuplicateOrOversizeDirectoryFallsBackToScan) {
+  ZipBuilder builder;
+  builder.addStored("file", "first").addStored("file", "second");
+  install(builder);
+  ZipFile archive(path);
+  EXPECT_FALSE(archive.loadAllFileStatSlims());
+  auto reader = archive.reader();
+  EXPECT_EQ(extract(reader, "file"), "first");
+  ZipBuilder large;
+  for (int i = 0; i < 10; i++) large.addStored(std::to_string(i), "data", "", std::string(60000, 'x'));
+  install(large);
+  EXPECT_FALSE(archive.loadAllFileStatSlims());
+  EXPECT_EQ(extract(archive, "9"), "data");
+}

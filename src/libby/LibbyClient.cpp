@@ -188,10 +188,11 @@ Status LibbyClient::rechip(const bool authenticated) {
 }
 
 Status LibbyClient::call(const char* method, const std::string& url, const std::string& body, const char* accept,
-                         Reply& reply) {
+                         Reply& reply, bool repeatable) {
   for (int attempt = 0;; attempt++) {
     Request request;
     request.method = method;
+    request.repeatable = repeatable;
     request.url = url;
     request.body = body;
     request.maxReply = MAX_SYNC_BYTES;
@@ -235,7 +236,7 @@ Status LibbyClient::pollLink(const std::string& code, bool& entered) {
   entered = false;
   Reply reply;
   const Status status = call("GET", base_ + "/chip/clone/code?code=" + percentEncode(code) + "&role=pointer", "",
-                             "application/json", reply);
+                             "application/json", reply, true);
   if (!status.ok()) return status;
   JsonDocument doc;
   if (deserializeJson(doc, reply.body)) return Error::Reply;
@@ -316,6 +317,8 @@ Status LibbyClient::parseSync(const std::string& json, std::vector<Loan>& loans,
     loans.push_back(std::move(entry));
   }
 
+  // An answer without the list says nothing about the holds already known.
+  if (!doc["holds"].is<JsonArrayConst>()) return {};
   holds.clear();
   for (const JsonVariantConst item : doc["holds"].as<JsonArrayConst>()) {
     if (holds.size() == MAX_LOANS) break;
@@ -333,7 +336,7 @@ Status LibbyClient::parseSync(const std::string& json, std::vector<Loan>& loans,
 
 Status LibbyClient::sync(std::vector<Loan>& loans) {
   Reply reply;
-  if (const Status status = call("GET", base_ + "/chip/sync", "", "application/json", reply); !status.ok()) {
+  if (const Status status = call("GET", base_ + "/chip/sync", "", "application/json", reply, true); !status.ok()) {
     return status;
   }
   return parseSync(reply.body, loans, holds_, cards_, coverage_);

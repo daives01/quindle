@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
+#include <HalGPIO.h>
 #include <HalMemory.h>
 #include <I18n.h>
 #include <Logging.h>
@@ -11,10 +12,12 @@
 #include <algorithm>
 #include <climits>
 #include <cstdlib>
+#include <cstring>
 
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
+#include "ReaderUtils.h"
 #include "activities/ActivityResult.h"
 #include "clippings/ClippingText.h"
 #include "clippings/SelectionGeometry.h"
@@ -73,6 +76,7 @@ ClipSelectionActivity::ClipSelectionActivity(GfxRenderer& renderer, MappedInputM
 
 void ClipSelectionActivity::onEnter() {
   Activity::onEnter();
+  initialTouchHeld = initialX >= 0;
   std::string dictionaryPath;
   lookupAvailable =
       mode == Mode::DefinitionLookup || DictionaryRegistry::resolveBasePath(SETTINGS.dictionaryName, dictionaryPath);
@@ -118,14 +122,17 @@ void ClipSelectionActivity::onEnter() {
       return;
     }
     selected = rangeStart = hit;
-    ignoreInitialTouch = true;
+    if (findClipping)
+      heldClipping = findClipping(words[hit].pageWordIndex, words[hit].startOffset, words[hit].endOffset);
+    touchDragStartX = initialX;
+    touchDragStartY = initialY;
   }
   requestUpdate();
 }
 
 bool ClipSelectionActivity::extractWords() {
   wordCount = 0;
-  size_t capacity = 0;
+  capacity = 0;
   if (mode == Mode::DefinitionLookup) {
     for (size_t i = 0; i < pageCount(); ++i) {
       for (const auto& element : pageAt(i).elements) {
@@ -157,10 +164,26 @@ bool ClipSelectionActivity::extractWords() {
     return false;
   }
   rowCount = 0;
-  const bool needsFontPrewarm = renderer.isSdCardFont(fontId);
-  bool paragraphStartPending = false;
+  paragraphStartPending = false;
+  appendWords(0);
+  return true;
+}
 
-  for (size_t pageOffset = 0; pageOffset < pageCount(); ++pageOffset) {
+void ClipSelectionActivity::loadFollowingPages() {
+  while (loadPage && wordCount > 0 && wordCount < capacity && words[wordCount - 1].pageOffset <= currentPageOffset) {
+    auto page = loadPage(pages.size());
+    if (!page) {
+      loadPage = nullptr;
+      break;
+    }
+    pages.push_back(std::move(page));
+    appendWords(pages.size() - 1);
+  }
+}
+
+void ClipSelectionActivity::appendWords(const size_t firstPage) {
+  const bool needsFontPrewarm = renderer.isSdCardFont(fontId);
+  for (size_t pageOffset = firstPage; pageOffset < pageCount(); ++pageOffset) {
     uint16_t pageWordIndex = 0;
     for (const auto& element : pageAt(pageOffset).elements) {
       if (element->getTag() != TAG_PageLine) continue;
@@ -247,8 +270,6 @@ bool ClipSelectionActivity::extractWords() {
     }
     if (wordCount == capacity) break;
   }
-
-  return true;
 }
 
 int ClipSelectionActivity::closestInRow(const uint16_t row, const int centerX) const {
@@ -351,6 +372,7 @@ void ClipSelectionActivity::selectIndex(const int index) {
 }
 
 void ClipSelectionActivity::moveToPage(const int pageOffset) {
+  if (pageOffset > currentPageOffset) loadFollowingPages();
   if (pageOffset < 0 || pageOffset >= static_cast<int>(pageCount()) || pageOffset == currentPageOffset) return;
   for (int i = 0; i < static_cast<int>(wordCount); ++i) {
     if (words[i].pageOffset == pageOffset) {
@@ -414,6 +436,7 @@ void ClipSelectionActivity::confirmSelection(const ClippingResult::Action action
   const int last = std::max(rangeStart, selected);
   ClippingResult result;
   result.action = action;
+  result.heldClipping = heldClipping;
   const auto heap = HalMemory::getDefaultHeap();
   // reserve() aborts on OOM; leave room for the sort order and error popup too.
   const size_t requiredHeap = CLIPPING_TEXT_MAX + 1 + (last - first + 1) * sizeof(uint16_t) + 1024;
@@ -445,6 +468,7 @@ void ClipSelectionActivity::confirmSelection(const ClippingResult::Action action
 }
 
 void ClipSelectionActivity::cancel() {
+  if (initialTouchHeld) gpio.suppressTouchContact();
   ActivityResult result;
   result.isCancelled = true;
   setResult(std::move(result));
@@ -486,29 +510,35 @@ void ClipSelectionActivity::loop() {
     return;
   }
 
-  RenderLock lock;
+  // Keep sampling through the first blocking refresh. On lift, apply the last sample before closing the drag.
+  const bool held = (initialTouchHeld || touchDragSelecting) && mappedInput.isScreenTouchHeld(dragX, dragY);
+  RenderLock lock(held ? RenderLock::Mode::Try : RenderLock::Mode::Blocking);
+  if (!lock.ownsLock()) return;
   if (actionPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return;
 
   int touchX = 0;
   int touchY = 0;
-  if (ignoreInitialTouch) {
-    if (!mappedInput.isScreenTouchHeld(touchX, touchY)) ignoreInitialTouch = false;
-    return;
+  if (initialTouchHeld) {
+    if (dragX < 0 ||
+        (std::abs(dragX - initialX) < TOUCH_DRAG_MOVEMENT_PX && std::abs(dragY - initialY) < TOUCH_DRAG_MOVEMENT_PX)) {
+      dragX = -1;
+      initialTouchHeld = held;
+      return;
+    }
+    initialTouchHeld = false;
+    touchDragSelecting = true;
+    requestUpdate();
   }
   if (!touchDragSelecting && mappedInput.wasScreenTapped(touchX, touchY)) {
     if (rangeStart >= 0) {
       const int action = actionAt(touchX, touchY);
       if (action >= 0) {
-        confirmSelection(SELECTION_ACTIONS[firstAction() + action]);
+        const auto chosen = SELECTION_ACTIONS[firstAction() + action];
+        confirmSelection(chosen == ClippingResult::Action::Clip && offersRemove() ? ClippingResult::Action::Remove
+                                                                                  : chosen);
         return;
       }
-      const int first = std::min(rangeStart, selected);
-      const int last = std::max(rangeStart, selected);
-      const bool onStart = words[first].pageOffset == currentPageOffset &&
-                           selectionGeometry::contains(handleRect(first, true), touchX, touchY);
-      const bool onEnd = words[last].pageOffset == currentPageOffset &&
-                         selectionGeometry::contains(handleRect(last, false), touchX, touchY);
-      if (!onStart && !onEnd && !selectionContains(touchX, touchY)) cancel();
+      if (!handleAt(touchX, touchY) && !selectionContains(touchX, touchY)) cancel();
     } else {
       const int hit = wordAt(touchX, touchY);
       if (hit < 0) {
@@ -521,7 +551,10 @@ void ClipSelectionActivity::loop() {
     return;
   }
   if (touchDragSelecting) {
-    if (mappedInput.isScreenTouchHeld(touchX, touchY)) {
+    if (dragX >= 0) {
+      touchX = dragX;
+      touchY = dragY;
+      dragX = -1;
       const int deltaX = touchX - touchDragStartX;
       const int deltaY = touchY - touchDragStartY;
       touchDragHasMoved = touchDragHasMoved || deltaX >= TOUCH_DRAG_MOVEMENT_PX || deltaX <= -TOUCH_DRAG_MOVEMENT_PX ||
@@ -533,9 +566,12 @@ void ClipSelectionActivity::loop() {
       }
 
       // Hold at the bottom edge or on the final word to extend onto the next page.
-      const int nextPageStart = nextPageStartIndexForTouchDrag();
-      if (nextPageStart >= 0 && (isWithinCurrentPageEndDwellSlop(touchX, touchY) ||
-                                 isWithinCurrentPageEndDwellSlop(touchX + dragOffsetX, touchY + dragOffsetY))) {
+      const bool atEnd = held && touchDragHasMoved && selected >= rangeStart &&
+                         (isWithinCurrentPageEndDwellSlop(touchX, touchY) ||
+                          isWithinCurrentPageEndDwellSlop(touchX + dragOffsetX, touchY + dragOffsetY));
+      if (atEnd) loadFollowingPages();
+      const int nextPageStart = atEnd ? nextPageStartIndexForTouchDrag() : -1;
+      if (nextPageStart >= 0) {
         const unsigned long now = millis();
         if (touchDragPageEndIndex != nextPageStart) {
           touchDragPageEndIndex = nextPageStart;
@@ -548,7 +584,7 @@ void ClipSelectionActivity::loop() {
       } else {
         touchDragPageEndIndex = -1;
       }
-      return;
+      if (held) return;
     }
     touchDragSelecting = false;
     touchDragHasMoved = false;
@@ -557,17 +593,10 @@ void ClipSelectionActivity::loop() {
     return;
   } else if (mappedInput.wasScreenTouchPressed(touchX, touchY)) {
     if (rangeStart >= 0) {
-      const int first = std::min(rangeStart, selected);
-      const int last = std::max(rangeStart, selected);
-      for (int endpoint = 0; endpoint < 2; ++endpoint) {
-        const int index = endpoint == 0 ? first : last;
-        if (words[index].pageOffset != currentPageOffset) continue;
-        const Rect handle = handleRect(index, endpoint == 0);
-        if (touchX < handle.x || touchX >= handle.x + handle.width || touchY < handle.y ||
-            touchY >= handle.y + handle.height)
-          continue;
+      if (const auto handle = handleAt(touchX, touchY)) {
+        const int index = *handle == Handle::Start ? std::min(rangeStart, selected) : std::max(rangeStart, selected);
+        rangeStart = rangeStart + selected - index;
         selected = index;
-        rangeStart = endpoint == 0 ? last : first;
         dragOffsetX = words[index].x + words[index].width / 2 - touchX;
         dragOffsetY = words[index].y + textOffset() + words[index].height / 2 - touchY;
         touchDragSelecting = true;
@@ -577,7 +606,6 @@ void ClipSelectionActivity::loop() {
         touchDragPageEndIndex = -1;
         return;
       }
-      if (actionAt(touchX, touchY) >= 0) return;
       return;
     }
     const int hit = wordAt(touchX, touchY);
@@ -635,6 +663,7 @@ bool ClipSelectionActivity::handleButtons(const uint8_t buttons) {
     return true;
   }
 
+  if (buttons & (Input::INPUT_LEFT | Input::INPUT_RIGHT | Input::INPUT_DOWN)) loadFollowingPages();
   const int next =
       selectionGeometry::horizontalIndex(selected, static_cast<int>(wordCount), buttons & Input::INPUT_LEFT,
                                          buttons & Input::INPUT_RIGHT, words[selected].isRtl);
@@ -646,6 +675,24 @@ bool ClipSelectionActivity::handleButtons(const uint8_t buttons) {
     moveVertical(1);
   }
   return false;
+}
+
+// The handle under a finger, or the nearer one just beside it. The buttons keep their own area.
+std::optional<ClipSelectionActivity::Handle> ClipSelectionActivity::handleAt(const int x, const int y) const {
+  constexpr int SLOP = 14;
+  std::optional<Handle> found;
+  int nearest = SLOP + 1;
+  for (const Handle handle : {Handle::Start, Handle::End}) {
+    const int index = handle == Handle::Start ? std::min(rangeStart, selected) : std::max(rangeStart, selected);
+    if (words[index].pageOffset != currentPageOffset) continue;
+    const Rect rect = handleRect(index, handle == Handle::Start);
+    const int away =
+        std::max({rect.x - x, x - (rect.x + rect.width - 1), rect.y - y, y - (rect.y + rect.height - 1), 0});
+    if (away >= nearest || (away > 0 && actionAt(x, y) >= 0)) continue;
+    nearest = away;
+    found = handle;
+  }
+  return found;
 }
 
 Rect ClipSelectionActivity::handleRect(const int index, const bool start) const {
@@ -696,9 +743,10 @@ Rect ClipSelectionActivity::actionRect() const {
   safe.width = rightEdge - safe.x;
   safe.height = bottomEdge - safe.y;
   const int font = uiScaleSpec().smallFontId;
-  const int labelWidth =
+  int labelWidth =
       std::max({renderer.getTextWidth(font, tr(STR_LOOKUP)), renderer.getTextWidth(font, tr(STR_CLIP)),
                 renderer.getTextWidth(font, tr(STR_BOOKMARK_OPTION)), renderer.getTextWidth(font, tr(STR_SEARCH))});
+  if (offersRemove()) labelWidth = std::max(labelWidth, renderer.getTextWidth(font, tr(STR_REMOVE_CLIPPING)));
   const int padding = metrics.menuSpacing;
   const int count = actionCount();
   const int width = std::min(safe.width, count * (labelWidth + padding * 2) + padding * (count + 1));
@@ -830,11 +878,19 @@ void ClipSelectionActivity::drawSelection() const {
       GUI.drawSelectionHandle(renderer, handleRect(first, true), !words[first].isRtl);
     if (words[last].pageOffset == currentPageOffset)
       GUI.drawSelectionHandle(renderer, handleRect(last, false), words[last].isRtl);
-    if (!touchDragSelecting) GUI.drawSelectionActions(renderer, actionRect(), actionCount(), firstAction());
+    if (!touchDragSelecting)
+      GUI.drawSelectionActions(renderer, actionRect(), actionCount(), firstAction(), offersRemove());
   } else {
     const WordBox& cursor = words[selected];
     renderer.drawRect(cursor.x + offsetX, cursor.y + offset, cursor.width, cursor.height, true);
   }
+}
+
+void ClipSelectionActivity::cachePage(const uint8_t* pixels, const int pageOffset) {
+  if (!background) background = HalMemory::allocatePsram(renderer.getBufferSize());
+  if (!background) return;
+  memcpy(background.get(), pixels, renderer.getBufferSize());
+  backgroundPage = pageOffset;
 }
 
 void ClipSelectionActivity::render(RenderLock&&) {
@@ -843,21 +899,27 @@ void ClipSelectionActivity::render(RenderLock&&) {
     return;
   }
 
+  const ReaderUtils::ReaderRefreshScope readerRefresh;  // the page stays on screen
   if (renderIncremental()) {
     return;
   }
 
   const int offset = textOffset();
   const int offsetX = textXOffset();
-  renderer.clearScreen();
   const auto clip = renderer.getClipRect();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   renderer.setClipRect(safe.x, safe.y, safe.width, safe.height);
-  auto* fcm = renderer.getFontCacheManager();
-  auto scope = fcm->createPrewarmScope();
-  pageAt(currentPageOffset).render(renderer, fontId, marginLeft + offsetX, marginTop + offset);
-  scope.endScanAndPrewarm();
-  pageAt(currentPageOffset).render(renderer, fontId, marginLeft + offsetX, marginTop + offset);
+  if (backgroundPage == currentPageOffset) {
+    memcpy(renderer.getFrameBuffer(), background.get(), renderer.getBufferSize());
+  } else {
+    renderer.clearScreen();
+    auto* fcm = renderer.getFontCacheManager();
+    auto scope = fcm->createPrewarmScope();
+    pageAt(currentPageOffset).render(renderer, fontId, marginLeft + offsetX, marginTop + offset);
+    scope.endScanAndPrewarm();
+    pageAt(currentPageOffset).render(renderer, fontId, marginLeft + offsetX, marginTop + offset);
+    if (mappedInput.hasTouch()) cachePage(renderer.getFrameBuffer(), currentPageOffset);
+  }
   if (wordCount != 0) drawSelection();
   renderer.setClipRect(clip[0], clip[1], clip[2], clip[3]);
 
@@ -865,7 +927,12 @@ void ClipSelectionActivity::render(RenderLock&&) {
       tr(STR_BACK), rangeStart < 0 ? tr(STR_SELECT) : (isLookup() ? tr(STR_LOOKUP) : tr(STR_DONE)), tr(STR_DIR_LEFT),
       tr(STR_DIR_RIGHT));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  renderer.displayBuffer();
+  // A new drag position replaces the target of any passes still in flight.
+  if (mappedInput.hasTouch()) {
+    renderer.displayInPasses();
+  } else {
+    renderer.displayBuffer();
+  }
 
   lastRenderedPageOffset = currentPageOffset;
   lastRenderedTextOffset = offset;

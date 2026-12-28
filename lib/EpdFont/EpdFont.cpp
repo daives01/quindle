@@ -271,6 +271,9 @@ const EpdGlyph* EpdFont::getGlyph(const uint32_t cp, EpdGlyph& scratch, uint32_t
     }
   }
 
+  // Fonts missing typographic spaces should leave a gap instead of drawing a replacement box.
+  if (cp >= 0x2000 && cp <= 0x200A && hasCodepoint(' ')) return getGlyph(' ', scratch, index);
+
   // The turned comma uses the matching quotation-mark shape when absent.
   if (cp == 0x02BB && hasCodepoint(0x2018)) return getGlyph(0x2018, scratch, index);
 

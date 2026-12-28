@@ -6,6 +6,9 @@
 #include <limits>
 #include <vector>
 
+#include "lib/Xtc/Xtc.h"
+#include "test/Mutations.h"
+
 using namespace xtc;
 
 namespace {
@@ -43,6 +46,44 @@ std::vector<uint8_t> buildBook(uint32_t containerMagic, uint32_t pageMagic) {
 
 PageTableEntry* firstEntry(std::vector<uint8_t>& bytes) {
   return reinterpret_cast<PageTableEntry*>(bytes.data() + sizeof(XtcHeader));
+}
+
+TEST(Xtc, KeepsLegacyProgressButSeparatesReplacements) {
+  Storage.setFile(kPath, {1});
+  Storage.directory = "/cache/xtc_" + std::to_string(std::hash<std::string>{}(kPath));
+  const auto original = Xtc(kPath, "/cache").getCachePath();
+  EXPECT_EQ(Storage.directory, original);
+  Storage.setFile(kPath, {1, 2});
+  EXPECT_NE(original, Xtc(kPath, "/cache").getCachePath());
+  Storage.setFile(kPath, {2});
+  Storage.modified++;
+  EXPECT_NE(original, Xtc(kPath, "/cache").getCachePath());
+
+  const auto target = Xtc::makeCachePath("/new.xtc", "/cache", kPath);
+  Storage.setFile("/new.xtc", {2});
+  EXPECT_EQ(target, Xtc("/new.xtc", "/cache").getCachePath());
+}
+
+TEST(XtcParser, RejectsSmallerPageThanAdvertised) {
+  auto bytes = buildBook(XTC_MAGIC, XTG_MAGIC);
+  firstEntry(bytes)->height = 2 * kSide;
+  Storage.setFile(kPath, std::move(bytes));
+  XtcParser parser;
+  ASSERT_EQ(parser.open(kPath), XtcError::OK);
+  uint8_t buffer[2 * kSide]{};
+  EXPECT_EQ(parser.loadPage(0, buffer, sizeof(buffer)), 0u);
+  EXPECT_EQ(parser.getLastError(), XtcError::CORRUPTED_HEADER);
+  EXPECT_EQ(parser.loadPageStreaming(0, [](const uint8_t*, size_t, size_t) { FAIL(); }), XtcError::CORRUPTED_HEADER);
+}
+
+TEST(XtcParser, MutatedBook) {
+  checkMutations(buildBook(XTC_MAGIC, XTG_MAGIC), [](const auto& bytes) {
+    Storage.setFile(kPath, bytes);
+    XtcParser parser;
+    if (parser.open(kPath) != XtcError::OK) return;
+    uint8_t buffer[64]{};
+    EXPECT_LE(parser.loadPage(0, buffer, sizeof(buffer)), sizeof(buffer));
+  });
 }
 
 struct DepthCase {

@@ -3,6 +3,7 @@
 from pathlib import Path
 import os
 import shlex
+import sys
 import subprocess
 import tempfile
 
@@ -30,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix="crosspoint-image-ops-") as directory:
         )
         sources = [SRC / "BayerDither.cpp", SRC / "TilePlanes.cpp", SRC / "Rgb24.cpp",
                    SRC / "Indexed.cpp"]
-        if enabled:
+        if enabled and "--config-only" not in sys.argv:
             sources.extend(HERE / name for name in ("test_image_ops.cpp", "test_tile_planes.cpp",
                                                     "test_rgb24.cpp", "test_indexed.cpp"))
             if mode == "s3-model":
@@ -44,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix="crosspoint-image-ops-") as directory:
                 check=True,
             )
             subprocess.run([str(binary)], check=True)
-        else:
+        elif not enabled:
             for source in sources:
                 code = subprocess.check_output(
                     [*CXX, "-E", "-P", *defines, "-I" + str(INCLUDE), str(source)], text=True,

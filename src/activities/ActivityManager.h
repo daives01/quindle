@@ -76,6 +76,10 @@ class ActivityManager {
   // This variable must only be set by the main loop, to avoid race conditions
   std::atomic<bool> requestedUpdate{false};
 
+  // A paint can upgrade a queued idle job until the render task takes the lock.
+  enum class RenderRequest : uint8_t { None, Idle, Paint };
+  std::atomic<RenderRequest> renderRequest{RenderRequest::None};
+
   // Counts screen changes, so the Bluetooth page turner can tell one visit of a book from the next.
   // Written by the main loop under RenderLock; the render task captures it under that lock.
   uint32_t screenVisit = 0;
@@ -147,6 +151,9 @@ class ActivityManager {
   // If immediate is true, the update will be triggered immediately.
   // Otherwise, it will be deferred until the end of the current loop iteration.
   void requestUpdate(bool immediate = false);
+
+  // Slow preparation for the next screen, off the input loop. Skipped if an update is waiting.
+  void requestIdleRender();
 
   // Trigger a render and block until it completes.
   // Must NOT be called from the render task or while holding a RenderLock.

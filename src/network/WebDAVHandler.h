@@ -3,6 +3,8 @@
 #include <HalStorage.h>
 #include <WebServer.h>
 
+#include "TransferBuffer.h"
+
 class WebDAVHandler : public RequestHandler {
  public:
   // RequestHandler interface
@@ -14,7 +16,9 @@ class WebDAVHandler : public RequestHandler {
  private:
   // PUT streaming state (raw() is called in chunks)
   HalFile _putFile;
+  TransferBuffer _putBuffer;
   String _putPath;
+  String _putStage;
   bool _putOk = false;
   bool _putExisted = false;
 

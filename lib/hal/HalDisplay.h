@@ -24,7 +24,12 @@ class HalDisplay {
   // Part number of the panel the boot probe identified (null if unknown).
   const char* panelName() const { return einkDisplay.getPanelName(); }
   // True while book pages are presented; panels with a reading waveform use it.
-  void setReaderRefresh(bool reading) { einkDisplay.setReaderRefresh(reading); }
+  void setReaderRefresh(bool reading) {
+    this->reading = reading;
+    einkDisplay.setReaderRefresh(reading);
+  }
+  // True while the panel still shows the grays of a book page.
+  bool showsTextGrays() const { return textGrays; }
   // True asks text-overlay gray passes for every gray level (image pages).
   void setOverlayFullTone(bool fullTone) { einkDisplay.setOverlayFullTone(fullTone); }
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore) {
@@ -163,6 +168,7 @@ class HalDisplay {
 
  private:
   void endTyping();
+  RefreshMode refreshAfterText(RefreshMode mode);
   void stageTextPage(GrayscaleMode mode);
 
   EInkDisplay einkDisplay;
@@ -171,6 +177,9 @@ class HalDisplay {
   bool textStaged = false;     // the refresh being prepared is a text page
   bool textPage = false;       // the panel shows one
   bool baselineStale = false;  // its cleanup is outstanding
+  bool reading = false;        // see setReaderRefresh()
+  bool textGrays = false;
+  bool textGhost = false;  // grays were shown and no clean refresh has followed
   std::atomic<bool> pending{false};
   bool plainFrame = false;  // the last refresh was a displayBuffer() and the panel is still on
 };

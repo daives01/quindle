@@ -20,7 +20,7 @@ class Epub {
   std::string path;
 
  public:
-  Epub(const std::string& path, const char*) : path(path) {}
+  Epub(const std::string& path, const char*, uint64_t, uint32_t) : path(path) {}
 
   bool loadMetadata(std::string& title, std::string& author, std::string& series, std::optional<float>& seriesIndex) {
     ++fake::parses;

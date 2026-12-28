@@ -11,6 +11,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 
+#include <algorithm>
 #include <cstring>
 
 namespace xtc {
@@ -324,7 +325,9 @@ XtcError XtcParser::readChapters() {
 
   constexpr size_t chapterSize = 96;
   const uint64_t available = maxOffset - chapterOffset;
-  const size_t chapterCount = static_cast<size_t>(available / chapterSize);
+  // The space may hold far more than chapters, and each one takes memory.
+  constexpr uint64_t maxChapters = 4096;
+  const size_t chapterCount = static_cast<size_t>(std::min(available / chapterSize, maxChapters));
   if (chapterCount == 0) {
     return XtcError::OK;
   }
@@ -333,7 +336,7 @@ XtcError XtcParser::readChapters() {
     return XtcError::READ_ERROR;
   }
 
-  m_chapters.reserve(chapterCount);
+  m_chapters.reserve(std::min<size_t>(chapterCount, 64));
   std::vector<uint8_t> chapterBuf(chapterSize);
   for (size_t i = 0; i < chapterCount; i++) {
     if (m_file.read(chapterBuf.data(), chapterSize) != chapterSize) {
@@ -448,6 +451,10 @@ size_t XtcParser::loadPage(uint32_t pageIndex, uint8_t* buffer, size_t bufferSiz
     return 0;
   }
 
+  if (pageHeader.width != m_defaultWidth || pageHeader.height != m_defaultHeight) {
+    m_lastError = XtcError::CORRUPTED_HEADER;
+    return 0;
+  }
   // Calculate bitmap size based on bit depth
   // XTG (1-bit): Row-major, ((width+7)/8) * height bytes
   // XTH (2-bit): Two column-major bit planes; each column occupies ceil(height/8) bytes
@@ -517,6 +524,9 @@ XtcError XtcParser::loadPageStreaming(uint32_t pageIndex,
     return XtcError::READ_ERROR;
   }
 
+  if (pageHeader.width != m_defaultWidth || pageHeader.height != m_defaultHeight) {
+    return XtcError::CORRUPTED_HEADER;
+  }
   // Calculate bitmap size based on bit depth
   // XTG (1-bit): Row-major, ((width+7)/8) * height bytes
   // XTH (2-bit): Two column-major bit planes; each column occupies ceil(height/8) bytes

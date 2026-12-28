@@ -1,5 +1,6 @@
 #pragma once
 #include <BufferedFile.h>
+#include <HalMemory.h>
 #include <Print.h>
 
 #include <algorithm>
@@ -34,6 +35,11 @@ class ContentOpfParser final : public Print {
   BookMetadataCache* cache;
   const bool metadataOnly;
   bool metadataComplete = false;
+  size_t cssPathBytes = 0;
+  static constexpr size_t MANIFEST_CAPACITY = 64 * 1024;
+  HalMemory::PsramBuffer manifest;
+  size_t manifestBytes = 0;
+  bool usedItemFile = false;
   HalFile tempItemStore;
   std::optional<serialization::BufferedFileWriter> manifestWriter;
   std::optional<serialization::BufferedFileReader> manifestReader;
@@ -61,11 +67,12 @@ class ContentOpfParser final : public Print {
   std::string calibreSeries;
   std::optional<float> calibreSeriesIndex;
 
-  // Index for fast idref→href lookup (binary search over .items.bin)
+  // Index for fast idref→href lookup (binary search by hash and length)
   struct ItemIndexEntry {
-    uint32_t idHash;      // FNV-1a hash of itemId
-    uint16_t idLen;       // length for collision reduction
-    uint32_t fileOffset;  // offset in .items.bin
+    uint32_t idHash;  // FNV-1a hash of itemId
+    uint16_t idLen;   // length for collision reduction
+    uint16_t hrefLen;
+    uint32_t offset;  // PSRAM prefix followed by .items.bin
   };
   std::deque<ItemIndexEntry> itemIndex;
 
@@ -84,6 +91,8 @@ class ContentOpfParser final : public Print {
   static void endElement(void* userData, const XML_Char* name);
 
  public:
+  static constexpr size_t MAX_CSS_FILES = 2048;
+  static constexpr size_t MAX_CSS_PATH_BYTES = 256 * 1024;
   std::string title;
   std::string author;
   std::string language;

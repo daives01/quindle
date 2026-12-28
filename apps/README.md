@@ -9,13 +9,15 @@ An app is one Lua file in `/Apps` on the card. The name is 1-32 letters, digits,
 -- ..##..      a square of 8 to 32 rows, optional
 -- app         lists it with the apps; without this line it is a game
 return function(key, saved, data, seconds)
-  return message, tools, cells, save, extra, levels
+  return message, tools, cells, save, extra, levels, newBoard
 end, {columns=8, rows=8}
 -- data
 one record per line, all the same length
 ```
 
-The code may be 8 KB and the whole file 512 KB. Lua's standard libraries are not available. An app gets 64 KB of memory and 100,000 instructions per call.
+Code may use 8 KiB before the exact `-- data` line. The whole file may use 512 KiB. End each fixed-width record with a newline (LF or CRLF). Records may contain up to 128 bytes before the newline.
+
+Lua's standard libraries are not available. An app gets 64 KB of memory and 100,000 instructions per call. Each call may load eight records. Repeated reads of the last record are free.
 
 | Input | Meaning |
 | --- | --- |
@@ -32,6 +34,7 @@ The code may be 8 KB and the whole file 512 KB. Lua's standard libraries are not
 | `save` | up to 1,024 bytes, written when the app closes or the reader sleeps |
 | `extra` | with `clues=true`: numbers for each column, then each row, such as `"3 1"`. With `notes=true`: small digits per square, 1 for a 1, 2 for a 2, 4 for a 3 and so on, added up |
 | `levels` | optional menu shown before the board, up to 10 rows such as `"*Easy\|Hard"`. `*` marks the current level, whose name joins the title. Text after a colon goes on the right: `"Easy:12 of 500"`. Back returns to the menu |
+| `newBoard` | optional boolean. True discards pending taps for the previous board. If omitted, the reader infers a change from the clues and cells |
 
 Layout fields: `columns` and `rows` (up to 10), `box` (squares between heavy lines), `chess` (a checkered board where `KQRBNPkqrbnp` are pieces), `clues` and `notes`. Without a layout the board is 9 by 9 with heavy lines every 3 squares.
 
@@ -44,13 +47,13 @@ sh apps/prepare.sh   # fetches Lua; rerun after an update
 sh apps/verify.sh    # plays every puzzle on the computer
 ```
 
-The firmware bundles `built/` and writes it to a card that has no `/Apps` folder.
+The firmware unpacks `built/` when `/Apps` is missing. Opening Apps updates unchanged stock files and leaves edits, deletions and saves alone. Before a release, add the size and SHA-256 of each outgoing version to `scripts/bundle_apps.py`.
 
 `build_apps.py` makes the four apps in `built/` from their icon, code and puzzles. `progress.lua` counts the solved puzzles in three of them. These scripts make the puzzles:
 
 - `sudoku_puzzles.py` picks 500 grids per level from the Sudoku Exchange bank and checks that each has one solution.
 - `chess_puzzles.py` picks 500 puzzles for each category from the Lichess file. Mates are checked to have one solution; for the other categories that is up to Lichess.
-- `nonograms.py` holds the drawn pictures and makes 300 patterns per level. Every one can be solved line by line without guessing.
+- `nonograms.txt` holds the hand-drawn pictures. `nonograms.py` reads them and makes 300 patterns per level. Every one can be solved line by line without guessing.
 - `pieces.py` converts the chess piece art.
 
 ## Credits

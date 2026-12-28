@@ -49,7 +49,8 @@ class BookSearchActivity final : public UiListActivity {
   HalMemory::PsramBuffer storage;
   std::array<freeink::ui::ListItem, ROW_WINDOW> rowItems{};
   BackgroundTask worker;
-  std::atomic<int> found{0};  // matches below this are complete
+  std::atomic<int> found{0};                            // matches below this are complete
+  std::atomic<StrId> emptyText{StrId::STR_NO_MATCHES};  // what a search that found nothing says
   std::atomic<bool> done{false};
   int painted = 0;  // matches the list shows; changed under RenderLock
   bool finished = false;

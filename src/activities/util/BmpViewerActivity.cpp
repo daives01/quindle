@@ -125,12 +125,17 @@ bool BmpViewerActivity::renderImage() {
                                             hasPrevious ? "<" : "", hasNext ? ">" : "");
   const auto drawImage = [&]() {
     if (!decoder.decodeToFramebuffer(filePath, renderer, config)) return false;
+    renderer.preserveImagePolarity(config.x, config.y, config.maxWidth, config.maxHeight);
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     return true;
   };
 
-  if (!drawImage()) return false;
-  if (!jpeg) {
+  const bool grays = jpeg && !display.isInverted();  // night mode has none
+  renderer.setDitherImagesInBw(jpeg && !grays);
+  const bool drawn = drawImage();
+  renderer.setDitherImagesInBw(false);
+  if (!drawn) return false;
+  if (!grays) {
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
     return true;
   }
@@ -169,8 +174,13 @@ void BmpViewerActivity::onEnter() {
     loadSiblingImages();
   }
 
+  requestUpdate();
+}
+
+void BmpViewerActivity::render(RenderLock&&) {
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
+  const auto errorRefresh = display.isInverted() ? HalDisplay::FAST_REFRESH : HalDisplay::HALF_REFRESH;
   Rect popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
   GUI.fillPopupProgress(renderer, popupRect, 20);  // Initial 20% progress
   if (FsHelpers::hasPngExtension(filePath) || FsHelpers::hasJpgExtension(filePath)) {
@@ -180,7 +190,7 @@ void BmpViewerActivity::onEnter() {
       renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_FILE_OPEN_FAILED));
       const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
       GUI.drawButtonHints(renderer, labels.btn1, "", "", "");
-      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+      renderer.displayBuffer(errorRefresh);
     }
     return;
   }
@@ -229,13 +239,13 @@ void BmpViewerActivity::onEnter() {
       if (!renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, 0, 0)) {
         renderer.clearScreen();
         renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_FILE_OPEN_FAILED));
-        renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+        renderer.displayBuffer(errorRefresh);
         return;
       }
 
       // Draw UI hints on the base layer
       GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-      if (bitmap.hasGreyscale()) {
+      if (bitmap.hasGreyscale() && !display.isInverted()) {
         const bool absolute = renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();
         if (absolute && !renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute)) return;
         if (!absolute) renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
@@ -283,7 +293,7 @@ void BmpViewerActivity::onEnter() {
       renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_INVALID_BMP_FILE));
       const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
       GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+      renderer.displayBuffer(errorRefresh);
     }
 
     file.close();
@@ -293,14 +303,14 @@ void BmpViewerActivity::onEnter() {
     renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_FILE_OPEN_FAILED));
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+    renderer.displayBuffer(errorRefresh);
   }
 }
 
 void BmpViewerActivity::onExit() {
   Activity::onExit();
-  renderer.clearScreen();
-  renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+  // The next screen clears the picture's grays. Night mode has none.
+  if (!display.isInverted()) renderer.promoteNextRefresh(HalDisplay::HALF_REFRESH);
 }
 
 bool BmpViewerActivity::saveJpegSleepCover() {
@@ -448,7 +458,6 @@ void BmpViewerActivity::doSetSleepCover() {
   }
 
   delay(1000);
-  onEnter();
 }
 
 void BmpViewerActivity::loop() {
@@ -463,11 +472,12 @@ void BmpViewerActivity::loop() {
     if (siblingImages.size() <= 1 || nextIndex < 0 || nextIndex >= static_cast<int>(siblingImages.size())) {
       return false;
     }
+    RenderLock lock;
     currentImageIndex = nextIndex;
     std::string dirPath = FsHelpers::extractFolderPath(filePath);
     if (dirPath.back() != '/') dirPath += "/";
     filePath = dirPath + siblingImages[currentImageIndex];
-    onEnter();
+    requestUpdate();
     return true;
   };
 
@@ -499,11 +509,7 @@ void BmpViewerActivity::loop() {
       return;
     }
     startActivityForResult(std::move(confirmation), [this](const ActivityResult& result) {
-      if (result.isCancelled) {
-        onEnter();
-        return;
-      }
-      doSetSleepCover();
+      if (!result.isCancelled) doSetSleepCover();
     });
     return;
   }

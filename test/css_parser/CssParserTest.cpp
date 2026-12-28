@@ -1,3 +1,4 @@
+#include <Print.h>
 #include <gtest/gtest.h>
 
 #include <cstring>
@@ -9,6 +10,7 @@
 #include <vector>
 
 #include "CssParser.h"
+#include "test/Mutations.h"
 #include "test/ScopedTempDir.h"
 
 namespace fs = std::filesystem;
@@ -55,6 +57,16 @@ class CssParserTest : public ::testing::Test {
 
   ScopedTempDir directory_;
 };
+
+TEST_F(CssParserTest, MutatedStylesheet) {
+  const std::string css = "p, .note { color: #abc; margin: 1em 0; } p.note { font-weight: bold; text-indent: -2px; }";
+  checkMutations(css, [&](const std::string& input) {
+    CssParser parser(cachePath());
+    loadCss(parser, input);
+    EXPECT_LE(parser.ruleCount(), kMaxRules);
+    parser.resolveStyle("p", "note");
+  });
+}
 
 TEST_F(CssParserTest, ResolvesCaseInsensitiveCascadeAndRepeatedSelectors) {
   CssParser parser(cachePath());
@@ -639,7 +651,7 @@ TEST_F(CssParserTest, WhiteSpacePreservationValuesAndUnsupportedOverrides) {
     EXPECT_TRUE(style.preserveWhitespace) << value;
     style.applyOver(CssParser::parseInlineStyle("white-space: normal"));
     EXPECT_TRUE(style.defined.whiteSpace);
-    EXPECT_FALSE(style.preserveWhitespace);
+    EXPECT_EQ(style.preserveWhitespace, std::string_view(value).find('!') != std::string_view::npos);
   }
   const auto unsupported = CssParser::parseInlineStyle("white-space: nowrap");
   EXPECT_FALSE(unsupported.defined.whiteSpace);
@@ -762,4 +774,70 @@ TEST_F(CssParserTest, RejectsFontFacePathsExceedingCacheLimit) {
       EXPECT_EQ(loaded[i].href, faces[i].href);
     }
   }
+}
+
+TEST_F(CssParserTest, ImportantWinsPerPropertyAcrossSelectorsInlineAndCache) {
+  CssParser writer(cachePath());
+  ASSERT_EQ(
+      loadCss(writer,
+              ".hidden {display:none !important;display:block;margin:2em ! IMPORTANT;border-left-width:3px!important}"
+              ".hidden {margin-left:4px} p.hidden {display:block;margin-top:5px!important;border-left:1px solid}"),
+      CssParser::ParseResult::Complete);
+  ASSERT_TRUE(writer.saveToCache(true));
+  CssParser reader(cachePath());
+  ASSERT_EQ(reader.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  for (auto* parser : {&writer, &reader}) {
+    auto style = parser->resolveStyle("p", "hidden");
+    style.applyOver(CssParser::parseInlineStyle("display:block;margin:9px"));
+    EXPECT_EQ(style.display, CssDisplay::None);
+    EXPECT_EQ(style.marginLeft.value, 2);
+    EXPECT_EQ(style.marginTop.value, 5);
+    EXPECT_EQ(style.borderLeft.width, 3);
+    EXPECT_TRUE(style.borderLeft.visible());
+    style.applyOver(CssParser::parseInlineStyle("display:block!important"));
+    EXPECT_EQ(style.display, CssDisplay::Block);
+  }
+}
+
+TEST_F(CssParserTest, AdjacentMergesKeepSharedStylesIndependent) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser,
+                    ".a,.b{font-weight:bold}.b{font-style:italic}.b{margin-top:2px}"
+                    ".c{font-weight:bold;font-style:italic;margin-top:2px}.c{margin-top:3px}"),
+            CssParser::ParseResult::Complete);
+  EXPECT_FALSE(parser.resolveStyle("p", "a").hasFontStyle());
+  EXPECT_EQ(parser.resolveStyle("p", "b").fontStyle, CssFontStyle::Italic);
+  EXPECT_EQ(parser.resolveStyle("p", "b").marginTop.value, 2);
+  EXPECT_EQ(parser.resolveStyle("p", "c").marginTop.value, 3);
+}
+
+TEST_F(CssParserTest, BuffersRuleCacheTransfers) {
+  CssParser writer(cachePath());
+  std::string css;
+  for (int i = 0; i < 500; i++) css += ".class" + std::to_string(i) + "{margin-top:" + std::to_string(i % 200) + "px}";
+  ASSERT_EQ(loadCss(writer, css), CssParser::ParseResult::Complete);
+  HalFile::reads = HalFile::writes = 0;
+  ASSERT_TRUE(writer.saveToCache(true));
+  CssParser reader(cachePath());
+  ASSERT_EQ(reader.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  EXPECT_EQ(reader.resolveStyle("p", "class499").marginTop.value, 99);
+
+  EXPECT_LT(HalFile::reads, 20u);
+  EXPECT_LT(HalFile::writes, 20u);
+}
+
+TEST_F(CssParserTest, InflatedChunksKeepCommentAndFontFaceState) {
+  CssParser parser(cachePath());
+  auto result = parser.loadFromStream(
+      [](Print& out) {
+        for (char c :
+             std::string("/*p{display:none}*/p{font-style:italic}@font-face{font-family:Novel;src:url(font.otf)}"))
+          if (out.write(c) != 1) return false;
+        return true;
+      },
+      "OPS/");
+  ASSERT_EQ(result, CssParser::ParseResult::Complete);
+  EXPECT_EQ(parser.resolveStyle("p", "").fontStyle, CssFontStyle::Italic);
+  ASSERT_EQ(parser.fontFaces().size(), 1u);
+  EXPECT_EQ(parser.fontFaces()[0].href, "OPS/font.otf");
 }

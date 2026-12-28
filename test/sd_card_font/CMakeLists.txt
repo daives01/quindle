@@ -4,8 +4,8 @@ add_executable(SdCardFontTest
   ${REPO_ROOT}/lib/EpdFont/SdCardFont.cpp
   ${REPO_ROOT}/lib/EpdFont/ComplexShaper.cpp
   ${REPO_ROOT}/lib/EpdFont/FlashBlobCache.cpp
-  ${OT_SHAPER_SOURCES}
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
+  $<TARGET_OBJECTS:test_shaper>
+  $<TARGET_OBJECTS:test_utf8>
 )
 target_include_directories(SdCardFontTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/stubs
@@ -25,8 +25,8 @@ add_executable(SdCardFontPsramTest
   ${REPO_ROOT}/lib/EpdFont/SdCardFont.cpp
   ${REPO_ROOT}/lib/EpdFont/ComplexShaper.cpp
   ${REPO_ROOT}/lib/EpdFont/FlashBlobCache.cpp
-  ${OT_SHAPER_SOURCES}
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
+  $<TARGET_OBJECTS:test_shaper>
+  $<TARGET_OBJECTS:test_utf8>
 )
 target_include_directories(SdCardFontPsramTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/stubs

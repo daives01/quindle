@@ -15,7 +15,8 @@ add_executable(ChapterHtmlSlimParserTest
   ${REPO_ROOT}/lib/Epub/Epub/TextSearch.cpp
   ${REPO_ROOT}/lib/Epub/Epub/converters/ImageDimsProbe.cpp
   ${REPO_ROOT}/lib/Epub/Epub/converters/ImageToFramebufferDecoder.cpp
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
+  ${REPO_ROOT}/lib/Epub/Epub/htmlEntities.cpp
+  $<TARGET_OBJECTS:test_utf8>
   ${REPO_ROOT}/lib/Epub/Epub/hyphenation/HyphenationCommon.cpp
 )
 
@@ -40,7 +41,7 @@ target_include_directories(ChapterHtmlSlimParserTest PRIVATE
 target_link_libraries(ChapterHtmlSlimParserTest PRIVATE
   crosspoint_test_common
   GTest::gtest_main
-  expat
+  test_epub_expat
 )
 
 gtest_discover_tests(ChapterHtmlSlimParserTest)

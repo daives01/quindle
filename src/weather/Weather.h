@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -39,7 +40,7 @@ Forecast load();
 bool setPlace(const Place& place);
 
 // These need Wi-Fi and block.
-bool find(const std::string& town, std::vector<Place>& places);
-bool refresh(int64_t now);
+bool find(const std::string& town, std::vector<Place>& places, const std::function<bool()>& cancelled = nullptr);
+bool refresh(int64_t now, const std::function<bool()>& cancelled = nullptr);
 
 }  // namespace weather

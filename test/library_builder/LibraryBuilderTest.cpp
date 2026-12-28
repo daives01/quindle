@@ -10,6 +10,7 @@
 #include "Epub.h"
 #include "LibraryBuilder.h"
 #include "LibraryIndexFile.h"
+#include "LibrarySearch.h"
 
 using namespace library;
 
@@ -37,6 +38,7 @@ class LibraryBuilderTest : public ::testing::Test {
   BuildStats stats;
 
   void SetUp() override {
+    LibraryIndexFile::invalidateCache();
     fake::reset();
     bookMetadata.clear();
     fake::add("/a.epub");
@@ -312,10 +314,12 @@ TEST_F(LibraryBuilderTest, UnchangedRebuildReusesMetadataAndDoesNotReplaceIndex)
   initial();
   const auto old = fake::files[INDEX]->bytes;
   fake::parses = 0;
+  fake::writesByPath.clear();
 
   ASSERT_TRUE(buildLibraryIndex("/", stats, true));
 
   EXPECT_EQ(fake::parses, 0u);
+  EXPECT_TRUE(fake::writesByPath.empty());
   EXPECT_EQ(stats.parsed, 0);
   EXPECT_EQ(stats.metadataReused, 2);
   EXPECT_FALSE(stats.indexReplaced);
@@ -731,5 +735,167 @@ TEST_F(LibraryBuilderTest, SeriesOrderGroupsBooksAndFindsTheNextOne) {
     if (pass == 0) fake::add("/later.epub");
     ASSERT_TRUE(buildLibraryIndex("/", stats, true));
     EXPECT_EQ(fake::parses, pass == 0 ? 1u : 0u);
+  }
+}
+
+TEST_F(LibraryBuilderTest, MissingRootKeepsGoodIndex) {
+  initial();
+  auto before = fake::files[INDEX];
+  EXPECT_FALSE(buildLibraryIndex("/missing", stats, true));
+  EXPECT_EQ(fake::files[INDEX], before);
+}
+
+TEST_F(LibraryBuilderTest, FullFoldBreaksTitlePrefixTies) {
+  bookMetadata["/a.epub"].title = "A long shared prefix Z";
+  bookMetadata["/b.epub"].title = "A long shared prefix A";
+  initial();
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  EXPECT_EQ(pathAt(index, SortOrder::TitleAsc, 0), "/b.epub");
+}
+
+TEST_F(LibraryBuilderTest, CachedPagingAndReopenAvoidRecordReadsAndReplacementInvalidates) {
+  fake::add("/shelf/c.epub");
+  initial();
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.openCached(INDEX));
+  ASSERT_TRUE(index.cached());
+  fake::resetIoCounters();
+  EXPECT_EQ(pathAt(index, SortOrder::TitleAsc, 2), "/shelf/c.epub");
+  EXPECT_EQ(fake::reads, 0u);
+  ASSERT_TRUE(index.openCached(INDEX));
+  EXPECT_EQ(fake::reads, 1u);
+  index.close();
+  fake::files.erase("/shelf/c.epub");
+  fake::add("/shelf/d.epub");
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  ASSERT_TRUE(index.openCached(INDEX));
+  EXPECT_EQ(pathAt(index, SortOrder::TitleAsc, 2), "/shelf/d.epub");
+  index.close();
+  LibraryIndexFile::invalidateCache();
+  HalMemory::unavailable = true;
+  EXPECT_TRUE(index.openCached(INDEX));
+  HalMemory::unavailable = false;
+  EXPECT_FALSE(index.cached());
+  EXPECT_EQ(pathAt(index, SortOrder::TitleAsc, 2), "/shelf/d.epub");
+}
+
+TEST_F(LibraryBuilderTest, PartialStageInMemoryEmitsSameIndexAsDisk) {
+  std::vector<uint8_t> expected;
+  for (int blocks : {0, 1, 2}) {
+    fake::reset();
+    for (int i = 0; i < 201; ++i) fake::add(numbered("/book", i) + ".txt");
+    HalMemory::blocksLeft = blocks;
+    const bool ok = buildLibraryIndex("/", stats, false);
+    HalMemory::blocksLeft = -1;
+    ASSERT_TRUE(ok);
+    if (!blocks) expected = fake::files[INDEX]->bytes;
+    EXPECT_EQ(expected, fake::files[INDEX]->bytes);
+    EXPECT_EQ(fake::writesByPath["/.crosspoint/library.stage"] > 0, blocks < 2);
+  }
+}
+
+TEST_F(LibraryBuilderTest, SearchAcrossFieldsReusesOrdinalsWhenReordered) {
+  bookMetadata["/a.epub"] = {"First", "Émile", true, "", {}};
+  bookMetadata["/b.epub"] = {"Second", "Other", true, "Émile", 1};
+  fake::add("/c.epub");
+  initial();
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  LibrarySearch search;
+  search.scan(index, "emile");
+  uint16_t rows[3]{};
+  fake::resetIoCounters();
+  ASSERT_EQ(search.project(index, SortOrder::TitleDesc, rows), 2);
+  EXPECT_EQ(rows[0], 1);
+  EXPECT_EQ(rows[1], 2);
+  EXPECT_EQ(fake::reads, 0u);
+  ASSERT_EQ(search.project(index, SortOrder::SeriesAsc, rows), 1);
+  EXPECT_EQ(rows[0], 0);
+  EXPECT_EQ(fake::reads, 1u);
+  search.scan(index, "absent");
+  EXPECT_EQ(search.project(index, SortOrder::RecentDesc, rows), 0);
+}
+
+TEST_F(LibraryBuilderTest, DirtyRefreshWalksOnceAndReusesUnchangedMetadata) {
+  initial();
+  fake::directoryEntriesByPath.clear();
+  fake::files["/b.epub"]->time++;
+  ASSERT_TRUE(markLibraryIndexDirty());
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(fake::directoryEntriesByPath["/a.epub"], 1u);
+  EXPECT_EQ(stats.metadataReused, 1);
+  EXPECT_EQ(stats.parsed, 1);
+  EXPECT_FALSE(isLibraryIndexDirty());
+}
+
+TEST_F(LibraryBuilderTest, SharedAuthorPrefixesDoNotMergeOrInterleaveGroups) {
+  fake::add("/c.epub");
+  // Both identity and surname prefixes collide.
+  bookMetadata["/a.epub"] = {"A", "Alexanderson Zimmermannsson", true, {}, {}};
+  bookMetadata["/b.epub"] = {"B", "Alexanderson Zimmermannssons", true, {}, {}};
+  bookMetadata["/c.epub"] = {"C", "Alexanderson Zimmermannsson", true, {}, {}};
+  initial();
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  for (uint16_t i = 0; i < 3; ++i) {
+    ClixRecord record{};
+    std::string author, path;
+    ASSERT_TRUE(index.readRecord(i, record));
+    ASSERT_TRUE(index.readAuthor(record, author));
+    ASSERT_TRUE(index.readPath(record, path));
+    EXPECT_EQ(author, bookMetadata[path].author);
+  }
+  EXPECT_EQ(pathAt(index, SortOrder::AuthorAsc, 1), "/c.epub");
+}
+
+TEST_F(LibraryBuilderTest, SearchWindowsSurviveCrossBlockFieldsAndInvalidateOnReopen) {
+  fake::reset();
+  for (int i = 0; i < 2000; ++i) {
+    const auto path = numbered("/book", i) + ".epub";
+    fake::add(path);
+    bookMetadata[path] = {numbered("Title ", i), numbered("Author ", i % 200), true, numbered("Series ", i % 100), 1};
+  }
+  initial();
+  LibraryIndexFile index;
+  HalMemory::maxAllocation = 8192;
+  const bool opened = index.openCached(INDEX);
+  HalMemory::maxAllocation = SIZE_MAX;
+  ASSERT_TRUE(opened);
+  ASSERT_FALSE(index.cached());
+  LibrarySearch search;
+  uint16_t rows[2000];
+  fake::resetIoCounters();
+  search.scan(index, "absent");
+  EXPECT_EQ(search.project(index, SortOrder::TitleAsc, rows), 0);
+  EXPECT_LT(fake::seeks, 250u);
+  search.scan(index, "series 0099");
+  ASSERT_EQ(search.project(index, SortOrder::TitleAsc, rows), 20);
+  for (int i = 0; i < 20; ++i) EXPECT_EQ(rows[i], 100 * i + 99);
+  index.close();
+  HalMemory::maxAllocation = 8192;
+  const bool reopened = index.openCached(INDEX);
+  HalMemory::maxAllocation = SIZE_MAX;
+  ASSERT_TRUE(reopened);
+  fake::failRead = 0;
+  ClixRecord record{};
+  EXPECT_FALSE(index.readRecord(1999, record));
+  EXPECT_TRUE(index.ioFailed());
+}
+
+TEST_F(LibraryBuilderTest, TruncationFlagTracksAnExtraEligibleBook) {
+  for (int i = 2; i < CLIX_MAX_RECORDS; ++i) fake::add(numbered("/book", i) + ".txt");
+  fake::add("/z.png");
+  LibraryIndexFile index;
+  for (const bool extra : {false, true, false}) {
+    if (extra)
+      fake::add("/z.txt");
+    else
+      Storage.remove("/z.txt");
+    ASSERT_TRUE(buildLibraryIndex("/", stats));
+    ASSERT_TRUE(index.open(INDEX));
+    EXPECT_EQ(index.bookCount(), CLIX_MAX_RECORDS);
+    EXPECT_EQ(index.truncated(), extra);
+    index.close();
   }
 }

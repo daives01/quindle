@@ -28,12 +28,20 @@ class HalFile {
     return end >= position ? static_cast<int>(end - position) : 0;
   }
 
+  static inline size_t reads = 0, writes = 0;
+  size_t position() const { return static_cast<size_t>(std::ftell(file_)); }
+  size_t size() const { return position() + available(); }
+  bool seek(size_t pos) { return file_ && std::fseek(file_, static_cast<long>(pos), SEEK_SET) == 0; }
   int read(void* buffer, size_t count) {
+    ++reads;
     if (!file_) return -1;
     return static_cast<int>(std::fread(buffer, 1, count, file_));
   }
 
-  size_t write(const void* buffer, size_t count) { return file_ ? std::fwrite(buffer, 1, count, file_) : 0; }
+  size_t write(const void* buffer, size_t count) {
+    ++writes;
+    return file_ ? std::fwrite(buffer, 1, count, file_) : 0;
+  }
 
   size_t write(uint8_t byte) { return write(&byte, 1); }
 

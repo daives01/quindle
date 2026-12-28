@@ -1,12 +1,6 @@
 #pragma once
 
-// Read side of the CLX1 index.
-//
-// Holds one open file handle and a few hundred bytes; nothing that scales with
-// the library stays resident. A page of rows is a handful of seeks, which is
-// what the fixed 128-byte record stride buys — record k is always at
-// recordStart + 128k, so no offset table has to be loaded to find it.
-
+#include <HalMemory.h>
 #include <HalStorage.h>
 
 #include <cstdint>
@@ -48,6 +42,10 @@ class LibraryIndexFile {
 
   // Open and validate. Log the reason if validation fails.
   bool open(const char* path);
+  bool openCached(const char* path);
+  static void invalidateCache();
+  uint32_t snapshotId() const { return cached() ? snapshot.id : 0; }
+  bool cached() const { return snapshot.bytes != nullptr; }
   // Accept an otherwise valid stale fold so a rebuild can preserve arrival
   // history without exposing stale sort/search keys to the browser.
   bool openForReconciliation(const char* path);
@@ -59,6 +57,7 @@ class LibraryIndexFile {
   uint16_t bookCount() const { return opened ? head.bookCount : 0; }
   // Rows in `order`. Fewer than bookCount() for the series orders.
   uint16_t rowCount(SortOrder order) const;
+  bool truncated() const { return opened && (head.flags & CLIX_FLAG_TRUNCATED) != 0; }
   bool ranksDegraded() const { return opened && (head.flags & CLIX_FLAG_RANKS_DEGRADED) != 0; }
   bool dedupDegraded() const { return opened && (head.flags & CLIX_FLAG_DEDUP_DEGRADED) != 0; }
 
@@ -92,6 +91,9 @@ class LibraryIndexFile {
   bool readSourceAuthor(const ClixRecord& record, std::string& out);
 
   // False when the book is in no series. `number` is CLIX_NO_SERIES_NUMBER when unknown.
+  bool readSeriesName(const ClixRecord& record, std::string& series) {
+    return readBlobField(record, 3, series) && !series.empty();
+  }
   bool readSeries(const ClixRecord& record, std::string& series, int32_t& number);
   // The book that follows `path` in its series, or false.
   bool nextInSeries(const std::string& path, std::string& nextPath, std::string& nextTitle);
@@ -100,10 +102,24 @@ class LibraryIndexFile {
   bool readPath(const ClixRecord& record, std::string& out);
 
  private:
-  bool openImpl(const char* path, bool acceptStaleFold);
+  void cacheFile(const char* path);
+  bool openImpl(const char* path, bool acceptStaleFold, bool cache);
   bool readAt(uint32_t offset, void* dst, size_t len);
   bool readBlobField(const ClixRecord& record, uint8_t field, std::string& out);
 
+  // Screens take turns owning the buffer. Invalidation never frees an active reader.
+  struct Snapshot {
+    HalMemory::PsramBuffer bytes;
+    uint64_t pathHash = 0;
+    uint32_t modified = 0;
+    uint32_t generation = 0;
+    uint32_t id = 0;
+  };
+  static Snapshot idle;
+  Snapshot snapshot;
+  static constexpr size_t WINDOW_SIZE = 4096;
+  HalMemory::PsramBuffer windows;
+  uint32_t windowStart[2]{};
   HalFile file;
   ClixHeader head{};
   bool opened = false;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <GfxRenderer.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <Memory.h>
 #include <gtest/gtest.h>
@@ -41,6 +42,7 @@ class ImageTest : public ::testing::Test {
   void TearDown() override {
     ImageBlock::releaseRenderCache();
     ImageBlock::clearRenderFailures();
+    HalMemory::hasPsram = true;
     FileTest::files.clear();
     FileTest::readOpens = 0;
     FileTest::writesUntilFailure = -1;

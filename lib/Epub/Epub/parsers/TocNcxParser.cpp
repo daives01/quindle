@@ -1,10 +1,15 @@
 #include "TocNcxParser.h"
 
-#include <FsHelpers.h>
 #include <Logging.h>
 #include <XmlParserUtils.h>
 
 #include "Epub/BookMetadataCache.h"
+#include "Epub/Href.h"
+#include "Epub/HtmlEntityHandler.h"
+
+namespace {
+constexpr size_t MAX_LABEL_BYTES = 1024;
+}
 
 bool TocNcxParser::setup() {
   parser = XML_ParserCreate(nullptr);
@@ -16,6 +21,7 @@ bool TocNcxParser::setup() {
   XML_SetUserData(parser, this);
   XML_SetElementHandler(parser, startElement, endElement);
   XML_SetCharacterDataHandler(parser, characterData);
+  XML_SetDefaultHandlerExpand(parser, htmlEntity<characterData>);
   return true;
 }
 
@@ -115,7 +121,7 @@ void XMLCALL TocNcxParser::startElement(void* userData, const XML_Char* name, co
 void XMLCALL TocNcxParser::characterData(void* userData, const XML_Char* s, const int len) {
   auto* self = static_cast<TocNcxParser*>(userData);
   if (self->state == IN_NAV_LABEL_TEXT) {
-    self->currentLabel.append(s, len);
+    if (self->currentLabel.size() + len <= MAX_LABEL_BYTES) self->currentLabel.append(s, len);
   }
 }
 
@@ -145,15 +151,8 @@ void XMLCALL TocNcxParser::endElement(void* userData, const XML_Char* name) {
     // This is the safest place to push the data, assuming <navLabel> always comes before <content>.
     // NCX spec says navLabel comes before content.
     if (!self->currentLabel.empty() && !self->currentSrc.empty()) {
-      const std::string rawTarget = self->baseContentPath + self->currentSrc;
-      const size_t pos = rawTarget.find('#');
-      const std::string rawPath = pos == std::string::npos ? rawTarget : rawTarget.substr(0, pos);
-      std::string href = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(rawPath));
       std::string anchor;
-
-      if (pos != std::string::npos) {
-        anchor = FsHelpers::decodeUriEscapes(rawTarget.substr(pos + 1));
-      }
+      const auto href = epub::resolveHref(self->ncxPath, self->currentSrc, anchor);
 
       if (self->cache) {
         self->cache->createTocEntry(self->currentLabel, href, anchor, self->currentDepth);

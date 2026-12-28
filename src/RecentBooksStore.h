@@ -18,6 +18,7 @@ class RecentBooksStore : public PersistableStore<RecentBooksStore> {
 
  private:
   std::vector<RecentBook> recentBooks;
+  uint32_t revision = 0;
 
   RecentBooksStore() = default;
   ~RecentBooksStore() = default;
@@ -56,6 +57,8 @@ class RecentBooksStore : public PersistableStore<RecentBooksStore> {
 
   // Get the list of recent books (most recent first)
   const std::vector<RecentBook>& getBooks() const { return recentBooks; }
+
+  uint32_t pathRevision() const { return revision; }
 
   // Get the count of recent books
   int getCount() const { return static_cast<int>(recentBooks.size()); }

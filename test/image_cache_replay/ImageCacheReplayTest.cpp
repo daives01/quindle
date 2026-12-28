@@ -1,6 +1,7 @@
 #include <iterator>
 #include <utility>
 
+#include "Epub/converters/DirectPixelWriter.h"
 #include "Epub/converters/JpegToFramebufferConverter.h"
 #include "Epub/converters/PngToFramebufferConverter.h"
 #include "ImageTest.h"
@@ -41,6 +42,69 @@ constexpr uint8_t GRAY_JPEG[] = {
 };
 
 using ImageCacheReplayTest = ImageTest;
+
+TEST_F(ImageCacheReplayTest, ReplaysFreshDecodeWithoutOpeningCard) {
+  FileTest::files["image.png"] = {std::begin(INDEXED_PNG), std::end(INDEXED_PNG)};
+  ImageBlock block("image.png", "", WIDTH, HEIGHT);
+  block.render(renderer, config.x, config.y);
+  const auto cache = FileTest::files.at(config.cachePath);
+  const auto opens = FileTest::readOpens;
+  const auto level = [&](int x, int y) {
+    return (cache.at(4 + y * ((WIDTH + 3) / 4) + x / 4) >> (6 - 2 * (x & 3))) & 3;
+  };
+  renderer.originY = 11;
+  renderer.rows = 24;
+  for (auto orientation : {GfxRenderer::Portrait, GfxRenderer::PortraitInverted, GfxRenderer::LandscapeClockwise,
+                           GfxRenderer::LandscapeCounterClockwise}) {
+    renderer.orientation = orientation;
+    for (int phase = 0; phase < 8; ++phase) {
+      config.x = config.y = phase;
+      for (auto mode : {GfxRenderer::BW, GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+        renderer.mode = mode;
+        for (bool absolute : {true, false}) {
+          renderer.absolute = absolute;
+          resetFrame();
+          block.render(renderer, config.x, config.y);
+          EXPECT_EQ(frame, expectedFrame(level));
+        }
+      }
+    }
+  }
+  EXPECT_EQ(FileTest::readOpens, opens);
+  ImageBlock::releaseRenderCache();
+  block.render(renderer, config.x, config.y);
+  EXPECT_EQ(FileTest::readOpens, opens + 1);
+}
+
+TEST_F(ImageCacheReplayTest, CacheSpansMatchBoundedPixelWrites) {
+  const uint8_t levels[] = {3, 2, 1, 0, 0, 3, 1, 1, 2, 0, 3, 2, 1, 0, 2, 3, 0};
+  for (int y : {0, 1, 2})
+    for (int x = -4; x <= 20; ++x)
+      for (int n = 0; n <= 17; ++n) {
+        Bytes expected(6, 0xa5), actual = expected;
+        DirectCacheWriter writer;
+        writer.init(expected.data() + 1, 4, 1, 3);
+        writer.beginRow(y, 1);
+        for (int i = 0; i < n; ++i) writer.writePixel(x + i, levels[i]);
+        writer.init(actual.data() + 1, 4, 1, 3);
+        writer.beginRow(y, 1);
+        writer.writeSpan(x, levels, n);
+        EXPECT_EQ(actual, expected);
+      }
+}
+
+TEST_F(ImageCacheReplayTest, IdleCacheMissLeavesDecodeForForeground) {
+  FileTest::files["image.png"] = {std::begin(INDEXED_PNG), std::end(INDEXED_PNG)};
+  ImageBlock block("image.png", "", WIDTH, HEIGHT);
+  ImageBlock::clearRenderFailures(true);
+  block.render(renderer, config.x, config.y);
+  EXPECT_TRUE(ImageBlock::hasRenderFailures());
+  EXPECT_FALSE(block.hasValidCache());
+  ImageBlock::releaseRenderCache();
+  ImageBlock::clearRenderFailures();
+  block.render(renderer, config.x, config.y);
+  EXPECT_TRUE(block.hasValidCache());
+}
 
 TEST_F(ImageCacheReplayTest, IndexedPngPixelsAndCacheSurvivePaletteAndRowScratchOom) {
   FileTest::files["image.png"] = {std::begin(INDEXED_PNG), std::end(INDEXED_PNG)};
@@ -96,15 +160,33 @@ TEST_F(ImageCacheReplayTest, PartialPngFlushesCompletedRowsAndDropsCache) {
   EXPECT_FALSE(FileTest::files.contains(config.cachePath));
 }
 
-TEST_F(ImageCacheReplayTest, JpegPixelsAndCacheSurviveRowScratchOomAndCacheWriteFailure) {
-  Bytes jpegBytes(std::begin(GRAY_JPEG), std::end(GRAY_JPEG));
+std::vector<uint8_t> grayJpeg() {
+  std::vector<uint8_t> jpegBytes(std::begin(GRAY_JPEG), std::end(GRAY_JPEG));
   // JPEGDEC rejects files shorter than 256 bytes. Add a 96-byte JPEG comment.
   jpegBytes.insert(jpegBytes.begin() + 2, {0xff, 0xfe, 0, 98});
   jpegBytes.insert(jpegBytes.begin() + 6, 96, 0);
+  return jpegBytes;
+}
+
+TEST_F(ImageCacheReplayTest, UpscalesSingleColumnWithoutSamplingPadding) {
+  auto jpegBytes = grayJpeg();
+  // Restrict the SOF0 dimensions to the first black MCU, one visible column.
+  const auto sof = std::find(jpegBytes.begin(), jpegBytes.end(), 0xc0);
+  ASSERT_GE(jpegBytes.end() - sof, 8);
+  sof[5] = 8;
+  sof[7] = 1;
   FileTest::files["image.jpg"] = std::move(jpegBytes);
   JpegToFramebufferConverter jpeg;
+  ASSERT_TRUE(jpeg.decodeToFramebuffer("image.jpg", renderer, config));
+  EXPECT_EQ(frame, expectedFrame([](int, int) { return 0; }));
+}
+
+TEST_F(ImageCacheReplayTest, JpegPixelsAndCacheSurviveRowScratchOomAndCacheWriteFailure) {
+  FileTest::files["image.jpg"] = grayJpeg();
+  JpegToFramebufferConverter jpeg;
   const auto level = [&](int x, int y) { return dither(SHADES[x / 8], x, y); };
-  for (const auto [fail, writes] : {std::pair{0u, -1}, {8 * 32 + 15u, -1}, {0u, 5}}) {
+  // The third write is the first after the header.
+  for (const auto [fail, writes] : {std::pair{0u, -1}, {8 * 32 + 15u, -1}, {0u, 2}}) {
     SCOPED_TRACE(::testing::Message() << "failBytes=" << fail << " writesUntilFailure=" << writes);
     AllocationTest::failures = 0;
     AllocationTest::failBytes = fail;

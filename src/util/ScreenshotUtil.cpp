@@ -4,6 +4,7 @@
 #include <BitmapHelpers.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -69,7 +70,7 @@ void ScreenshotUtil::buildFilename(const ScreenshotInfo& info, char* buf, size_t
 }
 
 void ScreenshotUtil::takeScreenshot(GfxRenderer& renderer) {
-  const uint8_t* fb = renderer.getFrameBuffer();
+  uint8_t* fb = renderer.getFrameBuffer();
   if (!fb) {
     LOG_ERR("SCR", "Framebuffer not available");
     return;
@@ -87,8 +88,11 @@ void ScreenshotUtil::takeScreenshot(GfxRenderer& renderer) {
     return;
   }
 
-  // Display a border around the screen to indicate a screenshot was taken
-  if (renderer.storeBwBuffer()) {
+  // The reader toolbar may already own the renderer's saved page.
+  const auto size = renderer.getBufferSize();
+  if (auto savedFrame = HalMemory::allocatePsram(size)) {
+    renderer.waitRefreshComplete();  // The toolbar refresh still reads the original frame.
+    memcpy(savedFrame.get(), fb, size);
     int marginTop, marginRight, marginBottom, marginLeft;
     renderer.getOrientedViewableTRBL(&marginTop, &marginRight, &marginBottom, &marginLeft);
     int width = renderer.getScreenWidth() - marginLeft - marginRight - 1;
@@ -97,8 +101,8 @@ void ScreenshotUtil::takeScreenshot(GfxRenderer& renderer) {
     renderer.drawRect(marginLeft + 1, marginTop + 1, width - 2, height - 2, 2, true);
     renderer.displayBuffer();
     delay(1000);
-    renderer.restoreBwBuffer();
-    renderer.displayBuffer(HalDisplay::RefreshMode::HALF_REFRESH);
+    memcpy(fb, savedFrame.get(), size);
+    renderer.displayBuffer();
   }
 }
 
@@ -114,6 +118,7 @@ bool ScreenshotUtil::saveFramebufferAsBmp(const char* filename, const GfxRendere
   const int panelHeight = renderer.getDisplayHeight();
   const int stride = renderer.getDisplayWidthBytes();
   const auto orientation = renderer.getOrientation();
+  const bool inverted = display.isInverted();
 
   const uint32_t rowSizePadded = (width + 31) / 32 * 4;
   auto rowBuffer = makeUniqueNoThrow<uint8_t[]>(rowSizePadded);
@@ -183,7 +188,7 @@ bool ScreenshotUtil::saveFramebufferAsBmp(const char* filename, const GfxRendere
       }
       int fbIndex = srcY * stride + (srcX / 8);
       uint8_t pixel = (framebuffer[fbIndex] >> (7 - (srcX % 8))) & 0x01;
-      rowBuffer[outX / 8] |= pixel << (7 - (outX % 8));
+      rowBuffer[outX / 8] |= (pixel ^ inverted) << (7 - (outX % 8));
     }
     if (file.write(rowBuffer.get(), rowSizePadded) != rowSizePadded) {
       write_error = true;

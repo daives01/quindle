@@ -6,18 +6,72 @@
 
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 
 #include "LibraryText.h"
 
 namespace library {
 
+namespace {
+std::mutex cacheMutex;
+uint32_t generation = 0;
+}  // namespace
+LibraryIndexFile::Snapshot LibraryIndexFile::idle;
+
+void LibraryIndexFile::invalidateCache() {
+  std::lock_guard<std::mutex> lock(cacheMutex);
+  ++generation;
+  idle = {};
+}
+
+bool LibraryIndexFile::openCached(const char* path) { return openImpl(path, false, true); }
+
+void LibraryIndexFile::cacheFile(const char* path) {
+  if (head.selfSize > 1536 * 1024 || head.folderCount > CLIX_MAX_RECORDS) return;
+  snapshot.modified = file.modificationTime();
+  snapshot.pathHash = clixPathHash(path, strlen(path));
+  {
+    std::lock_guard<std::mutex> lock(cacheMutex);
+    snapshot.generation = generation;
+    if (idle.bytes && idle.modified == snapshot.modified && idle.pathHash == snapshot.pathHash &&
+        memcmp(idle.bytes.get(), &head, sizeof(head)) == 0) {
+      snapshot = std::move(idle);
+    } else {
+      idle = {};
+      static uint32_t nextId = 0;
+      snapshot.id = ++nextId;
+    }
+  }
+  if (cached()) {
+    file.close();
+    return;
+  }
+  auto bytes = HalMemory::allocatePsram(head.selfSize + sizeof(uint32_t) * head.folderCount);
+  if (!bytes) return;
+  memcpy(bytes.get(), &head, sizeof(head));
+  for (size_t at = sizeof(head); at < head.selfSize;) {
+    const size_t n = std::min<size_t>(16384, head.selfSize - at);
+    if (file.read(bytes.get() + at, n) != static_cast<int>(n)) return;
+    at += n;
+  }
+  uint32_t at = head.folderStart;
+  const uint32_t end = at + head.folderLen;
+  for (size_t i = 0; i < head.folderCount; ++i) {
+    if (at >= end || !bytes[at] || bytes[at] >= end - at) return;
+    memcpy(bytes.get() + head.selfSize + i * sizeof(at), &at, sizeof(at));
+    at += 1 + bytes[at];
+  }
+  snapshot.bytes = std::move(bytes);
+  file.close();
+}
+
 LibraryIndexFile::~LibraryIndexFile() { close(); }
 
-bool LibraryIndexFile::open(const char* path) { return openImpl(path, false); }
+bool LibraryIndexFile::open(const char* path) { return openImpl(path, false, false); }
 
-bool LibraryIndexFile::openForReconciliation(const char* path) { return openImpl(path, true); }
+bool LibraryIndexFile::openForReconciliation(const char* path) { return openImpl(path, true, true); }
 
-bool LibraryIndexFile::openImpl(const char* path, const bool acceptStaleFold) {
+bool LibraryIndexFile::openImpl(const char* path, const bool acceptStaleFold, const bool cache) {
   close();
   readFailed = false;
   if (!Storage.openFileForRead("LIBIDX", path, file)) {
@@ -39,20 +93,64 @@ bool LibraryIndexFile::openImpl(const char* path, const bool acceptStaleFold) {
     file.close();
     return false;
   }
+  if (cache) {
+    cacheFile(path);
+    if (!cached()) {
+      windows = HalMemory::allocatePsram(2 * WINDOW_SIZE);
+      windowStart[0] = windowStart[1] = UINT32_MAX;
+    }
+  }
   opened = true;
   return true;
 }
 
 void LibraryIndexFile::close() {
   if (file.isOpen()) file.close();
+  if (cached()) {
+    std::lock_guard<std::mutex> lock(cacheMutex);
+    if (snapshot.generation == generation)
+      idle = std::move(snapshot);
+    else
+      snapshot = {};
+  }
+  windows.reset();
   opened = false;
 }
 
 bool LibraryIndexFile::readAt(const uint32_t offset, void* dst, const size_t len) {
   if (!opened) return false;
-  // Every offset handed to this function comes from the header, and the header
-  // was validated against the real file size, so a short read means the card
-  // changed under us rather than a bad computation.
+  if (offset > head.selfSize || len > head.selfSize - offset) {
+    readFailed = true;
+    return false;
+  }
+  if (cached()) {
+    memcpy(dst, snapshot.bytes.get() + offset, len);
+    return true;
+  }
+  // Search alternates between records and the name blob. Keep one block of each.
+  if (windows && len <= WINDOW_SIZE) {
+    const size_t slot = offset >= head.nameStart;
+    auto& start = windowStart[slot];
+    auto* buffer = windows.get() + slot * WINDOW_SIZE;
+    auto* out = static_cast<uint8_t*>(dst);
+    for (size_t copied = 0; copied < len;) {
+      const uint32_t at = offset + copied;
+      const uint32_t block = at - at % WINDOW_SIZE;
+      if (start != block) {
+        start = UINT32_MAX;
+        const size_t size = std::min<size_t>(WINDOW_SIZE, head.selfSize - block);
+        if (!file.seekSet(block) || file.read(buffer, size) != static_cast<int>(size)) {
+          readFailed = true;
+          return false;
+        }
+        start = block;
+      }
+      const size_t count = std::min<size_t>(len - copied, WINDOW_SIZE - (at - start));
+      memcpy(out + copied, buffer + (at - start), count);
+      copied += count;
+    }
+    return true;
+  }
   if (!file.seekSet(offset) || file.read(dst, len) != static_cast<int>(len)) {
     readFailed = true;
     return false;
@@ -244,7 +342,7 @@ bool LibraryIndexFile::readSourceAuthor(const ClixRecord& record, std::string& o
 
 bool LibraryIndexFile::readSeries(const ClixRecord& record, std::string& series, int32_t& number) {
   number = CLIX_NO_SERIES_NUMBER;
-  if (!readBlobField(record, 3, series) || series.empty()) return false;
+  if (!readSeriesName(record, series)) return false;
   std::string bytes;
   if (readBlobField(record, 4, bytes) && bytes.size() == sizeof(number)) memcpy(&number, bytes.data(), sizeof(number));
   return true;
@@ -283,12 +381,11 @@ bool LibraryIndexFile::readPath(const ClixRecord& record, std::string& out) {
   out.clear();
   if (!opened || record.folderId >= head.folderCount) return false;
 
-  // Folder records are variable length, so reaching folder n means walking the
-  // n preceding length bytes. At one seek per folder this is only done when a
-  // book is opened or its details are shown, never while paging.
   uint32_t offset = head.folderStart;
+  if (cached())
+    memcpy(&offset, snapshot.bytes.get() + head.selfSize + record.folderId * sizeof(offset), sizeof(offset));
   const uint32_t folderEnd = head.folderStart + head.folderLen;
-  for (uint16_t i = 0; i <= record.folderId; i++) {
+  for (uint16_t i = cached() ? record.folderId : 0; i <= record.folderId; i++) {
     if (offset >= folderEnd) return false;
     uint8_t pathLen = 0;
     if (!readAt(offset, &pathLen, sizeof(pathLen)) || pathLen == 0) return false;

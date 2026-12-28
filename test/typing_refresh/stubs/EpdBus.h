@@ -24,18 +24,19 @@ struct FakePanel {
   bool overdriven = false;
   // Instead of moving ink, note everything each refresh depends on.
   bool recordsOnly = false;
-  std::vector<uint64_t> seen;
+  std::vector<std::vector<uint8_t>> seen;
 
   uint8_t command = 0;
   size_t position = 0;
 
-  void reset(const bool isUc8279, const bool copies) {
+  void reset(const bool isUc8279, const bool copies, const bool recordOnly = false) {
     *this = FakePanel{};
     uc8279 = isUc8279;
     copiesNewToOld = copies;
     oldPlane.assign(GATES * WIDTH_BYTES, 0x5A);
     newPlane.assign(GATES * WIDTH_BYTES, 0xA5);
-    ink.assign(GATES * WIDTH_BYTES * 8, 9);
+    recordsOnly = recordOnly;
+    if (!recordsOnly) ink.assign(GATES * WIDTH_BYTES * 8, 9);
     const uint8_t whole[] = {0, 0, 0x03, 0x1F, 0, 0, 0x02, 0x57, 1};
     memcpy(registers[0x90], whole, sizeof(whole));
   }
@@ -64,9 +65,15 @@ struct FakePanel {
     const int right = partial ? windowAt(2) / 8 : WIDTH_BYTES - 1;
     const int top = partial ? windowAt(4) : 0;
     const int bottom = partial ? windowAt(6) : GATES - 1;
-    assert(right > left && right < WIDTH_BYTES && bottom < GATES);
+    assert(right > left && right < WIDTH_BYTES && top <= bottom && bottom < GATES);
     const int width = right - left + 1;
     auto& plane = command == 0x10 ? oldPlane : newPlane;
+    if (width == WIDTH_BYTES) {
+      assert(position + count <= static_cast<size_t>(bottom - top + 1) * WIDTH_BYTES);
+      memcpy(plane.data() + top * WIDTH_BYTES + position, bytes, count);
+      position += count;
+      return;
+    }
     for (size_t i = 0; i < count; i++, position++) {
       const int gate = top + static_cast<int>(position) / width;
       assert(gate <= bottom);
@@ -127,17 +134,16 @@ struct FakePanel {
   }
 
   void record() {
-    uint64_t hash = 14695981039346656037u;
-    const auto mix = [&hash](const uint8_t* p, const size_t n) {
-      for (size_t i = 0; i < n; i++) hash = (hash ^ p[i]) * 1099511628211u;
-    };
-    mix(oldPlane.data(), oldPlane.size());
-    mix(newPlane.data(), newPlane.size());
+    auto& bytes = seen.emplace_back();
+    bytes.reserve(oldPlane.size() + newPlane.size() + 1024);
+    const auto append = [&](const uint8_t* p, const size_t n) { bytes.insert(bytes.end(), p, p + n); };
+    append(oldPlane.data(), oldPlane.size());
+    append(newPlane.data(), newPlane.size());
     for (const int c : {0x00, 0x01, 0x03, 0x20, 0x21, 0x22, 0x23, 0x24, 0x2A, 0x30, 0x50, 0x82, 0xE0, 0xE1, 0xE5}) {
-      mix(registers[c], sizeof(registers[c]));
+      append(registers[c], sizeof(registers[c]));
     }
-    if (partial) mix(registers[0x90], 9);
-    seen.push_back(hash * 2 + partial);
+    if (partial) append(registers[0x90], 9);
+    bytes.push_back(partial);
     if (copiesNewToOld) oldPlane = newPlane;
   }
 

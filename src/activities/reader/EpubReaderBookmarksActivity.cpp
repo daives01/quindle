@@ -35,24 +35,25 @@ void EpubReaderBookmarksActivity::onEnter() {
 
   BookmarkFile::load(epubPath, bookmarks);  // clears `bookmarks` first; a missing file leaves it empty
   LOG_DBG("EPB", "Loaded %d bookmarks for book: %s", static_cast<int>(bookmarks.size()), epubPath.c_str());
-  rebuildBookmarkRowItems();
+  windowStart = -1;
 }
 
-// Derives bookmarkSubtitles/bookmarkRowItems from `bookmarks`. Called
-// whenever `bookmarks` changes (onEnter() load, post-delete) so buildScreen()
-// reuses the cached rows on every repaint instead of re-composing a
-// percentage/chapter/TOC-title subtitle string per bookmark each time.
-void EpubReaderBookmarksActivity::rebuildBookmarkRowItems() {
+void EpubReaderBookmarksActivity::refreshBookmarkRows(const int start, const int count) {
+  if (windowStart == start && static_cast<int>(bookmarkRowItems.size()) == count) return;
+  windowStart = start;
   bookmarkSubtitles.clear();
   bookmarkRowItems.clear();
-  if (!epub) {
-    return;
-  }
-  bookmarkSubtitles.reserve(bookmarks.size());
-  bookmarkRowItems.reserve(bookmarks.size());
-  for (const auto& bookmark : bookmarks) {
-    const auto tocIndex = epub->getTocIndexForSpineIndex(bookmark.computedSpineIndex);
-    const auto tocTitle = (tocIndex >= 0) ? epub->getTocItem(tocIndex).title : tr(STR_UNNAMED);
+  bookmarkSubtitles.reserve(count);
+  bookmarkRowItems.reserve(count);
+  int lastSpine = -1;
+  std::string tocTitle;
+  for (int index = start; index < start + count; ++index) {
+    const auto& bookmark = bookmarks[index];
+    if (lastSpine != bookmark.computedSpineIndex) {
+      lastSpine = bookmark.computedSpineIndex;
+      const auto tocIndex = epub->getTocIndexForSpineIndex(lastSpine);
+      tocTitle = tocIndex >= 0 ? epub->getTocItem(tocIndex).title : tr(STR_UNNAMED);
+    }
     std::string subtitle = std::to_string((int)(std::clamp(bookmark.percentage, 0.0f, 1.0f) * 100.0f + 0.5f)) + "% - ";
     if (bookmark.computedChapterPageCount > 0) {
       subtitle += std::to_string(bookmark.computedChapterProgress + 1) + "/" +
@@ -65,7 +66,7 @@ void EpubReaderBookmarksActivity::rebuildBookmarkRowItems() {
     item.label = bookmark.name.empty() ? bookmark.summary.c_str() : bookmark.name.c_str();
     item.subtitle = bookmarkSubtitles.back().c_str();
     item.icon = listIconFor(UIIcon::Bookmark, 32);  // subtitle rows carry the larger icon
-    item.actionValue = static_cast<int16_t>(bookmarkRowItems.size());
+    item.actionValue = static_cast<int16_t>(index);
     bookmarkRowItems.push_back(item);
   }
 }
@@ -170,12 +171,13 @@ void EpubReaderBookmarksActivity::startRename() {
     // The name is synced, so the bookmark must be uploaded again.
     const bool previousSynced = bookmarks[renameIndex].synced;
     bookmarks[renameIndex].synced = false;
-    rebuildBookmarkRowItems();
+    windowStart = -1;
     if (!BookmarkFile::save(epubPath, bookmarks)) {
       LOG_ERR("EPB", "Failed to save bookmarks after rename");
       bookmarks[renameIndex].name = std::move(previousName);
       bookmarks[renameIndex].synced = previousSynced;
-      rebuildBookmarkRowItems();
+      windowStart = -1;
+      showSaveError();
     }
     requestUpdate();
   });
@@ -221,14 +223,21 @@ void EpubReaderBookmarksActivity::swipeDelete(const int index) {
 }
 #endif
 
+void EpubReaderBookmarksActivity::showSaveError() {
+  const char* options[] = {tr(STR_OK_BUTTON)};
+  confirmPopup.showMessage("", tr(STR_CARD_WRITE_ERROR), options, 1, 0, [](int) {});
+}
+
 void EpubReaderBookmarksActivity::deleteSelectedBookmark() {
+  BookmarkEntry deleted = bookmarks[nav.selected];
   bookmarks.erase(bookmarks.begin() + nav.selected);
-  // Deleting shifts every later bookmark's index, so the cached subtitles and
-  // actionValues must be re-derived, not just trimmed — and before the SD
-  // save, so the render task never sees rows aliasing the erased storage.
-  rebuildBookmarkRowItems();
+  windowStart = -1;
   if (!BookmarkFile::save(epubPath, bookmarks)) {
     LOG_ERR("EPB", "Failed to save bookmarks after delete");
+    bookmarks.insert(bookmarks.begin() + nav.selected, std::move(deleted));
+    windowStart = -1;
+    showSaveError();
+    return;
   }
 
   // Move selector up if we deleted the last item
@@ -271,15 +280,18 @@ void EpubReaderBookmarksActivity::buildScreen(UiScreen& screen) {
                      tr(STR_HOLD_OPEN_FOR_ACTIONS));
   }
 
-  // bookmarkSubtitles/bookmarkRowItems are built once whenever `bookmarks`
-  // changes (see rebuildBookmarkRowItems()) and reused here on every repaint.
   fui::ListProps props;
-  props.items = bookmarkRowItems.data();
-  props.count = static_cast<uint16_t>(bookmarkRowItems.size());
+  props.count = static_cast<uint16_t>(listCount());
   props.action = ACTION_ROW;
   // Tap opens; long-press shows bookmark actions (physical buttons stay in loop()).
   props.inputMask = fui::InputTouch | fui::InputLongPress;
   syncListViewport(screen, props);
+  // Include the clipped trailing row without fetching chapter titles for the rest of the book.
+  const int count = std::min(listCount() - props.topIndex, nav.visibleRows + 1);
+  refreshBookmarkRows(props.topIndex, count);
+  props.items = bookmarkRowItems.data();
+  props.itemsWindowFirst = props.topIndex;
+  props.itemsWindowCount = static_cast<uint16_t>(count);
 #if FREEINK_CAP_TOUCH
   configureSwipeDelete(screen, props);
 #endif

@@ -303,7 +303,7 @@ std::string cleanPersonName(const std::string_view author) {
   return collapsed;
 }
 
-std::string authorKey(const std::string_view author) {
+std::string authorIdentity(const std::string_view author) {
   // The same cleanup the display name gets: bracketed spans dropped
   // ("George Sand [Sand, George]") and everything after a multi-author
   // separator cut. cleanPersonName also turns "Austen, Jane" round, which makes
@@ -329,6 +329,11 @@ std::string authorKey(const std::string_view author) {
     if (!key.empty()) key.push_back(' ');
     key.append(tokens[i]);
   }
+  return key;
+}
+
+std::string authorKey(const std::string_view author) {
+  auto key = authorIdentity(author);
   // Truncate on bytes, not on a token boundary. Sorting puts a short forename
   // first, so a whole-token cut would reduce "Wollstonecraft, Mary" to the key
   // "alex" and merge every Alex in the library; the byte cut keeps

@@ -1,6 +1,6 @@
 add_executable(OtShaperTest
   OtShaperTest.cpp
-  ${OT_SHAPER_SOURCES}
+  $<TARGET_OBJECTS:test_shaper>
 )
 target_include_directories(OtShaperTest PRIVATE ${OT_SHAPER_INCLUDE_DIR})
 target_compile_definitions(OtShaperTest PRIVATE SHAPING_FIXTURE_DIR="${REPO_ROOT}/test/complex_shaper/data")
@@ -14,6 +14,6 @@ add_test(NAME OtSyllableMachineStateOrder
 # Not a test: the command-line shaper compare_harfbuzz.py diffs against HarfBuzz.
 add_executable(ot_shape_cli
   OtShapeCli.cpp
-  ${OT_SHAPER_SOURCES}
+  $<TARGET_OBJECTS:test_shaper>
 )
 target_include_directories(ot_shape_cli PRIVATE ${OT_SHAPER_INCLUDE_DIR} ${REPO_ROOT}/lib/Utf8)

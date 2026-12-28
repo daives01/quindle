@@ -65,6 +65,7 @@ class AccountStore {
 
   bool saveCheckpoint(const Checkpoint& checkpoint);
   bool saveCredential(const Account& account);
+  bool saveCaches() const;
 
   static bool parseCredential(const std::string& text, Account& account);
   static std::string formatCredential(const Account& account);

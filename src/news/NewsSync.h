@@ -8,6 +8,10 @@
 #include "FeedFinder.h"
 #include "NewsStore.h"
 
+namespace freeink {
+class SecureHttpClient;
+}
+
 namespace news {
 
 // Fetches feeds into the store. Needs Wi-Fi and blocks; run it off the main loop.
@@ -30,10 +34,11 @@ class Sync {
   uint32_t added() const { return addedId; }
 
  private:
-  Result load(Feed& feed, std::string* page = nullptr);
-  void downloadBooks(uint32_t feed);
+  Result load(Feed& feed, std::string* page = nullptr, freeink::SecureHttpClient* session = nullptr);
+  void downloadBooks(Feed& feed);
   int64_t now() const;
 
+  bool changed = false;
   Store& store;
   std::function<bool()> cancelled;
   std::atomic<int> current{0};

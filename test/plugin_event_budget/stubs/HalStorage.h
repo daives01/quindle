@@ -16,7 +16,13 @@ struct HalFile {
   }
   size_t write(const uint8_t* p, size_t n) { return write(reinterpret_cast<const char*>(p), n); }
   void flush() {}
-  void close() { data = nullptr; }
+  static inline bool failClose = false;
+  bool close() {
+    data = nullptr;
+    const bool ok = !failClose;
+    failClose = false;
+    return ok;
+  }
   uint64_t fileSize64() const { return data ? data->size() : 0; }
   size_t fileSize() const { return static_cast<size_t>(fileSize64()); }
   void truncate(uint64_t n) {

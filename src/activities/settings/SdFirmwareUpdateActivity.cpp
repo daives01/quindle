@@ -144,7 +144,7 @@ void SdFirmwareUpdateActivity::onConfirmationResult(const ActivityResult& result
   {
     RenderLock lock(*this);
     state = State::UPDATING;
-    writtenBytes = 0;
+    progressPercent = 0;
     lastRenderedPercent = 101;
   }
   requestUpdateAndWait();
@@ -156,8 +156,8 @@ void SdFirmwareUpdateActivity::performUpdate() {
 
   auto progressCb = +[](size_t written, size_t total, void* ctx) {
     auto* self = static_cast<SdFirmwareUpdateActivity*>(ctx);
-    self->writtenBytes = written;
-    self->firmwareSize = total;
+    const unsigned percent = static_cast<uint64_t>(written) * 100 / total;
+    if (self->progressPercent.exchange(percent) == percent) return;
     // immediate=true: wake the render task directly. We're in a tight sync
     // loop so the main loop won't drain the requestedUpdate flag for us.
     self->requestUpdate(true);
@@ -222,8 +222,7 @@ void SdFirmwareUpdateActivity::render(RenderLock&&) {
   const unsigned step = a4 ? 10 : 1;
   const bool progressOnly = state == State::UPDATING && lastRenderedPercent <= 100;
   if (state == State::UPDATING) {
-    const unsigned int pct =
-        firmwareSize > 0 ? static_cast<unsigned int>((static_cast<uint64_t>(writtenBytes) * 100) / firmwareSize) : 0;
+    const unsigned pct = progressPercent;
     if (progressOnly && pct / step == lastRenderedPercent / step) return;
     lastRenderedPercent = pct;
   }

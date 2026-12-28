@@ -41,6 +41,12 @@ class PersistableStoreBase {
 
   bool resaveRequested = false;
 
+  // A failed startup read can leave defaults in memory even when the card holds a good file.
+  mutable bool loadedOrSaved = false;
+  // Moves a damaged file to path.bad so saving can resume. False if the card could not be
+  // read, or the file turns out to be good after all.
+  static bool setAsideUnread(const char* path);
+
  public:
   // Public so non-store JSON files (e.g. per-book bookmarks) can reuse them
   // instead of instantiating serializeJson/deserializeJson in their own TU —
@@ -102,11 +108,24 @@ class PersistableStore : public PersistableStoreBase {
 
   bool saveToFile() const {
     std::lock_guard<std::mutex> lock(storeMutex);
-    JsonDocument doc;
-    static_cast<const T*>(this)->toJson(doc);
-    return writeDocToFile(T::getFilePath(), doc);
+    return saveLocked();
   }
 
+ protected:
+  // Call with storeMutex held when an edit must be rolled back on write failure.
+  bool saveLocked() const {
+    if (!loadedOrSaved && !setAsideUnread(T::getFilePath())) {
+      LOG_ERR("PERSIST", "Refusing to overwrite unread %s", T::getFilePath());
+      return false;
+    }
+    JsonDocument doc;
+    static_cast<const T*>(this)->toJson(doc);
+    if (!writeDocToFile(T::getFilePath(), doc)) return false;
+    loadedOrSaved = true;
+    return true;
+  }
+
+ public:
   bool loadFromFile() {
     bool ok;
     bool doResave;
@@ -114,10 +133,12 @@ class PersistableStore : public PersistableStoreBase {
       std::lock_guard<std::mutex> lock(storeMutex);
       resaveRequested = false;
       JsonDocument doc;
+      loadedOrSaved = false;
       if (!readDocFromFile(T::getFilePath(), doc)) {
         return false;
       }
       ok = static_cast<T*>(this)->fromJson(doc.as<JsonVariantConst>());
+      loadedOrSaved = true;
       // Read the flag under the lock that guards the fromJson() that set it.
       doResave = resaveRequested;
       resaveRequested = false;

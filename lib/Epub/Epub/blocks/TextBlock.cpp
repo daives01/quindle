@@ -530,7 +530,8 @@ bool TextBlock::serialize(serialization::BufferedFileWriter& file) const {
   // per-word arrays and the text blob.
   serialization::writePod(file, numWords);
   serialization::writePod(file,
-                          static_cast<uint8_t>((focusPresent ? FLAG_FOCUS : 0) | (displayPresent ? FLAG_DISPLAY : 0)));
+                          static_cast<uint8_t>((focusPresent ? FLAG_FOCUS : 0) | (displayPresent ? FLAG_DISPLAY : 0) |
+                                               (rubyTexts.empty() ? 0 : FLAG_RUBY)));
   serialization::writePod(file, textBytes);
   serialization::writePod(file, paragraphStartWord);
   if (displayPresent) {
@@ -544,12 +545,13 @@ bool TextBlock::serialize(serialization::BufferedFileWriter& file) const {
     }
   }
 
-  // Ruby text data
-  for (size_t i = 0; i < numWords; i++) {
-    if (i < rubyTexts.size())
-      serialization::writeString(file, rubyTexts[i]);
-    else
-      serialization::writePod(file, uint32_t{0});
+  if (!rubyTexts.empty()) {
+    for (size_t i = 0; i < numWords; i++) {
+      if (i < rubyTexts.size())
+        serialization::writeString(file, rubyTexts[i]);
+      else
+        serialization::writePod(file, uint32_t{0});
+    }
   }
 
   // Style (alignment + margins/padding/indent)
@@ -595,7 +597,7 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(serialization::BufferedFileRea
   if (hasDisplay) {
     if (!serialization::readFields(file, displayBytes)) return nullptr;
   }
-  if ((flags & ~(FLAG_FOCUS | FLAG_DISPLAY)) != 0 || (hasDisplay && wc == 0)) {
+  if ((flags & ~(FLAG_FOCUS | FLAG_DISPLAY | FLAG_RUBY)) != 0 || ((hasDisplay || (flags & FLAG_RUBY)) && wc == 0)) {
     LOG_ERR("TXB", "Deserialization failed: bad flags 0x%02X", flags);
     return nullptr;
   }
@@ -671,24 +673,16 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(serialization::BufferedFileRea
     }
   }
 
-  // Ruby text data. Ruby is a CJK feature, so for nearly every book every entry here
-  // is the empty string. Materializing the vector regardless costs wordCount * 24 bytes
-  // (sizeof(std::string)) plus a heap block per line, held for as long as the page is
-  // resident -- several KB of DRAM on a full page, none of it ever read. An empty
-  // rubyTexts is already the "no ruby" representation: hasRuby() reports false and every
-  // other reader is guarded by `i < rubyTexts.size()`, so allocate lazily and only once a
-  // non-empty annotation actually shows up.
-  //
-  // `scratch` is reused across words: tryReadString() resizes it to the incoming length and
-  // overwrites every byte, so a moved-from value carries nothing into the next iteration.
-  std::string scratch;
-  for (uint16_t i = 0; i < wc; i++) {
-    if (!serialization::tryReadString(file, scratch, UINT16_MAX)) return nullptr;
-    if (scratch.empty()) continue;
-    if (block->rubyTexts.empty()) {
-      block->rubyTexts.resize(wc);
+  if (flags & FLAG_RUBY) {
+    std::string scratch;
+    for (uint16_t i = 0; i < wc; i++) {
+      if (!serialization::tryReadString(file, scratch, UINT16_MAX)) return nullptr;
+      if (scratch.empty()) continue;
+      if (block->rubyTexts.empty()) {
+        block->rubyTexts.resize(wc);
+      }
+      block->rubyTexts[i] = std::move(scratch);
     }
-    block->rubyTexts[i] = std::move(scratch);
   }
 
   // Style (alignment + margins/padding/indent)

@@ -1,11 +1,12 @@
 #pragma once
+#include <HalMemory.h>
 #include <HalStorage.h>
 
 #include <deque>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 
 class ZipFile {
  public:
@@ -44,7 +45,22 @@ class ZipFile {
   const std::string& filePath;
   HalFile file;
   ZipDetails zipDetails{};
-  std::unordered_map<std::string, FileStatSlim> fileStatSlimCache;
+  struct Directory {
+    struct Entry {
+      std::string_view name;
+      FileStatSlim stat;
+      uint32_t crc;
+    };
+    HalMemory::PsramBuffer data;
+    Entry* entries = nullptr;
+    uint16_t* order = nullptr;
+    size_t count = 0;
+    size_t fileSize = 0;
+    uint32_t endOfData = 0;
+  };
+  std::unique_ptr<Directory> ownedDirectory;
+  const Directory* directory = nullptr;
+  ZipFile(const std::string& path, const Directory* index) : filePath(path), directory(index) {}
 
   // Cursor for sequential central-dir scanning optimization
   uint32_t lastCentralDirPos = 0;
@@ -71,6 +87,8 @@ class ZipFile {
   bool open();
   bool close();
   bool loadAllFileStatSlims();
+  // A separate file cursor borrowing this book's immutable directory.
+  ZipFile reader() const { return ZipFile(filePath, directory); }
   // Start the next lookup at the first archive member, as a fresh open does.
   void restartMemberSearch() {
     lastCentralDirPosValid = false;
@@ -91,19 +109,11 @@ class ZipFile {
 
   template <typename F>
   bool enumerateFilePaths(F&& callback) {
-    if (!fileStatSlimCache.empty()) {
-      for (const auto& entry : fileStatSlimCache) {
-        callback(std::string_view{entry.first});
-      }
-      return true;
-    }
-
     return enumerateFileEntries([&callback](std::string_view path, uint32_t, uint32_t) { callback(path); });
   }
 
   // Callback receives (path, crc32, compressedSize) for each central-directory
-  // entry. Always scans the central directory: the slim-stat cache does not
-  // hold CRCs.
+  // entry in archive order.
   template <typename F>
   bool enumerateFileEntries(F&& callback) {
     return scanDirectory([&callback](std::string_view path, const FileStatSlim& stat, uint32_t crc) {

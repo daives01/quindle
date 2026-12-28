@@ -1,6 +1,7 @@
 """Run with python3 test/test_selection_buttons.py (requires a host C++ compiler)."""
 
 from pathlib import Path
+from host_sources import emit_sources
 import subprocess
 import tempfile
 
@@ -117,9 +118,14 @@ popup_harness = r"""
 #include <cstddef>
 #include <functional>
 #include <vector>
-struct RenderLock { ~RenderLock() {} };
+struct RenderLock {
+  enum class Mode { Try, Blocking };
+  explicit RenderLock(Mode) {}
+  bool ownsLock() const { return true; }
+};
 struct Input { bool touch = false, back = false, confirm = false, outsideTap = false;
   bool hasTouch() const { return touch; }
+  bool isScreenTouchHeld(int&, int&) const { return false; }
 };
 struct Popup {
   bool active = true;
@@ -137,6 +143,8 @@ struct Popup {
   }
 };
 struct ClipSelectionActivity {
+  bool initialTouchHeld = false, touchDragSelecting = false;
+  int dragX = -1, dragY = 0;
   size_t wordCount = 0;  // extractWords() could not allocate its array.
   Popup actionPopup;
   Input mappedInput;
@@ -190,6 +198,7 @@ int main() {
   assert(usable.cancellations == 0);
 }
 """
+emit_sources({"test.cpp": harness, "popup.cpp": popup_harness})
 with tempfile.TemporaryDirectory() as directory:
     cpp = Path(directory) / "selection.cpp"
     executable = Path(directory) / "selection"

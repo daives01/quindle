@@ -8,10 +8,6 @@ if(NOT OpenSSL_FOUND)
   return()
 endif()
 
-FetchContent_Declare(arduinojson GIT_REPOSITORY https://github.com/bblanchon/ArduinoJson.git GIT_TAG v7.4.2
-                     SOURCE_SUBDIR no-build)
-FetchContent_MakeAvailable(arduinojson)
-
 add_library(libby_expat STATIC
   ${REPO_ROOT}/lib/expat/xmlparse.c
   ${REPO_ROOT}/lib/expat/xmlrole.c
@@ -33,7 +29,7 @@ add_executable(LibbyTest
   ${REPO_ROOT}/src/libby/AdeptClient.cpp
   ${REPO_ROOT}/src/libby/Shelf.cpp
   ${REPO_ROOT}/src/util/StringUtils.cpp
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
+  $<TARGET_OBJECTS:test_utf8>
 )
 target_include_directories(LibbyTest PRIVATE
   ${REPO_ROOT}/src

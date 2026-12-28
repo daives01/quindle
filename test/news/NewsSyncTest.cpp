@@ -8,11 +8,16 @@
 #include <cstdlib>
 
 #include "network/HttpDownloader.h"
+#include "network/TransferBuffer.h"
 #include "news/NewsSync.h"
 
 namespace {
-std::string feedXml;
+std::string feedXml, etag, modified;
+std::vector<HttpDownloader::Header> headers;
+int status = 200;
 bool hasPsram = true;
+bool downloadStarted = false;
+bool failDownload = false;
 
 size_t articleFiles(const auto& files) {
   return std::count_if(files.begin(), files.end(), [](const auto& file) { return file.first.ends_with(".epub"); });
@@ -27,12 +32,113 @@ class NewsSync : public testing::Test {
     fake::reset();
     fake::chipNow = 1798379462;
     hasPsram = true;
+    downloadStarted = false;
+    failDownload = false;
     feedXml.clear();
+    status = 200;
+    etag.clear();
+    modified.clear();
     store.load();
     store.feeds.push_back({1, "Feed", "https://example.org/feed", false, {}});
     ASSERT_TRUE(store.save());
   }
 };
+
+TEST_F(NewsSync, UnchangedFeedKeepsSeenIdsAndRetriesPendingBooks) {
+  feedXml = "<rss><channel><item><guid>old</guid><title>Kept</title></item></channel></rss>";
+  etag = "W/\"one\"";
+  modified = "Sun, 27 Dec 2026 00:00:00 GMT";
+  ASSERT_EQ(sync.refresh(), news::Sync::Result::Ok);
+  store.load();
+  const auto seen = store.feeds.front().seen;
+  ASSERT_FALSE(seen.empty());
+  store.articles.push_back({42, 1, 123, "Book", "https://example.org/book.epub"});
+  status = 304;
+  ASSERT_EQ(sync.refresh(), news::Sync::Result::Ok);
+  ASSERT_EQ(headers.size(), 1u);
+  EXPECT_EQ(headers.front(), HttpDownloader::Header("If-None-Match", etag));
+  EXPECT_EQ(store.feeds.front().seen, seen);
+  EXPECT_TRUE(Storage.exists(store.article(42)->path().c_str()));
+  status = 200;
+  etag.clear();
+  ASSERT_EQ(sync.refresh(), news::Sync::Result::Ok);
+  feedXml = "<rss><channel><item><guid>new</guid></item>";
+  etag = "partial";
+  sync.refresh();
+  ASSERT_EQ(headers.size(), 1u);
+  EXPECT_EQ(headers.front(), HttpDownloader::Header("If-Modified-Since", modified));
+  EXPECT_TRUE(store.feeds.front().etag.empty());
+}
+
+TEST_F(NewsSync, UnchangedRefreshSkipsIndexUntilValidatorChanges) {
+  feedXml = "<rss><channel><item><guid>old</guid><title>Kept</title></item></channel></rss>";
+  etag = "one";
+  ASSERT_EQ(sync.refresh(), news::Sync::Result::Ok);
+  fake::failWritePath = "/.crosspoint/news/news.json";
+  status = 304;
+  EXPECT_EQ(sync.refresh(), news::Sync::Result::Ok);
+  status = 200;
+  EXPECT_EQ(sync.refresh(), news::Sync::Result::Ok);
+  etag = "two";
+  EXPECT_EQ(sync.refresh(), news::Sync::Result::Card);
+  EXPECT_EQ(store.feeds.front().etag, "one");
+}
+
+TEST_F(NewsSync, CancelPendingBookBeforeFirstChunk) {
+  store.feeds.front().etag = "unchanged";
+  store.articles.push_back({42, 1, 123, "Book", "https://example.org/book.epub"});
+  status = 304;
+  news::Sync cancellable(store, [] { return downloadStarted; });
+  EXPECT_EQ(cancellable.refresh(), news::Sync::Result::Cancelled);
+  EXPECT_FALSE(Storage.exists(store.article(42)->path().c_str()));
+  EXPECT_FALSE(store.article(42)->epubUrl.empty());
+}
+
+TEST_F(NewsSync, FailedAttachmentMarksFeedUntilRetrySucceeds) {
+  feedXml =
+      R"(<rss><channel><item><guid>book</guid><enclosure url="https://example.org/book.epub"/></item></channel></rss>)";
+  etag = "one";
+  failDownload = true;
+  ASSERT_EQ(sync.refresh(), news::Sync::Result::Ok);
+  store.load();
+  EXPECT_TRUE(store.feeds.front().failed);
+  EXPECT_EQ(store.unread(1), 0);
+
+  status = 304;
+  failDownload = false;
+  ASSERT_EQ(sync.refresh(), news::Sync::Result::Ok);
+  store.load();
+  EXPECT_FALSE(store.feeds.front().failed);
+  EXPECT_EQ(store.unread(1), 1);
+}
+
+TEST_F(NewsSync, TransferBufferBatchesAndReportsFinalShortWrite) {
+  HalFile file;
+  ASSERT_TRUE(Storage.openFileForWrite("", "/stage", file));
+  TransferBuffer buffer;
+  uint8_t chunk[2048] = {};
+  for (int i = 0; i < 9; ++i) ASSERT_TRUE(buffer.write(file, chunk, sizeof(chunk)));
+  EXPECT_EQ(fake::writesByPath["/stage"], 1);
+  fake::shortWrite = 0;
+  EXPECT_FALSE(buffer.close(file));
+  EXPECT_FALSE(file);
+}
+
+TEST_F(NewsSync, RewindDiscardsBufferedPrefixEvenWithoutPsram) {
+  HalFile file;
+  TransferBuffer buffer;
+  const uint8_t old[] = {1, 2};
+  const uint8_t fresh[] = {3, 4};
+  ASSERT_TRUE(Storage.openFileForWrite("", "/stage", file));
+  ASSERT_TRUE(buffer.write(file, old, sizeof(old)));
+  buffer = {};
+  ASSERT_TRUE(file.close());
+  hasPsram = false;
+  ASSERT_TRUE(Storage.openFileForWrite("", "/stage", file));
+  ASSERT_TRUE(buffer.write(file, fresh, sizeof(fresh)));
+  EXPECT_EQ(fake::files.at("/stage")->bytes, (std::vector<uint8_t>{3, 4}));
+  EXPECT_TRUE(buffer.close(file));
+}
 
 TEST_F(NewsSync, FailedIndexSaveRollsBackArticlesAndDownloads) {
   feedXml = "<rss><channel><item><guid>old</guid><title>Kept</title></item></channel></rss>";
@@ -145,15 +251,23 @@ HalMemory::PsramBuffer HalMemory::allocatePsram(const size_t size) {
 
 void HalMemory::PsramDeleter::operator()(uint8_t* data) const { std::free(data); }
 
-bool HttpDownloader::fetchUrl(const std::string&, const DataCallback& onData, const FetchOptions&) {
+bool HttpDownloader::fetchUrl(const std::string&, const DataCallback& onData, const FetchOptions& options) {
+  headers = options.headers;
+  if (status == 304) return false;
+  *options.etagOut = etag;
+  *options.lastModifiedOut = modified;
   return onData(reinterpret_cast<const uint8_t*>(feedXml.data()), feedXml.size());
 }
 
-int HttpDownloader::lastStatus() { return 200; }
+int HttpDownloader::lastStatus() { return status; }
 
 HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string&, const std::string& path,
-                                                             ProgressCallback, const bool*, const std::string&,
-                                                             const std::string&, const std::vector<Header>&, bool) {
+                                                             ProgressCallback, const std::function<bool()>& cancelled,
+                                                             const std::string&, const std::string&,
+                                                             const std::vector<Header>&, bool) {
+  downloadStarted = true;
+  if (cancelled && cancelled()) return ABORTED;
+  if (failDownload) return HTTP_ERROR;
   fake::add(path, "download");
   return OK;
 }

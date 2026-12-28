@@ -51,7 +51,6 @@
 #include "LcpPassphraseStore.h"
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
-#include "OpdsTokenStore.h"
 #include "OtaHealth.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
@@ -398,9 +397,12 @@ static std::vector<WifiCredential> pickSleepNetworks() {
   }
   const std::string last = WIFI_STORE.getLastConnectedSsid();
   std::vector<std::pair<int32_t, WifiCredential>> inRange;
-  const int16_t found = WiFi.scanNetworks();
+  const int16_t found = WiFi.scanNetworks(/*async=*/false, /*show_hidden=*/true);
+  bool hiddenNearby = false;
   for (int16_t i = 0; i < found; i++) {
-    auto cred = WIFI_STORE.findCredential(WiFi.SSID(i).c_str());
+    const std::string ssid = WiFi.SSID(i).c_str();
+    if (ssid.empty()) hiddenNearby = true;
+    auto cred = WIFI_STORE.findCredential(ssid);
     if (!cred) continue;
     // A network can be listed once per access point; keep its strongest entry.
     const int32_t rssi = cred->ssid == last ? INT32_MAX : WiFi.RSSI(i);
@@ -413,6 +415,11 @@ static std::vector<WifiCredential> pickSleepNetworks() {
     }
   }
   WiFi.scanDelete();
+  // A hidden network never shows its name: it may be the last-used one.
+  if (hiddenNearby &&
+      std::none_of(inRange.begin(), inRange.end(), [&](const auto& n) { return n.second.ssid == last; })) {
+    if (auto cred = WIFI_STORE.findCredential(last)) inRange.emplace_back(INT32_MIN + 1, std::move(*cred));
+  }
   for (size_t i = 0; i < inRange.size() && i < 2; i++) {
     const auto best = std::max_element(inRange.begin(), inRange.end(),
                                        [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -621,6 +628,15 @@ static bool holdSleepWhileUsbPowered() {
 }
 #endif
 
+// A card that will not take its last writes, or is gone, must not keep the reader awake.
+static void shutdownStorage() {
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    if (attempt) delay(100);
+    if (Storage.prepareForDeepSleep()) return;
+  }
+  LOG_ERR("SLP", "Card sync failed");
+}
+
 // Enter deep sleep mode
 void enterDeepSleep(bool fromTimeout = false) {
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
@@ -677,7 +693,7 @@ void enterDeepSleep(bool fromTimeout = false) {
 
   halTiltSensor.deepSleep();
   display.deepSleep();
-  Storage.prepareForDeepSleep();
+  shutdownStorage();
   LOG_DBG("MAIN", "Entering deep sleep");
 
   wakeForMorning();
@@ -748,21 +764,23 @@ static void morningUpdateAndSleep() {
     if (calendarscreen::draw(renderer)) renderer.displayBuffer(HalDisplay::HALF_REFRESH);
   }
   updateCalendarWeather();
+  bool powerPressed = false;  // stopping takes a moment, and the button may be up again by then
   if (SETTINGS.overnightRefresh && joinWifiForSleep(false)) {
     const unsigned long started = millis();
-    overnight::refresh([started] {
+    overnight::refresh([started, &powerPressed] {
       gpio.update();
-      return mappedInputManager.isPowerHeld() || millis() - started > REFRESH_MS;
+      powerPressed |= mappedInputManager.isPowerHeld();
+      return powerPressed || millis() - started > REFRESH_MS;
     });
   }
   turnWifiOff();
   trustedtime::note();
 
   gpio.update();
-  if (mappedInputManager.isPowerHeld()) ESP.restart();
+  if (powerPressed || mappedInputManager.isPowerHeld()) ESP.restart();
   halTiltSensor.deepSleep();
   if (drawsCalendar) display.deepSleep();
-  Storage.prepareForDeepSleep();
+  shutdownStorage();
   wakeForMorning();
   powerManager.startDeepSleep(gpio);
 }
@@ -876,13 +894,8 @@ void setup() {
   timezones::applyToClock();
   RECENT_BOOKS.loadFromFile();
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
-  KOREADER_STORE.loadFromFile();
-  OPDS_STORE.loadFromFile();
-  OPDS_TOKENS.loadFromFile();
-  LCP_PASSPHRASES.loadFromFile();
   UITheme::getInstance().reload();
   ButtonNavigator::setMappedInputManager(mappedInputManager);
-  pluginevents::refreshSubscriptions();
   // Seed the system clock from the battery-backed RTC: on RTC boards it is the
   // only real clock across power-off, and time() is what plugin event
   // timestamps, TLS and file dates read. Placed before trustedtime::init(),
@@ -911,7 +924,7 @@ void setup() {
       if (!wakeHoldVerified && SETTINGS.shortPwrBtn != CrossPointSettings::SHORT_PWRBTN::SLEEP &&
           !(FREEINK_DEVICE_PICCO && gpio.isUsbConnected())) {
         LOG_DBG("MAIN", "Power-button wake not held for %lu ms, sleeping", WAKE_HOLD_MS);
-        Storage.prepareForDeepSleep();
+        shutdownStorage();
         wakeForMorning();
         powerManager.startDeepSleep(gpio);
       }
@@ -932,7 +945,7 @@ void setup() {
       // loop (or sleep right after a flash).
       break;
 #else
-      Storage.prepareForDeepSleep();
+      shutdownStorage();
       powerManager.startDeepSleep(gpio);
       break;
 #endif
@@ -1011,6 +1024,11 @@ void setup() {
 #endif
       break;
   }
+
+  KOREADER_STORE.loadFromFile();
+  OPDS_STORE.loadFromFile();
+  LCP_PASSPHRASES.loadFromFile();
+  pluginevents::refreshSubscriptions();
 
   // Output polarity is resolved per render by ActivityManager (night mode
   // inverts only the reading surfaces), so nothing to restore here.
@@ -1097,6 +1115,8 @@ void loop() {
 
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();
+  const bool localInput = gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity();
+  if (localInput) powerManager.setPowerSaving(false);
   otahealth::confirmOnce(storageMounted && activityManager.isForegroundPainted());
 
   // Bluetooth page turner, before the USB drive's early return: a card handed to USB stops the radio
@@ -1118,18 +1138,18 @@ void loop() {
     // USB Drive handed the raw SD card to the host. Do not run screenshots,
     // sleep, shortcuts, or normal navigation while its filesystem is detached.
     activityManager.loop();
-    if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity() || remoteActed) {
+    if (localInput || remoteActed) {
       lastInputTime = millis();
     }
     idleDisplayWhileAwake();
     if (activityManager.preventAutoSleep()) {
       powerManager.setPowerSaving(false);
-      delay(10);
+      gpio.waitForTouch(10);
     } else {
       // No host is active, so a slower loop is safe. The activity itself times
       // out the raw-storage handoff rather than entering deep sleep detached.
       powerManager.setPowerSaving(true);
-      delay(50);
+      gpio.waitForTouch(50);
     }
     return;
   }
@@ -1231,7 +1251,9 @@ void loop() {
             default:
               break;
           }
-          logSerial.print(gpio.injectTap(nx, ny, holdMs) ? "TAP_OK\n" : "TAP_ERR\n");
+          const bool accepted = gpio.injectTap(nx, ny, holdMs);
+          remoteActed |= accepted;
+          logSerial.print(accepted ? "TAP_OK\n" : "TAP_ERR\n");
         } else {
           logSerial.print("TAP_ERR\n");
         }
@@ -1290,14 +1312,13 @@ void loop() {
 
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = millis();
-  const bool userInput = gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity() ||
-                         halTiltSensor.hadActivity() || remoteActed;
+  const bool userInput = localInput || halTiltSensor.hadActivity() || remoteActed;
   if (userInput) lastInputTime = millis();
   idleDisplayWhileAwake();
   if (userInput || activityManager.preventAutoSleep() || debugWifiConnecting ||
       (debugWebServer && debugWebServer->isRunning())) {
-    lastActivityTime = millis();         // Reset inactivity timer
-    powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity
+    lastActivityTime = millis();
+    if (!localInput) powerManager.setPowerSaving(false);
   }
 
   static bool screenshotButtonsReleased = true;
@@ -1432,7 +1453,7 @@ void loop() {
     RenderLock lock(RenderLock::Mode::Try);
     if (!lock.ownsLock()) {
       // Let rendering advance without treating lock contention as idle.
-      delay(10);
+      gpio.waitForTouch(10);
       return;
     }
     skipLoopDelay = activityManager.skipLoopDelay();
@@ -1454,12 +1475,11 @@ void loop() {
       // press shorter than one 50 ms sleep could land in a single sample and be lost.
       const unsigned long idleStart = millis();
       while (millis() - idleStart < 50) {
-        delay(10);
-        if (gpio.rawInputActive() || gpio.consumeTouchEdge()) break;
+        if (gpio.waitForTouch(10) || gpio.rawInputActive()) break;
       }
     } else {
       // Short delay to prevent tight loop while still being responsive
-      delay(10);
+      gpio.waitForTouch(10);
     }
   }
 }

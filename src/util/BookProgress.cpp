@@ -10,6 +10,8 @@
 
 #include <algorithm>
 
+#include "activities/reader/ProgressFile.h"
+
 namespace {
 uint32_t readLe32(const uint8_t* p) {
   return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
@@ -21,7 +23,7 @@ int loadBookProgress(const std::string& path) {
   if (FsHelpers::hasReflowableBookExtension(path)) {
     const auto cache = Epub::findCachePath(path, "/.crosspoint");
     HalFile file;
-    if (!Storage.exists(path.c_str()) || !Storage.openFileForRead("HOME", cache + "/progress.bin", file)) return -1;
+    if (!Storage.exists(path.c_str()) || !ProgressFile::open(cache, file)) return -1;
     const auto size = file.size();
     if ((size != 4 && size != 6 && size != 10) || file.read(data, size) != static_cast<int>(size)) return -1;
     file.close();
@@ -42,8 +44,7 @@ int loadBookProgress(const std::string& path) {
       return -1;
     }
     HalFile file;
-    if (!Storage.openFileForRead("HOME", xtc->getCachePath() + "/progress.bin", file) || file.read(data, 4) != 4)
-      return -1;
+    if (!ProgressFile::open(xtc->getCachePath(), file) || file.read(data, 4) != 4) return -1;
     file.close();
     if (!xtc->load()) return -1;
     const uint32_t page = readLe32(data);

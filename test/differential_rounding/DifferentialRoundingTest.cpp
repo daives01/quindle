@@ -458,6 +458,21 @@ TEST(EpdFont, SolidSymbolsUseEmAdvanceAndKeepRealGlyphs) {
   EXPECT_EQ(font.getGlyphMetrics(0x25A0, fallback), &glyphs[1]);
 }
 
+TEST(EpdFont, MissingTypographicSpacesUseSpaceInsteadOfReplacement) {
+  const EpdGlyph glyphs[] = {{0, 0, 64, 0, 0, 0, 0}, {0, 0, 128, 0, 0, 0, 0}, {3, 4, 64, 0, 4, 1, 0}};
+  const EpdUnicodeInterval intervals[] = {{' ', ' ', 0}, {0x2003, 0x2003, 1}, {0xFFFD, 0xFFFD, 2}};
+  EpdFontData data{};
+  data.glyph = glyphs;
+  data.intervals = intervals;
+  data.intervalCount = 3;
+  const EpdFont font(&data);
+  EpdGlyph scratch;
+  EXPECT_EQ(font.getGlyph(0x2002, scratch), &glyphs[0]);
+  EXPECT_EQ(font.getGlyph(0x2003, scratch), &glyphs[1]);
+  EXPECT_EQ(font.getGlyph(0x200A, scratch), &glyphs[0]);
+  EXPECT_EQ(font.getGlyph('Z', scratch), &glyphs[2]);
+}
+
 TEST(EpdFont, SolidFallbackOverridesReplacementGlyph) {
   const EpdGlyph replacement{2, 3, 32, 0, 3, 1, 0};
   const EpdUnicodeInterval interval{0xFFFD, 0xFFFD, 0};

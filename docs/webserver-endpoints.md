@@ -20,6 +20,7 @@ the IP address shown on the device screen.
 | `GET` | `/settings` | Web settings page |
 | `GET` | `/fonts` | SD-card font manager page |
 | `GET` | `/plugins` | Plugins page (web settings of SD-card plugins) |
+| `GET` | `/news` | News feed management |
 | `GET` | `/libby` | ByteBooks ID sign-in for the Libby app |
 | `GET` | `/js/jszip.min.js` | JavaScript asset used by the file manager |
 | `GET` | `/js/epub-optimizer.js` | File manager EPUB optimizer, loaded with JSZip only when needed |
@@ -41,7 +42,8 @@ Response:
 
 ```json
 {
-  "version": "1.0.0",
+  "version": "2.1.0",
+  "displayVersion": "0.2.4",
   "firmwareFamily": "crosspoint",
   "pluginApi": 1,
   "pluginCapabilities": "catalog.lists,catalog.notices,catalog.bundle_install,catalog.version_tracking,catalog.compatibility,catalog.item_details,catalog.encoded_item_fields,catalog.list_index_mapping",
@@ -58,7 +60,8 @@ Response:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `version` | string | Firmware version |
+| `version` | string | CrossPoint compatibility version used by plugins |
+| `displayVersion` | string | Quindle version shown to the user |
 | `booksFolder` | string | Folder for new books |
 | `firmwareFamily` | string | Stable compatibility family; stock CrossPoint uses `crosspoint` |
 | `pluginApi` | number | Numeric plugin API level used for catalog compatibility |
@@ -467,6 +470,14 @@ curl -X POST \
   -d '{"index":0}' \
   http://quindle.local/api/wifi/delete
 ```
+
+## News API
+
+`GET /api/news` returns feeds and discovery choices, or a busy or error response.
+
+`POST /api/news` accepts `{"add":"URL"}`, `{"remove":123}`, or
+`{"import":[{"title":"Name","url":"URL"}]}`. The reader fetches imported
+feeds on the next refresh.
 
 ## Libby Account API
 

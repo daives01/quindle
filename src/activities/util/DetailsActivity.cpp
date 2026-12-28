@@ -225,7 +225,17 @@ void DetailsActivity::render(RenderLock&&) {
   if (coverRect.width > 0 && coverRect.height > 0) {
     if (ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(spec.coverPath)) {
       RenderConfig cfg{coverRect.x, coverRect.y, coverRect.width, coverRect.height};
-      decoder->decodeToFramebuffer(spec.coverPath, renderer, cfg);
+      ImageDimensions size;
+      if (decoder->getDimensions(spec.coverPath, size) && size.width > 0 && size.height > 0) {
+        const float scale = std::min({static_cast<float>(coverRect.width) / size.width,
+                                      static_cast<float>(coverRect.height) / size.height, 1.0f});
+        cfg.maxWidth = std::max(1, static_cast<int>(size.width * scale));
+        cfg.maxHeight = std::max(1, static_cast<int>(size.height * scale));
+        cfg.useExactDimensions = true;
+        if (decoder->decodeToFramebuffer(spec.coverPath, renderer, cfg)) {
+          renderer.preserveImagePolarity(cfg.x, cfg.y, cfg.maxWidth, cfg.maxHeight);
+        }
+      }
     }
   }
 

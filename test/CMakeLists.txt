@@ -10,6 +10,18 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 include(FetchContent)
+set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
+option(TEST_SANITIZERS "Run host tests with ASan and UBSan" OFF)
+if(TEST_SANITIZERS)
+  add_compile_options(-g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+# Most tests spend more time optimizing GoogleTest assertions than running them.
+add_compile_options($<$<CONFIG:Release>:-O0>)
+
+FetchContent_Declare(arduinojson GIT_REPOSITORY https://github.com/bblanchon/ArduinoJson.git GIT_TAG v7.4.2
+                     SOURCE_SUBDIR no-build)
+FetchContent_MakeAvailable(arduinojson)
 
 FetchContent_Declare(
   googletest
@@ -38,6 +50,22 @@ target_compile_options(crosspoint_test_common INTERFACE
   -Wextra
   -pedantic
 )
+
+add_library(test_epub_expat STATIC
+  ${REPO_ROOT}/lib/expat/xmlparse.c
+  ${REPO_ROOT}/lib/expat/xmlrole.c
+  ${REPO_ROOT}/lib/expat/xmltok.c
+)
+target_include_directories(test_epub_expat PUBLIC ${REPO_ROOT}/lib/expat)
+target_compile_definitions(test_epub_expat PUBLIC XML_GE=0 XML_CONTEXT_BYTES=0)
+
+add_library(test_utf8 OBJECT ${REPO_ROOT}/lib/Utf8/Utf8.cpp)
+target_include_directories(test_utf8 PUBLIC ${REPO_ROOT}/lib/Utf8)
+add_library(test_shaper OBJECT ${OT_SHAPER_SOURCES})
+foreach(target IN ITEMS test_utf8 test_shaper)
+  target_link_libraries(${target} PRIVATE crosspoint_test_common)
+  target_compile_options(${target} PRIVATE -O2)
+endforeach()
 
 enable_testing()
 include(GoogleTest)
@@ -119,34 +147,45 @@ add_subdirectory(plugin_picker_layout)
 add_subdirectory(protected_paths)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-add_test(NAME VectorFontIdentity COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_vector_font_identity.py)
-add_test(NAME ImageOps COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}"
+include(host.cmake)
+add_test(NAME ImageOpsConfig COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}"
   "CXX_COMPILER_ARG1=${CMAKE_CXX_COMPILER_ARG1}"
-  ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/image_ops/run_image_ops.py)
+  ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/image_ops/run_image_ops.py --config-only)
 add_test(NAME translation_spacing COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_translation_spacing.py)
-add_test(NAME TrustedTimeTimezone COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_trusted_time.py)
-add_test(NAME RemoteButtonInputIntegration COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_remote_button_input.py)
-add_test(NAME SideButtonOrientation COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_side_button_orientation.py)
 add_test(NAME confirmation_translations COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_confirmation_translations.py)
-add_test(NAME BleLearning COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ble_learning.py)
 add_subdirectory(ble_link_note_title)
 add_subdirectory(ble_chapter_build_gate)
 add_subdirectory(ble_remote_turn_gate)
 add_subdirectory(queued_turns)
 add_subdirectory(finger_tracker)
-add_test(NAME TypingRefresh COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}"
-  ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/typing_refresh/run_typing_refresh.py)
-add_test(NAME PageRefresh COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}"
-  ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/page_refresh/run_page_refresh.py)
 add_subdirectory(return_stack)
 
 add_subdirectory(${REPO_ROOT}/lib/BlePageTurner/test BlePageTurnerTests)
 
-add_test(NAME selection_buttons COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_selection_buttons.py)
-add_test(NAME button_remap_release COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_button_remap_release.py)
-add_test(NAME list_viewport COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_list_viewport.py)
-add_test(NAME clipping_highlight_planes COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_clipping_highlight_planes.py)
-add_test(NAME clipping_selection_text COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_clipping_selection_text.py)
-
-add_test(NAME recursive_dictionary COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_recursive_dictionary.py)
 add_subdirectory(libby)
+
+# Share GoogleTest across test files without force-including it in firmware sources.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.18 AND NOT CMAKE_DISABLE_PRECOMPILE_HEADERS)
+  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/pch.cpp" CONTENT "")
+  add_library(test_pch OBJECT "${CMAKE_CURRENT_BINARY_DIR}/pch.cpp")
+  target_link_libraries(test_pch PRIVATE crosspoint_test_common GTest::gtest)
+  target_precompile_headers(test_pch PRIVATE <gtest/gtest.h>)
+
+  get_property(dirs DIRECTORY PROPERTY SUBDIRECTORIES)
+  foreach(dir IN LISTS dirs)
+    get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS targets)
+      get_target_property(libs ${target} LINK_LIBRARIES)
+      get_target_property(options ${target} COMPILE_OPTIONS)
+      if("GTest::gtest_main" IN_LIST libs AND NOT "-fno-exceptions" IN_LIST options)
+        get_target_property(sources ${target} SOURCES)
+        list(FILTER sources EXCLUDE REGEX "Test[.]cpp$|^[$]<")
+        if(sources)
+          list(TRANSFORM sources PREPEND "${dir}/" REGEX "^[^/]")
+          set_source_files_properties(${sources} TARGET_DIRECTORY ${target} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        endif()
+        target_precompile_headers(${target} REUSE_FROM test_pch)
+      endif()
+    endforeach()
+  endforeach()
+endif()

@@ -8,6 +8,8 @@ target_include_directories(CssParserTest PRIVATE
   ${REPO_ROOT}/lib/Epub/Epub/css
   ${REPO_ROOT}/lib/AsciiText
   ${REPO_ROOT}/lib/Memory
+  ${REPO_ROOT}/lib/Serialization
+  ${REPO_ROOT}/test/koreader_xpath_resolver/stubs
 )
 
 target_link_libraries(CssParserTest PRIVATE

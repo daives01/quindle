@@ -111,6 +111,7 @@ std::optional<float> parseFiniteFloat(const std::string& value) {
 }  // namespace
 
 bool ContentOpfParser::setup() {
+  if (remainingSize > 4 * 1024 * 1024) return false;
   parser = XML_ParserCreate(nullptr);
   if (!parser) {
     LOG_DBG("COF", "Couldn't allocate memory for parser");
@@ -125,7 +126,7 @@ bool ContentOpfParser::setup() {
 
 ContentOpfParser::~ContentOpfParser() {
   destroyXmlParser(parser);
-  if (metadataOnly || !cache) {
+  if (metadataOnly || !cache || !usedItemFile) {
     return;
   }
   manifestWriter.reset();
@@ -142,7 +143,7 @@ ContentOpfParser::~ContentOpfParser() {
 size_t ContentOpfParser::write(const uint8_t data) { return write(&data, 1); }
 
 size_t ContentOpfParser::write(const uint8_t* buffer, const size_t size) {
-  if (!parser) return 0;
+  if (!parser || size > remainingSize) return 0;
 
   const uint8_t* currentBufferPos = buffer;
   auto remainingInBuffer = size;
@@ -236,12 +237,10 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
   if (self->state == IN_PACKAGE && xmlLocalNameEquals(name, "manifest")) {
     self->state = IN_MANIFEST;
     if (self->cache) {
-      if (!Storage.openFileForWrite("COF", self->cachePath + itemCacheFile, self->tempItemStore)) {
-        XML_StopParser(self->parser, XML_FALSE);
-        return;
-      }
       self->itemIndex.clear();
-      self->manifestWriter.emplace(self->tempItemStore, 2048);
+      self->manifest = HalMemory::allocatePsram(MANIFEST_CAPACITY);
+      self->manifestBytes = 0;
+      self->usedItemFile = false;
     }
     return;
   }
@@ -249,11 +248,13 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
   if (self->state == IN_PACKAGE && xmlLocalNameEquals(name, "spine")) {
     self->state = IN_SPINE;
     if (!self->itemIndex.empty()) {
-      if (!Storage.openFileForRead("COF", self->cachePath + itemCacheFile, self->tempItemStore)) {
-        XML_StopParser(self->parser, XML_FALSE);
-        return;
+      if (self->usedItemFile) {
+        if (!Storage.openFileForRead("COF", self->cachePath + itemCacheFile, self->tempItemStore)) {
+          XML_StopParser(self->parser, XML_FALSE);
+          return;
+        }
+        self->manifestReader.emplace(self->tempItemStore, 2048);
       }
-      self->manifestReader.emplace(self->tempItemStore, 2048);
       std::sort(self->itemIndex.begin(), self->itemIndex.end(), [](const ItemIndexEntry& a, const ItemIndexEntry& b) {
         return a.idHash < b.idHash || (a.idHash == b.idHash && a.idLen < b.idLen);
       });
@@ -305,12 +306,20 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
   }
 
   if (self->state == IN_MANIFEST && xmlLocalNameEquals(name, "item")) {
+    if (self->itemIndex.size() >= 32768) {
+      XML_StopParser(self->parser, XML_FALSE);
+      return;
+    }
     std::string itemId;
     std::string href;
     std::string mediaType;
     std::string properties;
 
     for (int i = 0; atts[i]; i += 2) {
+      if (strlen(atts[i + 1]) > UINT16_MAX) {
+        XML_StopParser(self->parser, XML_FALSE);
+        return;
+      }
       if (strcmp(atts[i], "id") == 0) {
         itemId = atts[i + 1];
       } else if (strcmp(atts[i], "href") == 0) {
@@ -322,16 +331,35 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
       }
     }
 
-    if (self->manifestWriter) {
+    if (self->cache) {
       if (itemId.size() > UINT16_MAX || href.size() > UINT16_MAX) {
         XML_StopParser(self->parser, XML_FALSE);
         return;
       }
-      auto& writer = *self->manifestWriter;
-      self->itemIndex.push_back(
-          {fnvHash(itemId), static_cast<uint16_t>(itemId.size()), static_cast<uint32_t>(writer.position())});
-      serialization::writeString(writer, itemId);
-      serialization::writeString(writer, href);
+      // Keep the prefix in PSRAM. Once a record spills, all later offsets are in the file.
+      size_t offset = self->manifestBytes;
+      const size_t bytes = std::max<size_t>(1, itemId.size() + href.size());
+      if (self->manifest && !self->manifestWriter && bytes <= MANIFEST_CAPACITY - offset) {
+        auto* record = self->manifest.get() + offset;
+        memcpy(record, itemId.data(), itemId.size());
+        memcpy(record + itemId.size(), href.data(), href.size());
+        self->manifestBytes += bytes;
+      } else {
+        if (!self->manifestWriter) {
+          if (!Storage.openFileForWrite("COF", self->cachePath + itemCacheFile, self->tempItemStore)) {
+            XML_StopParser(self->parser, XML_FALSE);
+            return;
+          }
+          self->usedItemFile = true;
+          self->manifestWriter.emplace(self->tempItemStore, 2048);
+        }
+        auto& writer = *self->manifestWriter;
+        offset += writer.position();
+        serialization::writeString(writer, itemId);
+        serialization::writeString(writer, href);
+      }
+      self->itemIndex.push_back({fnvHash(itemId), static_cast<uint16_t>(itemId.size()),
+                                 static_cast<uint16_t>(href.size()), static_cast<uint32_t>(offset)});
     }
 
     if (itemId == self->coverItemId) {
@@ -354,7 +382,9 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
     }
 
     // Collect CSS files
-    if (mediaType == MEDIA_TYPE_CSS) {
+    if (mediaType == MEDIA_TYPE_CSS && self->cssFiles.size() < MAX_CSS_FILES &&
+        href.size() <= MAX_CSS_PATH_BYTES - self->cssPathBytes) {
+      self->cssPathBytes += href.size();
       self->cssFiles.push_back(href);
     }
 
@@ -377,20 +407,27 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
     return;
   }
 
-  if (self->state == IN_SPINE && self->manifestReader && xmlLocalNameEquals(name, "itemref")) {
+  if (self->state == IN_SPINE && self->cache && xmlLocalNameEquals(name, "itemref")) {
     for (int i = 0; atts[i]; i += 2) {
       if (strcmp(atts[i], "idref") != 0) continue;
       const std::string idref = atts[i + 1];
       if (idref.size() > UINT16_MAX) return;
-      const ItemIndexEntry target{fnvHash(idref), static_cast<uint16_t>(idref.size()), 0};
+      const ItemIndexEntry target{fnvHash(idref), static_cast<uint16_t>(idref.size()), 0, 0};
       auto it = std::lower_bound(self->itemIndex.begin(), self->itemIndex.end(), target,
                                  [](const ItemIndexEntry& a, const ItemIndexEntry& b) {
                                    return a.idHash < b.idHash || (a.idHash == b.idHash && a.idLen < b.idLen);
                                  });
-      auto& reader = *self->manifestReader;
       std::string itemId, href;
       for (; it != self->itemIndex.end() && it->idHash == target.idHash && it->idLen == target.idLen; ++it) {
-        if (!reader.seek(it->fileOffset) || !serialization::tryReadString(reader, itemId, UINT16_MAX) ||
+        if (it->offset < self->manifestBytes) {
+          const char* record = reinterpret_cast<const char*>(self->manifest.get() + it->offset);
+          if (memcmp(record, idref.data(), it->idLen) != 0) continue;
+          self->cache->createSpineEntry(std::string(record + it->idLen, it->hrefLen));
+          break;
+        }
+        auto& reader = *self->manifestReader;
+        if (!reader.seek(it->offset - self->manifestBytes) ||
+            !serialization::tryReadString(reader, itemId, UINT16_MAX) ||
             !serialization::tryReadString(reader, href, UINT16_MAX)) {
           XML_StopParser(self->parser, XML_FALSE);
           return;

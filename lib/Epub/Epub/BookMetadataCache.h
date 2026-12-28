@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+class ZipFile;
+
 class BookMetadataCache {
  public:
   struct BookMetadata {
@@ -112,16 +114,18 @@ class BookMetadataCache {
   bool cleanupTmpFiles() const;
 
   // Post-processing to update mappings and sizes
-  bool buildBookBin(const std::string& epubPath, const BookMetadata& metadata);
+  bool buildBookBin(const std::string& epubPath, const BookMetadata& metadata, ZipFile* archive = nullptr);
 
   // Reading phase (read mode)
-  // A TOC-only upgrade leaves page layouts compatible.
+  // A TOC-only upgrade can reuse the CSS cache.
   bool load(bool* tocOnlyUpgrade = nullptr);
   // Read only the spine sizes needed for saved progress; never open the source book.
   static bool readProgressSizes(const std::string& cachePath, uint16_t spine, uint32_t& before, uint32_t& through,
                                 uint32_t& total, uint32_t& first);
   SpineEntry getSpineEntry(int index);
   TocEntry getTocEntry(int index);
+  std::vector<std::string> getTocAnchors(int spine);
+  int findSpinePath(const std::string& path);
   // Cumulative byte size up to and including the given spine item (0 if out of range
   // or not loaded).
   uint32_t getCumulativeSize(int index) const;

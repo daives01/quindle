@@ -1,6 +1,7 @@
 #pragma once
 
 #include <LibraryIndexFile.h>
+#include <LibrarySearch.h>
 
 #include <array>
 #include <atomic>
@@ -14,6 +15,7 @@
 #include "components/HomeCoverCache.h"
 #include "components/OptionPopup.h"
 #include "util/BackgroundTask.h"
+#include "util/BookCovers.h"
 
 // One Library screen: every indexed book on the card shown by recency, title,
 // author, or series. The Recent shelf orders by file modification time (when a book
@@ -121,8 +123,8 @@ class LibraryListActivity final : public UiTabListActivity {
   void makeNextCover();
 
   // Data
-  bool pathFor(int entry, std::string& path);
-  void applyFilter();
+  bool pathFor(int entry, std::string& path, std::string* thumb = nullptr);
+  void applyFilter(bool rescan = true);
   int bookRowCount() const;
   int rowFor(int entry) const;
   // fileName, when asked for, is the on-card name the row's icon derives from
@@ -160,7 +162,7 @@ class LibraryListActivity final : public UiTabListActivity {
   const RecentBook* storeBook(int entry) const;
   // Re-match the store against the index (chunked scan). Call whenever the
   // index or the store changes.
-  void resolvePinned();
+  void resolvePinned(bool refresh = false);
   // Direction-space translation of the matched rows. Call on sort toggles.
   void refreshOverlap();
 
@@ -181,12 +183,11 @@ class LibraryListActivity final : public UiTabListActivity {
   // stable c_str the render task can hold across a build.
   std::string headerSearchTitle;
   std::unique_ptr<uint16_t[]> filtered;
+  library::LibrarySearch search;
   uint16_t filteredCount = 0;
   bool filterFailed = false;
 
-  // One start row per group. Grouping is only offered for the sorted <=512-book
-  // index, so this fallible allocation is at most 1 KiB and is reused after its
-  // first successful allocation.
+  // Reused until the query, sort or index changes.
   std::unique_ptr<uint16_t[]> groupStarts;
   uint16_t groupCapacity = 0;
   uint16_t groupCount = 0;
@@ -222,7 +223,8 @@ class LibraryListActivity final : public UiTabListActivity {
   // The books on the page on screen, and the thumbnail each cell draws.
   std::array<std::string, MAX_GRID_CELLS> gridBooks;
   std::array<std::string, MAX_GRID_CELLS> gridThumbs;
-  std::array<bool, MAX_GRID_CELLS> gridHasThumb{};  // checked when a cell changes, not on every draw
+  std::array<book_covers::State, MAX_GRID_CELLS> gridStates{};
+  int coverHeightInFlight = 0;
   int gridColumns = 3;
   int gridCells = 0;
   int gridThumbHeight = 0;
@@ -231,6 +233,7 @@ class LibraryListActivity final : public UiTabListActivity {
   int gridNewCovers = 0;
   bool gridLoading = false;  // covers of this page are still to come
   std::string coverBook;     // the book coverTask works on; empty when idle
+  std::string generatedPath;
   std::atomic<bool> coverMade{false};
   BackgroundTask coverTask;  // last: it stops before anything it uses goes away
 };

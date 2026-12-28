@@ -6,8 +6,9 @@
 #include <LibraryBuilder.h>
 #include <Logging.h>
 
-#include "ClippingStore.h"
+#include "FileResponse.h"
 #include "ProtectedPaths.h"
+#include "TransferFiles.h"
 #include "util/BookCacheUtils.h"
 #include "util/TaskWatchdog.h"
 
@@ -49,6 +50,11 @@ bool WebDAVHandler::canRaw(WebServer& server, const String& uri) {
 void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
   (void)uri;
   if (raw.status == RAW_START) {
+    if (_putFile) {
+      _putFile.close();
+      Storage.remove(_putStage.c_str());
+    }
+    _putBuffer = {};
     _putPath = getRequestPath(server);
     if (isProtectedPath(_putPath)) {
       _putOk = false;
@@ -65,7 +71,6 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
       }
     }
 
-    if (_putFile) _putFile.close();
     _putExisted = Storage.exists(_putPath.c_str());
 
     if (_putExisted) {
@@ -79,33 +84,35 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
     }
 
     // Write to a temp file to avoid destroying the original on failed upload
-    String tempPath = _putPath + ".davtmp";
-    Storage.remove(tempPath.c_str());
-    _putOk = Storage.openFileForWrite("DAV", tempPath, _putFile);
+    _putStage = _putPath + ".davtmp";
+    _putOk = _putStage.length() == _putPath.length() + 7 && transfer::canStage(_putPath.c_str()) &&
+             Storage.openFileForWrite("DAV", _putStage, _putFile);
     LOG_DBG("DAV", "PUT START: %s", _putPath.c_str());
 
   } else if (raw.status == RAW_WRITE) {
     if (_putFile && _putOk) {
       resetTaskWatchdogIfSubscribed();
-      size_t written = _putFile.write(raw.buf, raw.currentSize);
-      if (written != raw.currentSize) {
-        _putOk = false;
-      }
+      _putOk = _putBuffer.write(_putFile, raw.buf, raw.currentSize);
     }
 
   } else if (raw.status == RAW_END) {
     // close() writes the final size: a failed close must not replace the original.
-    if (_putFile && !_putFile.close()) _putOk = false;
-    if (_putOk) {
-      String tempPath = _putPath + ".davtmp";
-      _putOk = Storage.replaceFile(tempPath.c_str(), _putPath.c_str());
+    if (_putFile) {
+      _putOk = _putBuffer.close(_putFile) && _putOk;
+      _putBuffer = {};
+      _putOk = _putOk && Storage.replaceFile(_putStage.c_str(), _putPath.c_str());
+      if (!_putOk) Storage.remove(_putStage.c_str());
+    } else {
+      _putOk = false;
     }
     LOG_DBG("DAV", "PUT END: %u bytes, ok=%d", raw.totalSize, _putOk);
 
   } else if (raw.status == RAW_ABORTED) {
-    if (_putFile) _putFile.close();
-    String tempPath = _putPath + ".davtmp";
-    Storage.remove(tempPath.c_str());
+    _putBuffer = {};
+    if (_putFile) {
+      _putFile.close();
+      Storage.remove(_putStage.c_str());
+    }
     _putOk = false;
   }
 }
@@ -323,30 +330,7 @@ void WebDAVHandler::handleGet(WebServer& s) {
     return;
   }
 
-  String contentType = getMimeType(path);
-  const size_t fileSize = file.size();
-  file.close();
-
-  s.setContentLength(fileSize);
-  s.send(200, contentType.c_str(), "");
-
-  // **This used to be `client.write(file)`, and it sent exactly one byte.**
-  //
-  // It worked while `Storage.open()` returned an SdFat `FsFile`, which derives
-  // from `Stream`: the call matched `NetworkClient::write(Stream&)` and streamed
-  // the file. `HalFile` derives from `Print`, not `Stream` (lib/hal/HalStorage.h),
-  // so that overload stopped matching, the compiler took `HalFile::operator bool()`
-  // instead, promoted the `true` to `uint8_t`, and wrote a single `0x01`. **The
-  // call site never changed; its meaning did**, and nothing warned because every
-  // step is a legal conversion.
-  //
-  // The reply still carried the real Content-Length, so a client waited for a
-  // body that never arrived and reported a truncated transfer rather than an
-  // error, which is why this reads as a flaky network rather than a server bug.
-  NetworkClient client = s.client();
-  if (!Storage.readFileToStream(path.c_str(), client)) {
-    LOG_ERR("DAV", "GET %s: failed to stream file", path.c_str());
-  }
+  transfer::sendFile(s, file, getMimeType(path).c_str());
 }
 
 // ── HEAD ─────────────────────────────────────────────────────────────────────
@@ -396,9 +380,6 @@ void WebDAVHandler::handlePut(WebServer& s) {
   }
 
   if (!_putOk) {
-    String tempPath = path + ".davtmp";
-    // A failed replace may already have removed the original; the temp is then the only copy.
-    if (!_putExisted || Storage.exists(path.c_str())) Storage.remove(tempPath.c_str());
     s.send(500, "text/plain", "Write failed - incomplete upload or disk full");
     return;
   }
@@ -552,23 +533,11 @@ void WebDAVHandler::handleMove(WebServer& s) {
     return;
   }
 
-  if (dstExists && !removeBookFile(dstPath.c_str())) {
-    s.send(500, "text/plain", "Failed to remove destination");
-    return;
-  }
-
-  HalFile file = Storage.open(srcPath.c_str());
-  if (!file) {
-    s.send(500, "text/plain", "Failed to open source");
-    return;
-  }
-
-  clearBookCache(srcPath.c_str());
-  file.close();
-  const bool success = ClippingStore::moveBook(srcPath.c_str(), dstPath.c_str());
-
+  const bool success =
+      dstExists ? transfer::moveOver(srcPath.c_str(), dstPath.c_str()) : moveBookFile(srcPath.c_str(), dstPath.c_str());
   if (success) {
-    if (!dstExists) sleepImageChanged(dstPath.c_str());
+    sleepImageChanged(srcPath.c_str());
+    sleepImageChanged(dstPath.c_str());
     s.send(dstExists ? 204 : 201);
   } else {
     s.send(500, "text/plain", "Move failed");
@@ -634,12 +603,15 @@ void WebDAVHandler::handleCopy(WebServer& s) {
     return;
   }
 
-  if (dstExists) {
-    Storage.remove(dstPath.c_str());
+  // Copy beside the destination, so a failed copy keeps the file that was there.
+  const String tmpPath = dstPath + ".davtmp";
+  if (tmpPath.length() != dstPath.length() + 7 || !transfer::canStage(dstPath.c_str())) {
+    srcFile.close();
+    s.send(409, "text/plain", "Copy staging conflict");
+    return;
   }
-
   HalFile dstFile;
-  if (!Storage.openFileForWrite("DAV", dstPath, dstFile)) {
+  if (!Storage.openFileForWrite("DAV", tmpPath, dstFile)) {
     srcFile.close();
     s.send(500, "text/plain", "Failed to create destination");
     return;
@@ -648,6 +620,7 @@ void WebDAVHandler::handleCopy(WebServer& s) {
   // Streaming copy with 4KB buffer on stack
   uint8_t buf[4096];
   bool copyOk = true;
+  size_t copied = 0;
   while (srcFile.available()) {
     resetTaskWatchdogIfSubscribed();
     int bytesRead = srcFile.read(buf, sizeof(buf));
@@ -660,10 +633,12 @@ void WebDAVHandler::handleCopy(WebServer& s) {
       copyOk = false;
       break;
     }
+    copied += written;
   }
 
+  copyOk = copyOk && copied == srcFile.size();
   srcFile.close();
-  dstFile.close();
+  copyOk = dstFile.close() && copyOk && Storage.replaceFile(tmpPath.c_str(), dstPath.c_str());
 
   if (copyOk) {
     sleepImageChanged(dstPath.c_str());
@@ -671,7 +646,7 @@ void WebDAVHandler::handleCopy(WebServer& s) {
     if (library::isLibraryBookFile(dstPath.c_str())) library::markLibraryIndexDirty();
     s.send(dstExists ? 204 : 201);
   } else {
-    Storage.remove(dstPath.c_str());
+    Storage.remove(tmpPath.c_str());
     s.send(500, "text/plain", "Copy failed - disk full?");
   }
 }

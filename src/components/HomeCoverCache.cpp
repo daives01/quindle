@@ -11,6 +11,7 @@
 namespace fui = freeink::ui;
 
 void HomeCoverCache::begin() {
+  if (coverCache) return;  // the Library calls this each time it shows the grid
   // Cover regions do not overlap. Each may widen by one physical byte per row.
   coverCacheCapacity = renderer.getRegionByteSize(0, 0, renderer.getScreenWidth(), renderer.getScreenHeight()) +
                        MAX_COVERS * std::max(renderer.getScreenWidth(), renderer.getScreenHeight());
@@ -42,7 +43,7 @@ void HomeCoverCache::prepare() {
   }
 }
 
-bool HomeCoverCache::paint(fui::Rect rect, size_t index, const std::string& path) {
+bool HomeCoverCache::paint(fui::Rect rect, size_t index, const std::string& path, HalFile opened) {
   if (index >= cachedCovers.size()) return false;
   auto& cached = cachedCovers[index];
   uint8_t* const cacheData = coverCache.get();
@@ -53,7 +54,8 @@ bool HomeCoverCache::paint(fui::Rect rect, size_t index, const std::string& path
   }
   cached.valid = false;
   bool drawn = false;
-  if (!path.empty() && Storage.openFileForRead("HOME", path, coverFile)) {
+  if (opened) coverFile = std::move(opened);
+  if (coverFile || (!path.empty() && Storage.openFileForRead("HOME", path, coverFile))) {
     if (coverBitmap.parseHeaders() == BmpReaderError::Ok && coverBitmap.getWidth() > 0 && coverBitmap.getHeight() > 0) {
       // The art nudges a few px right of center; the spine below hugs its
       // left edge either way.

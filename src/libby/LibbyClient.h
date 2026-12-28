@@ -69,7 +69,8 @@ class LibbyClient {
 
  private:
   Status rechip(bool authenticated);
-  Status call(const char* method, const std::string& url, const std::string& body, const char* accept, Reply& reply);
+  Status call(const char* method, const std::string& url, const std::string& body, const char* accept, Reply& reply,
+              bool repeatable = false);
   bool save();
   bool mayAuthorize(const std::string& url) const;
 

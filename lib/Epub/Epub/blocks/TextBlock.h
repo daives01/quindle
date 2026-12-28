@@ -71,6 +71,7 @@ class TextBlock final : public Block {
   // Serialized flags byte.
   static constexpr uint8_t FLAG_FOCUS = 1;
   static constexpr uint8_t FLAG_DISPLAY = 2;
+  static constexpr uint8_t FLAG_RUBY = 4;
 
   uint16_t numWords = 0;
   uint16_t paragraphStartWord = UINT16_MAX;  // Visual index of the paragraph's first logical word.

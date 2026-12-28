@@ -375,6 +375,26 @@ TEST_F(ShelfTest, SavesOnlyTheEncryptedBookItsLicenseAndWrappedKey) {
   EXPECT_TRUE(restarted.onReader(restarted.loans()[0]));
 }
 
+TEST_F(ShelfTest, FulfillmentCacheSurvivesRestartAndFailedWritesKeepActivation) {
+  files.files[CREDENTIAL] = AccountStore::formatCredential(account);
+  AccountStore saved(files, "");
+  ASSERT_EQ(saved.load(), AccountState::Ready);
+  http.on("/Fulfill", 200, fulfillment());
+  ASSERT_TRUE(shelf.download(0, client, adept, &saved.account()).ok());
+  files.unwritable.insert(CREDENTIAL);
+  EXPECT_FALSE(saved.saveCaches());
+  AccountStore reopened(files, "");
+  ASSERT_EQ(reopened.load(), AccountState::Ready);
+  files.unwritable.clear();
+  ASSERT_TRUE(saved.saveCaches());
+  ASSERT_EQ(reopened.load(), AccountState::Ready);
+  ASSERT_TRUE(shelf.download(0, client, adept, &reopened.account()).ok());
+  EXPECT_EQ(http.count("/Auth"), 1u);
+  EXPECT_EQ(http.count("/LicenseServiceInfo"), 1u);
+  files.unwritable.insert(CREDENTIAL);
+  EXPECT_TRUE(reopened.saveCaches());
+}
+
 TEST_F(ShelfTest, KeepsHoldsAcrossARestart) {
   ASSERT_TRUE(shelf.update({}, {{"Waiting", "B. Writer", 14, false}, {"Here", "", -1, true}}));
   Shelf restarted(world.platform, "/Books");
@@ -434,7 +454,7 @@ TEST_F(ShelfTest, NeedsAnAccountUnlessTheFormatIsOpen) {
   EXPECT_TRUE(shelf.onReader(shelf.loans()[0]));
 }
 
-TEST_F(ShelfTest, RenewedLoanIsDownloadedToTheSameFile) {
+TEST_F(ShelfTest, RenewalPreservesThePreviousBookUntilShelfCommit) {
   http.on("/Fulfill", 200, fulfillment());
   ASSERT_TRUE(download().ok());
   Loan renewed = shelf.loans()[0];
@@ -444,8 +464,23 @@ TEST_F(ShelfTest, RenewedLoanIsDownloadedToTheSameFile) {
   ASSERT_TRUE(shelf.update({renewed}));
   EXPECT_EQ(shelf.loans()[0].path, path);
   EXPECT_FALSE(shelf.onReader(shelf.loans()[0]));
-  ASSERT_TRUE(download().ok());
+  const auto before = files.files;
+  files.unwritable.insert("/.crosspoint/libby-loans.json");
+  EXPECT_EQ(download().error, Error::Card);
   EXPECT_EQ(shelf.loans()[0].path, path);
+  EXPECT_EQ(files.files, before);
+  files.unwritable.clear();
+  ASSERT_TRUE(download().ok());
+  EXPECT_NE(shelf.loans()[0].path, path);
+  ASSERT_TRUE(shelf.load());
+  EXPECT_NE(shelf.loans()[0].path, path);
+}
+
+TEST_F(ShelfTest, OversizedRefreshKeepsTheReadableShelf) {
+  EXPECT_FALSE(shelf.update({}, std::vector<Hold>(256, {std::string(1024, 'x'), "", 0, false})));
+  EXPECT_EQ(shelf.loans().size(), 1u);
+  ASSERT_TRUE(shelf.load());
+  EXPECT_EQ(shelf.loans().size(), 1u);
 }
 
 TEST_F(ShelfTest, ReturnedLoanLocksItsBook) {

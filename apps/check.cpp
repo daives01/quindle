@@ -8,7 +8,7 @@
 #ifdef PUZZLE_PROFILE
 #include "profile.h"
 #endif
-#include "../src/activities/puzzles/PuzzleVM.h"
+#include "../src/activities/puzzles/PuzzleSource.h"
 #ifdef PUZZLE_PROFILE
 #undef lua_sethook
 #endif
@@ -33,12 +33,12 @@ size_t loadRecord(void* context, int n, char* dst, size_t capacity) {
 }
 // Splits an app into its code and its data records.
 std::string split(const std::string& app, Data& data) {
-  const auto marker = app.find("\n-- data\n");
-  assert(marker != std::string::npos && marker <= PuzzleVM::maxSource);
-  data.text = app.substr(marker + 9);
-  data.stride = data.text.find('\n') + 1;
-  assert(data.text.size() % data.stride == 0);
-  return app.substr(0, marker);
+  PuzzleSource source;
+  assert(source.parse(app.substr(0, source.prefix), app.size()));
+  data.text = app.substr(source.data);
+  assert(source.records(data.text, app.size()));
+  data.stride = source.stride;
+  return app.substr(0, source.code);
 }
 int main(int argc, char** argv) {
   std::ofstream trace;
@@ -46,6 +46,22 @@ int main(int argc, char** argv) {
     trace.open(argv[1], std::ios::binary);
     assert(trace);
   }
+  for (size_t n : {8191, 8192, 8193}) {
+    for (std::string eol : {"\n", "\r\n"}) {
+      const auto code = std::string(n, ' ') + eol + "-- data" + eol;
+      PuzzleSource source;
+      assert(source.parse(code.substr(0, source.prefix), code.size() + 2) == (n <= 8192));
+      if (n > 8192) continue;
+      assert(source.code == n && source.data == code.size());
+      const auto line = std::string(128, 'x') + eol;
+      assert(source.records(line, code.size() + 2 * line.size()) && source.count == 2 && source.length == 128);
+      assert(!source.records(line, code.size() + line.size() + 1));
+      assert(!source.records("x" + line, code.size() + line.size() + 1));
+    }
+  }
+  PuzzleSource plain;
+  assert(plain.parse("a\n-- database\n", 14) && !plain.data);
+  assert(!plain.parse("a\n-- data\n", 524289));
   Data data;
   const auto mines = read("apps/built/Minesweeper.lua");
   static_assert(sizeof(lua_Integer) == 4 && sizeof(lua_Number) == 4);
@@ -130,7 +146,7 @@ int main(int argc, char** argv) {
         assert(f.cells[i] == -' ');
         tap(100 + grid[i] - 'a' + 1);
       }
-      assert(!strcmp(f.message, "0:00") && !strcmp(f.tools, "*Next") && progress(level) == of(n, grids));
+      assert(!strcmp(f.message, "Solved  0:00") && !strcmp(f.tools, "*Next") && progress(level) == of(n, grids));
       stays();
       if (n % 50 == 0) resume(sudoku);
       tap(101);
@@ -168,6 +184,13 @@ int main(int argc, char** argv) {
     tap(first);
     tap(100 + right);
     assert(f.cells[first - 1] == -('0' + right) && f.notes[second - 1] == 1 << (wrong - 1));
+    tap(111);
+    tap(100 + wrong);
+    assert(!vm.saveChanged && f.cells[first - 1] == -('0' + right));
+    tap(first);
+    resume(sudoku);
+    tap(first);
+    tap(111);
     tap(112);
     assert(!strcmp(f.message, "No mistakes"));
     tap(100 + wrong);
@@ -221,25 +244,34 @@ int main(int argc, char** argv) {
     tap(120, 5);
     resume(sudoku);
     solve(10);
-    assert(!strcmp(f.message, "1:15"));
+    assert(!strcmp(f.message, "Solved  1:15"));
     tap(120, 500);
-    assert(!strcmp(f.message, "1:15"));
+    assert(!strcmp(f.message, "Solved  1:15"));
     resume(sudoku);
     tap(101);
     solve(3725);
-    assert(!strcmp(f.message, "1:02:05   Best 1:15"));
+    assert(!strcmp(f.message, "Solved  1:02:05   Best 1:15"));
     tap(101);
     for (int i = 0; i < 300; i++) tap(120, 300);
     solve(0);
-    assert(!strcmp(f.message, "18:12:15   Best 1:15"));
+    assert(!strcmp(f.message, "Solved  18:12:15   Best 1:15"));
     tap(101);
     solve(9);
-    assert(!strcmp(f.message, "0:09") && progress(0) == of(4, grids));
+    assert(!strcmp(f.message, "Solved  0:09") && progress(0) == of(4, grids));
     // A puzzle solved again counts once.
     tap(101);
     tap(110);
     solve(1);
     assert(progress(0) == of(4, grids));
+    // Only grid 3 remains. Next wraps around, while the arrow still goes to 4.
+    memset(f.save + 512, 255, 62);
+    f.save[574] = 15;
+    f.save[512] &= ~4;
+    resume(sudoku);
+    tap(101);
+    assert(number(2) == 3);
+    tap(113);
+    assert(number(2) == 4);
   }
   std::cout << 3 * grids << " Sudoku grids, notes, mistakes and levels passed, peak " << peak << "\n";
 #ifdef PUZZLE_PROFILE
@@ -251,11 +283,21 @@ int main(int argc, char** argv) {
   for (int level = 0; level < 3; level++) {
     const auto* s = f.save + 1 + 85 * level;
     const std::string left = std::to_string(MINES[level] - 1) + " mines";
+    f = {};
+    assert(run(mines));
+    tap(121 + level);
+    tap(102);
+    for (int i = 1; i <= MINES[level] + 1; i++) tap(i);
+    assert(!vm.saveChanged && !strcmp(f.message, "0 mines"));
+    tap(1);
+    tap(81);
+    assert(f.cells[80] == -'F');
     for (int first = 1; first <= 81; first++) {
       f = {};
       assert(run(mines));
       tap(121 + level);
       tap(first);
+      assert(!vm.boardChanged);
       assert(f.cells[first - 1] == ' ');
       int count = 0, mine = 0;
       for (int i = 0; i < 81; i++) {
@@ -277,17 +319,35 @@ int main(int argc, char** argv) {
       tap(mine);
       tap(101);
       tap(mine);
-      assert(!f.message[0] && !strcmp(f.tools, "*New game"));
+      assert(!strcmp(f.message, "Mine hit") && !strcmp(f.tools, "*New game"));
       stays();
       tap(101);
+      assert(vm.boardChanged);
       tap(first, 500);  // the clock starts with the first square
       tap(120, 61);
       for (int i = 0; i < 81 && !s[84]; i++) {
         if (s[i] == 0) tap(i + 1);
       }
-      assert(!strcmp(f.message, "1:01"));
+      assert(!strcmp(f.message, "Won  1:01"));
       resume(mines);
     }
+  }
+  for (int flag : {2, 10}) {
+    f = {};
+    f.save[82] = f.save[83] = f.save[1] = 1;
+    f.save[2] = 4;
+    for (int i = 73; i <= 81; ++i) f.save[i] = 4;
+    assert(run(mines));
+    tap(1);
+    assert(!vm.saveChanged);
+    tap(102);
+    tap(flag);
+    tap(101);
+    tap(1);
+    if (flag == 2)
+      assert(f.cells[9] == '1' && f.cells[10] == '1');
+    else
+      assert(!strcmp(f.message, "Mine hit"));
   }
   std::cout << "243 Minesweeper openings, flags, losses, wins and levels passed, peak " << peak << "\n";
 #ifdef PUZZLE_PROFILE
@@ -328,7 +388,7 @@ int main(int argc, char** argv) {
             if (z == to || own) continue;
             if (f.cells[from - 1] >= 0) tap(from);
             tap(z);
-            assert(shown(from) == piece && !strcmp(f.message, "Not that move"));
+            assert(shown(from) == piece && !strcmp(f.message, level < 3 ? "Not that move" : "Try another move"));
           }
         }
         tap(from);
@@ -336,7 +396,7 @@ int main(int argc, char** argv) {
         tap(to);
         const bool promoted = (piece | 32) == 'p' && to <= 8;
         if (step + 1 == steps) {
-          assert(!f.message[0] && shown(to) == (promoted ? piece + 1 : piece));
+          assert(!strcmp(f.message, level < 3 ? "Checkmate" : "Solved") && shown(to) == (promoted ? piece + 1 : piece));
         } else {
           assert(!strcmp(f.message, side) && shown(square(4 * step + 3)) != ' ');
           if (n % 10 == 0) {
@@ -443,13 +503,27 @@ int main(int argc, char** argv) {
   // Bad layouts are refused. Reading outside the records gives nothing.
   const std::string handler = "return function(k,s,d) return d(9999) or 'ok','T',{},{} end,";
   for (const auto layout :
-       {"5", "{columns=11}", "{rows=0}", "{box=-1}", "{columns='x'}", "{clues=true}", "{notes=true}"}) {
+       {"5", "{columns=0}", "{columns=11}", "{rows=0}", "{box=-1}", "{columns='x'}", "{clues=true}", "{notes=true}"}) {
     assert(!run(handler + layout));
+    assert(vm.layout.columns && vm.layout.rows);
   }
   assert(
       run("local b,s={},{} for i=1,512 do b[i]=32 s[i]=0 end return function(k,_,d) "
           "return (d(9999) or d(0) or d(1,999) or d(1,0)) and 'data' or 'none','T',b,s end"));
   assert(!strcmp(f.message, "none"));
+  int reads = 0;
+  vm.recordContext = &reads;
+  vm.readRecord = [](void* context, int n, char* dst, size_t) -> size_t {
+    ++*static_cast<int*>(context);
+    *dst = 'a';
+    return n <= 2;
+  };
+  for (int base : {1, 100}) {
+    reads = 0;
+    assert(!run("return function(k,s,d) for i=1,100 do d(" + std::to_string(base) +
+                "+i%2) end return 'ok','T',{32},{} end,{rows=1,columns=1}"));
+    assert(reads == 8);
+  }
   vm.readRecord = nullptr;
   if (trace.is_open()) trace.close();
   f = {};

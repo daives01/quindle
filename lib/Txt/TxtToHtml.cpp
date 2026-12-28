@@ -8,7 +8,7 @@
 #include <cstring>
 
 const char* TxtToHtml::cacheVersionTag(std::string_view filename) {
-  return FsHelpers::hasMarkdownExtension(filename) ? "<!-- MD_CACHE_VERSION: 2 -->" : "<!-- TXT_CACHE_VERSION: 2 -->";
+  return FsHelpers::hasMarkdownExtension(filename) ? "<!-- MD_CACHE_VERSION: 3 -->" : "<!-- TXT_CACHE_VERSION: 3 -->";
 }
 
 size_t TxtToHtml::escapedHtmlSize(const std::string_view text) {
@@ -66,6 +66,7 @@ bool TxtToHtml::stream(std::string_view filename, void* readerCtx, int (*readFn)
 
   bool isStart = true;
   bool atLineStart = true;
+  bool previousCr = false;
   size_t pendingSpaces = 0;
   int bytesRead = 0;
 
@@ -112,9 +113,10 @@ bool TxtToHtml::stream(std::string_view filename, void* readerCtx, int (*readFn)
         }
         abandonSequence();  // then handle `b` on its own
       }
-      if (b == '\r') continue;
-
-      if (b == '\n') {
+      const bool crlf = previousCr && b == '\n';
+      previousCr = b == '\r';
+      if (crlf) continue;
+      if (b == '\r' || b == '\n') {
         pendingSpaces = 0;
         writeStr("<br />");
         atLineStart = true;

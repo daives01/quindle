@@ -76,3 +76,12 @@ TEST(ScaledGlyph, SuperscriptAdvanceIsHalvedEvenForSmallCaps) {
   EXPECT_EQ(scaledGlyph::advanceFP(161, true, false, false), 81);
   EXPECT_EQ(scaledGlyph::advanceFP(161, true, true, false), 81);
 }
+
+TEST(ScaledGlyph, EnlargementSharpensAroundHalfCoverage) {
+  for (int coverage = 0; coverage <= (3 << 16); ++coverage)
+    ASSERT_EQ(scaledGlyph::interpolatedLevel(coverage, 256), (coverage + (1 << 15)) >> 16);
+  EXPECT_EQ(scaledGlyph::interpolatedLevel(1 << 16, 768), 0);
+  EXPECT_EQ(scaledGlyph::interpolatedLevel(2 << 16, 768), 3);
+  EXPECT_EQ(scaledGlyph::interpolatedLevel((3 << 15) - 1, 768), 1);
+  EXPECT_EQ(scaledGlyph::interpolatedLevel(3 << 15, 768), 2);
+}

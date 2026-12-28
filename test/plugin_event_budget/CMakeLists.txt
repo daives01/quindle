@@ -1,8 +1,5 @@
 # Same declaration as lib/BlePageTurner/test, so the first one wins either way:
 # ArduinoJson 7.4.2 as pinned in platformio.ini, headers only.
-FetchContent_Declare(arduinojson GIT_REPOSITORY https://github.com/bblanchon/ArduinoJson.git GIT_TAG v7.4.2
-                     SOURCE_SUBDIR no-build)
-FetchContent_MakeAvailable(arduinojson)
 add_library(plugin_event_budget_arduinojson INTERFACE)
 target_include_directories(plugin_event_budget_arduinojson SYSTEM INTERFACE ${arduinojson_SOURCE_DIR}/src)
 

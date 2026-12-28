@@ -11,6 +11,7 @@
 #include <tuple>
 #include <vector>
 
+#include "test/Mutations.h"
 #include "test/ScopedTempDir.h"
 
 namespace {
@@ -89,6 +90,21 @@ class BmpToBmpTest : public ::testing::Test {
     return bits == 1 ? (byte >> (7 - x % 8)) & 1 : (byte >> (6 - (x % 4) * 2)) & 3;
   }
 };
+
+TEST_F(BmpToBmpTest, MutatedBmp) {
+  checkMutations(splitBmp(8, 8, false, true), [&](const auto& bytes) {
+    std::ofstream stream(path, std::ios::binary);
+    ASSERT_TRUE(stream.write(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    stream.close();
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    Output output;
+    if (BmpToBmpConverter::bmpFileToBmpStream(file, output, true, false)) {
+      ASSERT_GE(output.bytes.size(), 54u);
+      EXPECT_EQ(le32(output.bytes, 2), output.bytes.size());
+    }
+    file.close();
+  });
+}
 
 TEST_F(BmpToBmpTest, UpscalesSmallImageToFillScreen) {
   for (const bool topDown : {false, true}) {

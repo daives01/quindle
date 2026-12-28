@@ -7,8 +7,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "HtmlEntityHandler.h"
 #include "VisibleTextUtils.h"
-#include "htmlEntities.h"
 
 namespace {
 
@@ -140,7 +140,7 @@ TextSearch::TextSearch(const std::string_view text, std::function<bool(Match&&)>
   XML_SetUserData(parser, this);
   XML_SetElementHandler(parser, startElement, endElement);
   XML_SetCharacterDataHandler(parser, characters);
-  XML_SetDefaultHandlerExpand(parser, entity);
+  XML_SetDefaultHandlerExpand(parser, htmlEntity<characters>);
 }
 
 TextSearch::~TextSearch() { destroyXmlParser(parser); }
@@ -181,13 +181,6 @@ void XMLCALL TextSearch::characters(void* data, const XML_Char* text, const int 
   static_cast<TextSearch*>(data)->addText(text, static_cast<size_t>(length));
 }
 
-void XMLCALL TextSearch::entity(void* data, const XML_Char* text, const int length) {
-  if (length < 3 || text[0] != '&' || text[length - 1] != ';') return;
-  const char* value = lookupHtmlEntity(text, static_cast<size_t>(length));
-  // An unknown entity shows as it is written.
-  static_cast<TextSearch*>(data)->addText(value ? value : text, value ? strlen(value) : static_cast<size_t>(length));
-}
-
 void TextSearch::addText(const char* text, const size_t length) {
   if (!insideBody || hiddenDepth > 0 || stopped) return;
   const auto* at = reinterpret_cast<const unsigned char*>(text);
@@ -211,6 +204,11 @@ void TextSearch::addCodepoint(const uint32_t cp, const uint32_t at) {
     }
   }
   utf8AppendCodepoint(cp, before);
+  if (before.size() > 512) {
+    size_t cut = before.size() - 384;
+    while ((static_cast<uint8_t>(before[cut]) & 0xC0) == 0x80) ++cut;
+    before.erase(0, cut);
+  }
   if (utf8IsCombiningMark(cp)) return;
   uint32_t second;
   const uint32_t first = fold(cp, second);
@@ -232,8 +230,6 @@ void TextSearch::addSpace(const uint32_t at) {
 void TextSearch::addLetter(const uint32_t folded, const uint32_t at) {
   const size_t size = query.size();
   recent[seen++ % size] = {folded, at};
-  // Keep only the words that can still lead up to a match.
-  if (before.size() > 512) before.erase(0, before.size() - 384);
   if (folded != query.back() || seen < size) return;
   for (size_t i = 0; i < size; ++i) {
     if (recent[(seen + i) % size].folded != query[i]) return;

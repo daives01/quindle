@@ -2,6 +2,7 @@
 
 #include <HalStorage.h>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -9,6 +10,8 @@
 #include <vector>
 
 #include "CssStyle.h"
+
+class Print;
 
 /**
  * Lightweight CSS parser for EPUB stylesheets
@@ -73,7 +76,7 @@ class CssParser {
   };
 
   // Bump when CSS cache format or rules change; section caches are invalidated when this changes
-  static constexpr uint8_t CSS_CACHE_VERSION = 22;
+  static constexpr uint8_t CSS_CACHE_VERSION = 23;
 
   explicit CssParser(std::string cachePath) : cachePath(std::move(cachePath)) {}
   ~CssParser() = default;
@@ -91,6 +94,7 @@ class CssParser {
    * @return Complete unless bounded storage stopped rule growth or the source was invalid
    */
   ParseResult loadFromStream(HalFile& source, std::string_view baseDir = {});
+  ParseResult loadFromStream(const std::function<bool(Print&)>& stream, std::string_view baseDir = {});
 
   /** @font-face rules collected by loadFromStream, in source order. */
   [[nodiscard]] const std::vector<CssFontFace>& fontFaces() const { return fontFaces_; }
@@ -225,7 +229,12 @@ class CssParser {
   // throwing node allocations used by std::unordered_map.
   std::unique_ptr<SelectorEntry[]> entries_;
   std::unique_ptr<char[]> selectorPool_;
-  std::unique_ptr<CssStyle[]> stylePool_;
+  struct PooledStyle {
+    CssStyle style;
+    uint16_t fingerprint;
+    uint16_t references;
+  };
+  std::unique_ptr<PooledStyle[]> stylePool_;
   uint16_t entryCount_ = 0;
   uint16_t entryCapacity_ = 0;
   uint32_t selectorPoolSize_ = 0;

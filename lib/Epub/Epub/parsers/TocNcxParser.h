@@ -9,7 +9,7 @@ class BookMetadataCache;
 class TocNcxParser final : public Print {
   enum ParserState { START, IN_NCX, IN_NAV_MAP, IN_NAV_POINT, IN_NAV_LABEL, IN_NAV_LABEL_TEXT, IN_CONTENT };
 
-  const std::string& baseContentPath;
+  const std::string& ncxPath;
   size_t remainingSize;
   XML_Parser parser = nullptr;
   ParserState state = START;
@@ -24,8 +24,8 @@ class TocNcxParser final : public Print {
   static void endElement(void* userData, const XML_Char* name);
 
  public:
-  explicit TocNcxParser(const std::string& baseContentPath, const size_t xmlSize, BookMetadataCache* cache)
-      : baseContentPath(baseContentPath), remainingSize(xmlSize), cache(cache) {}
+  explicit TocNcxParser(const std::string& ncxPath, const size_t xmlSize, BookMetadataCache* cache)
+      : ncxPath(ncxPath), remainingSize(xmlSize), cache(cache) {}
   ~TocNcxParser() override;
 
   bool setup();

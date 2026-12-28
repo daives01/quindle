@@ -23,11 +23,12 @@ struct CssLength {
 
   // Resolve to pixels given the current em size (font line height)
   // containerWidth is needed for percentage units (e.g. viewport width)
-  [[nodiscard]] float toPixels(const float emSize, const float containerWidth = 0) const {
+  [[nodiscard]] float toPixels(const float emSize, const float containerWidth = 0, const float rootEm = 0) const {
     switch (unit) {
       case CssUnit::Em:
-      case CssUnit::Rem:
         return value * emSize;
+      case CssUnit::Rem:
+        return value * (rootEm > 0 ? rootEm : emSize);
       case CssUnit::Points:
         return value * 1.33f;  // Approximate pt to px conversion
       case CssUnit::Percent:
@@ -38,8 +39,9 @@ struct CssLength {
   }
 
   // Resolve to int16_t pixels (for BlockStyle fields)
-  [[nodiscard]] int16_t toPixelsInt16(const float emSize, const float containerWidth = 0) const {
-    return static_cast<int16_t>(toPixels(emSize, containerWidth));
+  [[nodiscard]] int16_t toPixelsInt16(const float emSize, const float containerWidth = 0,
+                                      const float rootEm = 0) const {
+    return static_cast<int16_t>(toPixels(emSize, containerWidth, rootEm));
   }
 };
 
@@ -214,7 +216,13 @@ struct CssStyle {
 
   // Apply properties from another style, only overwriting if the other style
   // has that property explicitly defined
-  void applyOver(const CssStyle& base) {
+  void applyOver(const CssStyle& base);
+  uint32_t important = 0;
+  uint8_t importantBorders = 0;  // low nibble widths, high nibble styles
+  bool importantTransform = false;
+
+ private:
+  void applyDefined(const CssStyle& base) {
     if (base.hasTextAlign()) {
       textAlign = base.textAlign;
       defined.textAlign = 1;
@@ -352,6 +360,7 @@ struct CssStyle {
     }
   }
 
+ public:
   [[nodiscard]] bool hasTextAlign() const { return defined.textAlign; }
   [[nodiscard]] bool hasFontStyle() const { return defined.fontStyle; }
   [[nodiscard]] bool hasFontWeight() const { return defined.fontWeight; }

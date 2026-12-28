@@ -1,7 +1,7 @@
 add_executable(PluginPickerLayoutTest
   PluginPickerLayoutTest.cpp
   ${REPO_ROOT}/lib/EpdFont/EpdFont.cpp
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
+  $<TARGET_OBJECTS:test_utf8>
   ${REPO_ROOT}/freeink-sdk/libs/ui/FreeInkUI/src/FreeInkUI.cpp
 )
 target_include_directories(PluginPickerLayoutTest PRIVATE

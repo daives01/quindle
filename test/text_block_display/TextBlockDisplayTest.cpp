@@ -196,3 +196,12 @@ TEST_P(TextBlockDisplayLayout, RoundTripsDisplayFormsWithOptionalFocusArrays) {
 
 INSTANTIATE_TEST_SUITE_P(WordCounts, TextBlockDisplayLayout,
                          testing::Combine(testing::Values<uint16_t>(1, 2, 3, 4), testing::Bool()));
+
+TEST(TextBlockDisplay, PreservesSparseRubyAnnotations) {
+  TextBlock block({"本", "を", "読む"}, {0, 30, 60},
+                  {EpdFontFamily::REGULAR, EpdFontFamily::REGULAR, EpdFontFamily::REGULAR}, {}, {}, BlockStyle(),
+                  {"ほん", "", "よむ"});
+  const auto restored = roundTrip(block, "ruby.bin");
+  ASSERT_NE(restored, nullptr);
+  EXPECT_EQ(restored->getRubyTexts(), block.getRubyTexts());
+}

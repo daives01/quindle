@@ -319,22 +319,21 @@ bool Xtc::generateThumbBmp(int height) const {
 
   // Only scale down, never up
   if (scale >= 1.0f) {
-    // Page is already small enough, just use cover.bmp
-    // Copy cover.bmp to thumb.bmp
-    if (generateCoverBmp()) {
-      HalFile src, dst;
-      if (Storage.openFileForRead("XTC", getCoverBmpPath(), src)) {
-        if (Storage.openFileForWrite("XTC", getThumbBmpPath(height), dst)) {
-          uint8_t buffer[512];
-          while (src.available()) {
-            size_t bytesRead = src.read(buffer, sizeof(buffer));
-            dst.write(buffer, bytesRead);
-          }
-        }
-      }
-      LOG_DBG("XTC", "Copied cover to thumb (no scaling needed)");
-      return Storage.exists(getThumbBmpPath(height).c_str());
+    HalFile src, dst;
+    const auto path = getThumbBmpPath(height);
+    if (!generateCoverBmp() || !Storage.openFileForRead("XTC", getCoverBmpPath(), src) ||
+        !Storage.openFileForWrite("XTC", path, dst)) {
+      return false;
     }
+    uint8_t buffer[512];
+    size_t copied = 0;
+    while (copied < src.size()) {
+      const int n = src.read(buffer, sizeof(buffer));
+      if (n <= 0 || dst.write(buffer, n) != static_cast<size_t>(n)) break;
+      copied += n;
+    }
+    if (dst.close() && copied == src.size()) return true;
+    Storage.remove(path.c_str());
     return false;
   }
 

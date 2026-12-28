@@ -1,6 +1,7 @@
 """Run with python3 test/test_remote_button_input.py (requires a host C++ compiler)."""
 
 from pathlib import Path
+from host_sources import emit_sources
 import subprocess
 import tempfile
 
@@ -456,12 +457,14 @@ void checkSleepDispatch(MappedInputManager& input, HalGPIO& gpio) {
 }
 """
 harness = harness.replace("void checkRemoteButtons() {", dispatch_harness + "void checkRemoteButtons() {")
+
+emit_sources({"remote_input.cpp": "#include <initializer_list>\n" + harness, "HalGPIO.h": stub})
 with tempfile.TemporaryDirectory() as directory:
     directory = Path(directory)
     (directory / "HalGPIO.h").write_text(stub)
+    (directory / "remote_input.cpp").write_text("#include <initializer_list>\n" + harness)
     cpp = directory / "remote_input.cpp"
     executable = directory / "remote_input"
-    cpp.write_text("#include <initializer_list>\n" + harness)
     for hook_flags in ([], ["-DCROSSPOINT_SERIAL_TEST_HOOKS"]):
         for touch in (0, 1):
             subprocess.run([

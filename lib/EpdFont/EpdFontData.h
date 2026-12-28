@@ -149,12 +149,17 @@ typedef struct {
 
 // Firmware-generated faces only. SD fonts and scalable callbacks retain EpdGlyph.
 struct EpdBuiltinGlyph {
-  uint8_t width, height;
-  uint16_t advanceX;
-  int8_t left, top;
+  uint16_t widthAdvance;
+  uint16_t leftVertical;
   uint16_t dataOffset;
+
+  // The generator falls back to EpdGlyph outside these ranges. Zero height implies zero top.
+  constexpr EpdBuiltinGlyph(int width, int height, int advance, int left, int top, uint16_t offset)
+      : widthAdvance((advance << 6) | width),
+        leftVertical(((left + 22) << 11) | (height ? 1 + (height - 1) * 46 + top + 3 : 0)),
+        dataOffset(offset) {}
 };
-static_assert(sizeof(EpdBuiltinGlyph) == 8);
+static_assert(sizeof(EpdBuiltinGlyph) == 6);
 
 /// Compressed font group: a DEFLATE-compressed block of glyph bitmaps
 typedef struct {
@@ -286,9 +291,15 @@ struct EpdFontData {
   const EpdGlyph& glyphAt(uint32_t index, EpdGlyph& decoded) const {
     if (!builtinGlyphs) return glyph[index];
     const auto& g = builtinGlyphs[index];
-    const unsigned pixels = unsigned(g.width) * g.height;
+    const auto width = static_cast<uint8_t>(g.widthAdvance & 63);
+    const auto advance = static_cast<uint16_t>(g.widthAdvance >> 6);
+    const auto left = static_cast<int16_t>((g.leftVertical >> 11) - 22);
+    const int vertical = g.leftVertical & 2047;
+    const auto height = static_cast<uint8_t>(vertical ? (vertical - 1) / 46 + 1 : 0);
+    const auto top = static_cast<int16_t>(vertical ? (vertical - 1) % 46 - 3 : 0);
+    const unsigned pixels = unsigned(width) * height;
     const auto length = static_cast<uint16_t>(is2Bit ? (pixels + 3) / 4 : (pixels + 7) / 8);
-    decoded = {g.width, g.height, g.advanceX, g.left, g.top, length, g.dataOffset};
+    decoded = {width, height, advance, left, top, length, g.dataOffset};
     return decoded;
   }
 };

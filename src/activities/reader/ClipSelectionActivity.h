@@ -1,11 +1,14 @@
 #pragma once
 
 #include <Epub/Page.h>
+#include <HalMemory.h>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -39,6 +42,14 @@ class ClipSelectionActivity final : public Activity {
   // Restore a previous selection (page offsets relative to the first page) on enter.
   void setInitialSelection(const Selection& selection) { initialSelection = selection; }
 
+  // Returns the saved clipping that holds a word on the first page, or -1.
+  using FindClipping = std::function<int(uint16_t wordIndex, uint32_t startOffset, uint32_t endOffset)>;
+  void setClippingFinder(FindClipping finder) { findClipping = std::move(finder); }
+
+  using LoadPage = std::function<std::unique_ptr<Page>(int)>;
+  void setPageLoader(LoadPage loader) { loadPage = std::move(loader); }
+  void cachePage(const uint8_t* pixels, int pageOffset);
+
   void onEnter() override;
   void loop() override;
   void render(RenderLock&&) override;
@@ -65,11 +76,15 @@ class ClipSelectionActivity final : public Activity {
   static constexpr size_t MAX_SELECTABLE_WORDS = 240;
 
   bool extractWords();
+  void appendWords(size_t firstPage);
+  void loadFollowingPages();
   size_t pageCount() const { return borrowedPages.empty() ? pages.size() : borrowedPages.size(); }
   const Page& pageAt(size_t index) const { return *(borrowedPages.empty() ? pages[index] : borrowedPages[index]); }
   bool isLookup() const { return mode != Mode::Clip; }
   int firstAction() const { return lookupAvailable ? 0 : 1; }
   int actionCount() const { return mode == Mode::DefinitionLookup ? 1 : 4 - firstAction(); }
+  // Until the selection grows, a held highlight can be removed instead of clipped again.
+  bool offersRemove() const { return heldClipping >= 0 && rangeStart == selected; }
   int actionAt(int x, int y) const;
   int closestInRow(uint16_t row, int centerX) const;
   int wordAt(int x, int y) const;
@@ -83,6 +98,8 @@ class ClipSelectionActivity final : public Activity {
   void confirmSelection(ClippingResult::Action action = ClippingResult::Action::Clip);
   void loopButtons();
   bool handleButtons(uint8_t buttons);
+  enum class Handle { Start, End };
+  std::optional<Handle> handleAt(int x, int y) const;
   Rect handleRect(int index, bool start) const;
   Rect actionRect() const;
   int selectionTop() const;
@@ -104,6 +121,8 @@ class ClipSelectionActivity final : public Activity {
   const int initialY;
   const Mode mode;
   bool lookupAvailable = false;
+  FindClipping findClipping;
+  int heldClipping = -1;
   OptionPopup actionPopup;
   // ponytail: retain 16 button frames during refresh; increase only if overflow is observed.
   std::array<uint8_t, 16> pendingButtons{};
@@ -112,13 +131,18 @@ class ClipSelectionActivity final : public Activity {
   int fontId = 0;
   int lineHeight = 0;
   std::unique_ptr<WordBox[]> words;
+  LoadPage loadPage;
+  size_t capacity = 0;
+  bool paragraphStartPending = false;
   size_t wordCount = 0;
   int selected = 0;
   int rangeStart = -1;
   uint8_t currentPageOffset = 0;
   uint16_t rowCount = 0;
   bool touchDragSelecting = false;
-  bool ignoreInitialTouch = false;
+  bool initialTouchHeld = false;
+  int dragX = -1;
+  int dragY = 0;
   int dragOffsetX = 0;
   int dragOffsetY = 0;
   bool touchDragHasMoved = false;
@@ -126,6 +150,8 @@ class ClipSelectionActivity final : public Activity {
   int touchDragStartY = 0;
   int touchDragPageEndIndex = -1;
   unsigned long touchDragPageEndHeldSince = 0;
+  HalMemory::PsramBuffer background;
+  int backgroundPage = -1;
   int lastRenderedSelected = -1;
   int lastRenderedRangeStart = -1;
   int lastRenderedPageOffset = -1;

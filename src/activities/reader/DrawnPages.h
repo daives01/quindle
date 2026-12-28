@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <vector>
 
-// A text page of the open chapter as it goes to the panel, but without the status bar, which can
+// A page of the open chapter as it goes to the panel, but without the status bar, which can
 // change while the page waits.
 struct DrawnPage {
   int number = -1;
@@ -17,6 +17,8 @@ struct DrawnPage {
   uint32_t visibleTextOffset = 0;
   std::vector<FootnoteEntry> footnotes;
   std::vector<PageLink> links;
+  bool marked = false;
+  bool picture = false;           // shown directly: its gray planes hold the whole page, not only the grays
   HalMemory::PsramBuffer planes;  // black and white, then the low and high gray plane
 
   uint8_t* plane(const int index, const size_t bytes) const { return planes.get() + index * bytes; }
@@ -34,6 +36,9 @@ class DrawnPages {
     int pageCount = 0;
     uint8_t orientation = 0;
     bool gray = false;
+    bool pictures = false;  // pages with pictures are drawn too
+    bool direct = false;    // their pictures have grays; otherwise they are dithered
+    bool inverted = false;
     bool operator==(const Look&) const = default;
   };
 

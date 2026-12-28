@@ -33,7 +33,7 @@ inline constexpr uint8_t CLIX_FORMAT_VERSION = 3;
 // Bump when the fold, a permutation's sort key or the skipped folders change.
 // Forces fold and ranks to be rebuilt while firstSeen values are preserved, so
 // arrival history survives.
-inline constexpr uint8_t CLIX_FOLD_VERSION = 6;
+inline constexpr uint8_t CLIX_FOLD_VERSION = 8;
 
 inline constexpr uint32_t CLIX_ALIGN = 512;
 inline constexpr size_t CLIX_FOLD_BYTES = 96;
@@ -61,6 +61,7 @@ inline uint64_t clixPathHash(const char* data, const size_t len) {
 enum ClixFlags : uint8_t {
   CLIX_FLAG_RANKS_DEGRADED = 1 << 0,
   CLIX_FLAG_DEDUP_DEGRADED = 1 << 1,
+  CLIX_FLAG_TRUNCATED = 1 << 2,
 };
 
 enum ClixMetadataStatus : uint8_t {

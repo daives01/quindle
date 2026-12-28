@@ -54,6 +54,8 @@ void Store::load() {
     feed.id = from["id"] | 0u;
     feed.title = from["title"] | "";
     feed.url = from["url"] | "";
+    feed.etag = from["etag"] | "";
+    feed.lastModified = from["lastModified"] | "";
     feed.failed = from["failed"] | false;
     if (feed.id == 0 || feed.url.empty()) continue;
     const JsonArrayConst seen = from["seen"].as<JsonArrayConst>();
@@ -108,6 +110,8 @@ bool Store::writeIndex() const {
     to["id"] = feed.id;
     to["title"] = feed.title;
     to["url"] = feed.url;
+    if (!feed.etag.empty()) to["etag"] = feed.etag;
+    if (!feed.lastModified.empty()) to["lastModified"] = feed.lastModified;
     if (feed.failed) to["failed"] = true;
     const JsonArray seen = to["seen"].to<JsonArray>();
     for (const uint32_t id : feed.seen) seen.add(id);

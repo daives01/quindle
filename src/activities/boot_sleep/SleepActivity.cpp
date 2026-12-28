@@ -28,7 +28,6 @@
 #include "ClippingScreen.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
-#include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "images/Logo120.h"
@@ -641,7 +640,10 @@ void releaseSdFontCachesForDecode(const GfxRenderer& renderer) {
 
 void SleepActivity::onEnter() {
   Activity::onEnter();
+  // A puzzle may still have refresh passes using the frame and panel buffers.
+  RenderLock lock(*this);
 
+  renderer.setOrientation(frameOrientation);
   const bool renderQuickResume =
       SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
       (fromTimeout &&
@@ -654,28 +656,16 @@ void SleepActivity::onEnter() {
     return renderLastScreenSleepScreen();
   }
 
-  const bool frameWasInverted = display.isInverted();
-
-  // The remaining sleep screens draw fresh content in normal polarity. This
-  // activity draws directly from onEnter (outside ActivityManager's
-  // per-render polarity resolution), so clear any inversion left over from a
-  // night-mode reader render.
-  display.setInverted(false);
-
   const uint8_t sleepScreen = SETTINGS.sleepScreen;
   if (sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::TRANSPARENT_CUSTOM ||
       sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::COVER_TRANSPARENT) {
     // Transparent mode retains the current framebuffer. Materialize any
     // output-level inversion first so the retained content keeps its visible
     // polarity after the display driver returns to normal.
-    if (frameWasInverted) renderer.invertScreen();
-    if (APP_STATE.lastSleepFromReader) {
-      ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
-    }
+    if (display.isInverted()) renderer.invertScreen();
+    display.setInverted(false);
     drawSleepPopupPreservingFrame(renderer);
-    if (APP_STATE.lastSleepFromReader) {
-      renderer.setOrientation(GfxRenderer::Orientation::Portrait);
-    }
+    renderer.setOrientation(GfxRenderer::Orientation::Portrait);
     // Under the popup, before the sleep screen replaces it: the measurement
     // lightens dark areas of whatever is shown. Only on USB power: it adds
     // about 9 s to every sleep.
@@ -687,17 +677,20 @@ void SleepActivity::onEnter() {
     return renderTransparentCustomSleepScreen();
   }
 
-  // Show popup with reader orientation only when going to sleep from reader
-  if (APP_STATE.lastSleepFromReader) {
-    ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
-    GUI.drawPopup(renderer, tr(STR_ENTERING_SLEEP));
-    renderer.setOrientation(GfxRenderer::Orientation::Portrait);
-  } else {
+  const bool calibrate = gpio.isUsbConnected();
+  if (calibrate || (sleepScreen != CrossPointSettings::DARK && sleepScreen != CrossPointSettings::LIGHT)) {
     GUI.drawPopup(renderer, tr(STR_ENTERING_SLEEP));
   }
+  renderer.setOrientation(GfxRenderer::Orientation::Portrait);
   // Under the popup, before the sleep screen replaces it (see above). Quick
   // Resume keeps its frame, so it never measures.
-  if (gpio.isUsbConnected()) display.refreshVcom();
+  if (calibrate) display.refreshVcom();
+
+  // The remaining sleep screens draw fresh content in normal polarity. This
+  // activity draws directly from onEnter (outside ActivityManager's
+  // per-render polarity resolution), so clear any inversion left over from
+  // night mode, but only now: the popup is drawn over the old frame.
+  display.setInverted(false);
 
   switch (SETTINGS.sleepScreen) {
     case (CrossPointSettings::SLEEP_SCREEN_MODE::BLANK):
@@ -780,10 +773,7 @@ void SleepActivity::renderCustomSleepScreen() const {
 
   std::string selectedPath;
   selectRandomSleepFile("/.sleep", "/sleep", SleepRecentKind::Standard, selectedPath);
-  if (!selectedPath.empty()) {
-    delay(100);
-    if (renderCustomSleepBmp(selectedPath)) return;
-  }
+  if (!selectedPath.empty() && renderCustomSleepBmp(selectedPath)) return;
   // Outside the folders, so it is not part of the random pick.
   if (renderCustomSleepBmp("/sleep.bmp")) return;
 
@@ -794,11 +784,6 @@ void SleepActivity::renderCustomSleepScreen() const {
 // the multi-flash GC waveform (0xF7) that FULL_REFRESH selects (#2471's blinking
 // complaint), except on Metalio.
 void SleepActivity::renderDefaultSleepScreen() const {
-  if (SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::TRANSPARENT_CUSTOM &&
-      SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::COVER_TRANSPARENT) {
-    renderBlankSleepScreen();
-  }
-
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
 
@@ -1100,8 +1085,10 @@ void SleepActivity::renderLastScreenSleepScreen() const {
   const int d = std::max(0, radius - bottom);
   const int intrusion =
       radius > 0 ? static_cast<int>(std::ceil(radius - std::sqrt(static_cast<float>(radius * radius - d * d)))) : 0;
-  renderer.drawImage(MoonIcon, std::max(left, intrusion), renderer.getScreenHeight() - bottom - MOONICON_HEIGHT,
-                     MOONICON_WIDTH, MOONICON_HEIGHT);
+  const int x = std::max(left, intrusion);
+  const int y = renderer.getScreenHeight() - bottom - MOONICON_HEIGHT;
+  renderer.fillRect(x, y, MOONICON_WIDTH, MOONICON_HEIGHT, false);
+  renderer.drawIcon(MoonIcon, x, y, MOONICON_WIDTH);
   // Only the moon differs from the displayed frame, so a differential FAST
   // update adds it without the flashing clean pass (which sweeps the panel
   // through the inverse — a full white flash on a night-mode page).

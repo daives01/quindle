@@ -1,10 +1,15 @@
 #include "TocNavParser.h"
 
-#include <FsHelpers.h>
 #include <Logging.h>
 #include <XmlParserUtils.h>
 
 #include "Epub/BookMetadataCache.h"
+#include "Epub/Href.h"
+#include "Epub/HtmlEntityHandler.h"
+
+namespace {
+constexpr size_t MAX_LABEL_BYTES = 1024;
+}
 
 bool TocNavParser::setup() {
   parser = XML_ParserCreate(nullptr);
@@ -16,6 +21,7 @@ bool TocNavParser::setup() {
   XML_SetUserData(parser, this);
   XML_SetElementHandler(parser, startElement, endElement);
   XML_SetCharacterDataHandler(parser, characterData);
+  XML_SetDefaultHandlerExpand(parser, htmlEntity<characterData>);
   return true;
 }
 
@@ -116,7 +122,7 @@ void XMLCALL TocNavParser::characterData(void* userData, const XML_Char* s, cons
 
   // Only collect text when inside an anchor within the TOC nav
   if (self->state == IN_ANCHOR) {
-    self->currentLabel.append(s, len);
+    if (self->currentLabel.size() + len <= MAX_LABEL_BYTES) self->currentLabel.append(s, len);
   }
 }
 
@@ -126,15 +132,8 @@ void XMLCALL TocNavParser::endElement(void* userData, const XML_Char* name) {
   if (strcmp(name, "a") == 0 && self->state == IN_ANCHOR) {
     // Create TOC entry when closing anchor tag (we have all data now)
     if (!self->currentLabel.empty() && !self->currentHref.empty()) {
-      const std::string rawTarget = self->baseContentPath + self->currentHref;
-      const size_t pos = rawTarget.find('#');
-      const std::string rawPath = pos == std::string::npos ? rawTarget : rawTarget.substr(0, pos);
-      std::string href = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(rawPath));
       std::string anchor;
-
-      if (pos != std::string::npos) {
-        anchor = FsHelpers::decodeUriEscapes(rawTarget.substr(pos + 1));
-      }
+      const auto href = epub::resolveHref(self->navPath, self->currentHref, anchor);
 
       if (self->cache) {
         // olDepth gives us the nesting level (1-based from the outer ol)

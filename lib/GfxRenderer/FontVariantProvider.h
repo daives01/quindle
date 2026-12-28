@@ -13,6 +13,7 @@ struct FontVariantProvider {
 
   // Resolves a book-embedded family at the requested reader font scale.
   int (*resolveFamily)(void* ctx, uint32_t family, float scale) = nullptr;
+  bool (*hasFamilies)() = nullptr;
 
   int resolveFont(const int fontId, const float scale) const {
     // Keep small CSS size adjustments from selecting a different font size.

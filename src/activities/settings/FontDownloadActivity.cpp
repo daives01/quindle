@@ -408,15 +408,19 @@ bool FontDownloadActivity::parseManifest(HalFile& manifestFile) {
     }
     family.fileCount = fileEntryCount_ - family.fileStart;
 
-    family.installed = fontInstaller_.isFamilyInstalled(str(family.name));
+    const auto* installed = sdFontSystem.registry().findFamily(str(family.name));
+    family.installed = installed != nullptr;
 
     // Detect updates by comparing manifest file sizes with files on disk.
     // Not a checksum, but a size mismatch reliably indicates a rebuild in practice.
-    if (family.installed) {
+    if (installed && !installed->vector) {
       for (uint32_t i = 0; i < family.fileCount; i++) {
         const ManifestFile& file = files_[family.fileStart + i];
         char path[128];
-        FontInstaller::buildFontPath(str(family.name), str(file.name), path, sizeof(path));
+        if (!FontInstaller::buildFontPath(str(family.name), str(file.name), path, sizeof(path))) {
+          errorMessage_ = tr(STR_INVALID_FONT_MANIFEST);
+          return false;
+        }
         HalFile f;
         if (Storage.openFileForRead("FONT", path, f)) {
           size_t actual = f.fileSize();
@@ -589,7 +593,7 @@ bool FontDownloadActivity::computeFileCrc32(const char* path, uint32_t& outCrc) 
   uint32_t crc = 0;
   while (f.available()) {
     const int n = f.read(buf, BUF_SIZE);
-    if (n <= 0) break;
+    if (n <= 0) return false;
     crc = esp_rom_crc32_le(crc, buf, static_cast<uint32_t>(n));
   }
   outCrc = crc;
@@ -645,6 +649,21 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
     return;
   }
 
+  // A cancellation or bad checksum must leave the installed family intact.
+  const auto fontPath = [&](uint32_t index) {
+    char path[128];
+    if (!FontInstaller::buildFontPath(str(family.name), str(files_[family.fileStart + index].name), path, sizeof(path)))
+      return std::string();
+    return std::string(path);
+  };
+  uint32_t staged = 0;
+  ScopedCleanup cleanup{[&] {
+    for (uint32_t i = 0; i < staged; ++i) {
+      const auto path = fontPath(i);
+      if (!path.empty()) Storage.remove((path + ".tmp").c_str());
+    }
+  }};
+
   for (uint32_t i = 0; i < family.fileCount; i++) {
     const ManifestFile& file = files_[family.fileStart + i];
 
@@ -655,16 +674,20 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
     }
     requestUpdateAndWait();
 
-    char destPath[128];
-    FontInstaller::buildFontPath(str(family.name), str(file.name), destPath, sizeof(destPath));
+    const auto path = fontPath(i);
+    if (path.empty()) {
+      RenderLock lock(*this);
+      state_ = ERROR;
+      errorMessage_ = tr(STR_INVALID_FONT_MANIFEST);
+      return;
+    }
+    const auto tmp = path + ".tmp";
 
     downloadUrl_.assign(baseUrl_).append(str(file.name));
 
     auto result = HttpDownloader::downloadToFile(
-        downloadUrl_, destPath,
+        downloadUrl_, tmp,
         [this](size_t downloaded, size_t total) {
-          fileProgress_ = downloaded;
-          fileTotal_ = total;
           mappedInput.update(true);
           if (mappedInput.isPressed(MappedInputManager::Button::Back) ||
               mappedInput.wasPressed(MappedInputManager::Button::Back)) {
@@ -679,6 +702,9 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
           // Progress arrives on every chunk, and each fast repaint drives the
           // screen's black pixels again; repaint at most every 5 s.
           if (millis() - lastProgressRepaintMs_ >= 5000) {
+            RenderLock lock(*this);
+            fileProgress_ = downloaded;
+            fileTotal_ = total;
             lastProgressRepaintMs_ = millis();
             requestUpdate(true);
           }
@@ -687,12 +713,9 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
         // HTTP: the CRC check below (manifest fetched over TLS) covers
         // integrity, and skipping the second TLS session keeps the C3 heap out
         // of MEMORY_E territory.
-        &cancelRequested_, "", "", /*headers=*/{}, /*downgradeRedirectsToHttp=*/true);
+        [this] { return cancelRequested_; }, "", "", /*headers=*/{}, /*downgradeRedirectsToHttp=*/true);
 
     if (result == HttpDownloader::ABORTED) {
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
       if (goHomeRequested_) {
         onGoHome();
         return;
@@ -700,28 +723,23 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
       {
         RenderLock lock(*this);
         state_ = FAMILY_LIST;
-        rowsDirty_ = true;  // installed/hasUpdate just changed above
+        rowsDirty_ = true;
       }
       return;
     }
 
     if (result != HttpDownloader::OK) {
       LOG_ERR("FONT", "Download failed: %s (%d)", str(file.name), result);
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
       RenderLock lock(*this);
       state_ = ERROR;
       errorMessage_ = std::string("Download failed: ") + str(file.name);
       return;
     }
 
+    ++staged;
     uint32_t actualCrc = 0;
-    if (!computeFileCrc32(destPath, actualCrc)) {
-      LOG_ERR("FONT", "Failed to open file for CRC check: %s", destPath);
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
+    if (!computeFileCrc32(tmp.c_str(), actualCrc)) {
+      LOG_ERR("FONT", "Failed to open file for CRC check: %s", tmp.c_str());
       RenderLock lock(*this);
       state_ = ERROR;
       errorMessage_ = std::string("Failed to compute checksum: ") + str(file.name);
@@ -729,9 +747,6 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
     }
     if (actualCrc != file.crc32) {
       LOG_ERR("FONT", "CRC32 mismatch for %s: got %08x expected %08x", str(file.name), actualCrc, file.crc32);
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
       RenderLock lock(*this);
       state_ = ERROR;
       errorMessage_ = std::string("Checksum mismatch: ") + str(file.name);
@@ -739,11 +754,8 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
     }
     LOG_DBG("FONT", "Downloaded %s (size=%u crc32=%08x)", str(file.name), file.size, actualCrc);
 
-    if (!fontInstaller_.validateCpfontFile(destPath)) {
-      LOG_ERR("FONT", "Invalid .cpfont: %s", destPath);
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
+    if (!fontInstaller_.validateCpfontFile(tmp.c_str())) {
+      LOG_ERR("FONT", "Invalid .cpfont: %s", tmp.c_str());
       RenderLock lock(*this);
       state_ = ERROR;
       errorMessage_ = std::string("Invalid font file: ") + str(file.name);
@@ -752,6 +764,17 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
     currentFileIndex_++;
   }
 
+  for (uint32_t i = 0; i < family.fileCount; ++i) {
+    const auto path = fontPath(i);
+    if (path.empty() || !Storage.replaceFile((path + ".tmp").c_str(), path.c_str())) {
+      sdFontSystem.refreshRegistry();
+      RenderLock lock(*this);
+      state_ = ERROR;
+      errorMessage_ = tr(STR_CARD_WRITE_ERROR);
+      return;
+    }
+  }
+  staged = 0;
   sdFontSystem.refreshRegistry();
   family.installed = true;
   family.hasUpdate = false;
@@ -792,6 +815,7 @@ void FontDownloadActivity::onDeleteConfirmationResult(const ActivityResult& resu
   if (fontInstaller_.deleteFamily(str(family.name)) != FontInstaller::Error::OK) {
     RenderLock lock(*this);
     state_ = ERROR;
+    downloadingFamilyIndex_ = -1;
     errorMessage_ = "Failed to delete font";
   } else {
     sdFontSystem.refreshRegistry();
@@ -962,15 +986,26 @@ bool FontDownloadActivity::handleCustomInput() {
       {
         RenderLock lock(*this);
         state_ = FAMILY_LIST;
-        rowsDirty_ = true;  // the failed download reset installed/hasUpdate
+        rowsDirty_ = true;
       }
       requestUpdate();
     } else {
       int x = 0;
       int y = 0;
       if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y)) {
+        if (downloadingFamilyIndex_ < 0 && !families_.empty()) {
+          {
+            RenderLock lock(*this);
+            state_ = FAMILY_LIST;
+          }
+          promptDeleteSelectedFamily();
+          return true;
+        }
         if (downloadingFamilyIndex_ >= 0 && downloadingFamilyIndex_ < static_cast<int>(families_.size())) {
-          downloadFamily(families_[downloadingFamilyIndex_]);
+          auto& family = families_[downloadingFamilyIndex_];
+          currentFileIndex_ = 0;
+          currentFileTotal_ = family.fileCount;
+          downloadFamily(family);
           requestUpdateAndWait();
           return true;
         }

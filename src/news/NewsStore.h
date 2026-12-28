@@ -16,8 +16,10 @@ struct Feed {
   uint32_t id = 0;
   std::string title;
   std::string url;
-  bool failed = false;         // the last refresh did not reach it
+  bool failed = false;         // the feed or an attached book failed to load
   std::vector<uint32_t> seen;  // items the feed still lists, so removed articles stay away
+  std::string etag = {};
+  std::string lastModified = {};
 };
 
 struct SavedArticle {
@@ -44,6 +46,7 @@ class Store {
   void fileCreated(uint32_t id) { created.push_back(id); }
   // On failure reloads the previous index. Callers must discard pointers into the store.
   bool save();
+  bool hasPendingFiles() const { return !created.empty() || !removed.empty(); }
 
   Feed* feed(uint32_t id);
   SavedArticle* article(uint32_t id);

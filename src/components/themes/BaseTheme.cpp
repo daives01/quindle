@@ -1081,9 +1081,10 @@ void BaseTheme::drawSelectionHandle(const GfxRenderer& renderer, const Rect rect
 }
 
 void BaseTheme::drawSelectionActions(const GfxRenderer& renderer, const Rect rect, const int count,
-                                     const int firstAction) {
+                                     const int firstAction, const bool remove) {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const char* labels[] = {tr(STR_LOOKUP), tr(STR_CLIP), tr(STR_BOOKMARK_OPTION), tr(STR_SEARCH)};
+  const char* labels[] = {tr(STR_LOOKUP), remove ? tr(STR_REMOVE_CLIPPING) : tr(STR_CLIP), tr(STR_BOOKMARK_OPTION),
+                          tr(STR_SEARCH)};
   for (int i = 0; i < count; ++i) {
     const Rect button = selectionGeometry::button(rect, i, metrics.menuSpacing, count);
     renderer.fillRoundedRect(button.x, button.y, button.width, button.height, metrics.controlRadius, Color::White);

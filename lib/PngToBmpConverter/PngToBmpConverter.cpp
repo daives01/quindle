@@ -415,6 +415,12 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
       return false;
   }
 
+  if ((colorType == PNG_COLOR_RGB || colorType == PNG_COLOR_GRAYSCALE_ALPHA || colorType == PNG_COLOR_RGBA) &&
+      bitDepth != 8 && bitDepth != 16) {
+    LOG_ERR("PNG", "Unsupported bit depth %u for color type %d", bitDepth, colorType);
+    return false;
+  }
+
   // Validate raw row bytes won't cause memory issues
   if (rawRowBytes > 16384) {
     LOG_ERR("PNG", "Row too large: %u bytes", rawRowBytes);

@@ -96,3 +96,15 @@ TEST(TextSearch, SelectionLosesThePunctuationAroundIt) {
   EXPECT_EQ(TextSearch::phrase("\xE2\x80\xA6"), "");
   EXPECT_EQ(TextSearch::phrase(std::string(200, 'a')).size(), TextSearch::MAX_QUERY);
 }
+
+TEST(TextSearch, LongCombiningRunKeepsSnippetOnUtf8Boundary) {
+  std::string text = "a";
+  for (int i = 0; i < 10000; ++i) text += "\xcc\x81";
+  auto matches = searchBody("ab", text + "b");
+  ASSERT_EQ(matches.size(), 1u);
+  EXPECT_EQ(matches.front().end, 10002u);
+  const auto& snippet = matches.front().snippet;
+  ASSERT_FALSE(snippet.empty());
+  EXPECT_LE(snippet.size(), 512u);
+  EXPECT_EQ(snippet.front(), '\xcc');
+}

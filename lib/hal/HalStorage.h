@@ -27,12 +27,13 @@ class HalStorage {
   // the bus pads (no-op on SPI boards). Call only after all file users have
   // stopped; open HalFiles become invalid. A deep-sleep wake resets the MCU and
   // mounts storage again through begin().
-  void prepareForDeepSleep();
+  // On failure the card stays mounted.
+  bool prepareForDeepSleep();
   // USB Drive exclusively owns the SD card while active. Callers must stop
   // all filesystem work before beginUsbDrive(), then reboot after endUsbDrive().
   bool beginUsbDrive();
   bool disconnectUsbDriveHost();
-  void endUsbDrive();
+  bool endUsbDrive();
   UsbDriveState usbDriveState() const;
   bool usbDriveHostSuspended() const;
   // Card capacity and used space (the first used-space call scans the FAT; the SDK caches it ~20 s).

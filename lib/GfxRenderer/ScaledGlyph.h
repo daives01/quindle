@@ -7,6 +7,14 @@
 // GfxRenderer, so the host tests exercise them directly.
 namespace scaledGlyph {
 
+// Keep the antialiased edge about one pixel wide as a drop cap grows.
+// Coverage is 16.16, centred on the midpoint between white and black.
+constexpr int interpolatedLevel(int coverage, int scale256) {
+  if (scale256 <= 256) return (coverage + (1 << 15)) >> 16;
+  const int64_t offset = static_cast<int64_t>(coverage - (3 << 15)) * scale256;
+  return std::clamp(static_cast<int>((offset + (2 << 24)) >> 24), 0, 3);
+}
+
 // SUP/SUB glyphs draw at half size.
 constexpr int SUP_SUB_SCALE_NUM = 1;
 constexpr int SUP_SUB_SCALE_DEN = 2;

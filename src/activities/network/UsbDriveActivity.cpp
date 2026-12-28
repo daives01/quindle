@@ -1,8 +1,10 @@
 #include "UsbDriveActivity.h"
 
 #include <Arduino.h>
+#include <HalGPIO.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <LibraryBuilder.h>
 
 #include "MappedInputManager.h"
 #include "SdCardFontSystem.h"
@@ -22,6 +24,8 @@ void UsbDriveActivity::onEnter() {
 
   // Show the safety instructions before giving the raw SD card to the USB host.
   requestUpdateAndWait();
+  // The host can change any book, and the card stays detached until reboot.
+  library::markLibraryIndexDirty();
   if (!Storage.beginUsbDrive()) {
     LOG_ERR("USB", "Unable to start USB Drive");
     preparing = false;
@@ -44,6 +48,10 @@ void UsbDriveActivity::onExit() {
 }
 
 void UsbDriveActivity::loop() {
+  if (teardownFailures > 0) {
+    if (millis() - forcedDisconnectRequestedAt >= FORCED_DISCONNECT_TIMEOUT_MS) restartToHome();
+    return;
+  }
   if (!startFailed) {
     const State nextState = Storage.usbDriveState();
     if (nextState != state) {
@@ -52,20 +60,13 @@ void UsbDriveActivity::loop() {
     }
   }
 
-  // A battery-powered USB device may stay mounted after cable removal. End
-  // sustained suspend sessions too; host sleep intentionally has the same policy.
-  if (state == State::Connected && Storage.usbDriveHostSuspended()) {
-    if (!hostSuspendPending) {
-      hostSuspendPending = true;
-      hostSuspendStartedAt = millis();
-    } else if (millis() - hostSuspendStartedAt >= HOST_SUSPEND_TIMEOUT_MS) {
-      LOG_INF("USB", "USB Drive host suspend timed out; ending session");
-      // endUsbDrive() soft-disconnects before teardown and reboot.
-      restartToHome();
-      return;
-    }
-  } else {
-    hostSuspendPending = false;
+  // A sleeping computer keeps the card mounted. A pulled cable looks the same, but brings no power.
+  if (state != State::Connected || !Storage.usbDriveHostSuspended() || gpio.isUsbConnected()) {
+    suspendedSince = millis();
+  } else if (millis() - suspendedSince >= HOST_SUSPEND_TIMEOUT_MS) {
+    LOG_INF("USB", "USB Drive cable gone; ending session");
+    restartToHome();
+    return;
   }
 
   if (state == State::WaitingForHost && millis() - hostWaitStartedAt >= HOST_WAIT_TIMEOUT_MS) {
@@ -95,7 +96,9 @@ void UsbDriveActivity::loop() {
     return;
   }
 
-  const bool canExitWithInput = state == State::WaitingForHost || startFailed;
+  // A suspended host may still have the card mounted. Only leave on explicit input or eject/disconnect.
+  const bool canExitWithInput =
+      state == State::WaitingForHost || startFailed || (state == State::Connected && Storage.usbDriveHostSuspended());
   if (canExitWithInput && (mappedInput.wasPressed(MappedInputManager::Button::Back) ||
                            mappedInput.wasPressed(MappedInputManager::Button::Power) || mappedInput.wasHomeGesture())) {
     if (mappedInput.wasPressed(MappedInputManager::Button::Power)) mappedInput.consumePowerGesture();
@@ -181,8 +184,16 @@ void UsbDriveActivity::buildDriveScreen(UiScreen& screen) const {
 
 void UsbDriveActivity::restartToHome() {
   if (restartRequested) return;
+  if (!Storage.endUsbDrive() && ++teardownFailures < 5) {
+    forcedDisconnectRequestedAt = millis();
+    if (teardownFailures == 1) {
+      LOG_ERR("USB", "Card sync failed, retrying before reboot");
+      state = State::IoError;
+      requestUpdate();
+    }
+    return;
+  }
   restartRequested = true;
-  Storage.endUsbDrive();
   delay(20);
   restartToHomeAfterStorageHandoff();
 }

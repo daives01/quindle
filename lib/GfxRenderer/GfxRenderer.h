@@ -205,6 +205,7 @@ class GfxRenderer {
   int resolveFontVariant(const int fontId, const float scale) const {
     return fontVariantProvider_.resolveFont(fontId, scale);
   }
+  bool hasFontFamilies() const { return fontVariantProvider_.hasFamilies && fontVariantProvider_.hasFamilies(); }
   int resolveFontFamily(const uint32_t family, const float scale) const {
     return fontVariantProvider_.resolveFamily
                ? fontVariantProvider_.resolveFamily(fontVariantProvider_.ctx, family, scale)
@@ -320,7 +321,7 @@ class GfxRenderer {
   void drawPixel(int x, int y, bool state = true) const;
   // Draw glyph ink with clipping and orientation resolved once per glyph.
   void drawGlyphBitmap(const uint8_t* bitmap, int width, int height, const glyphBitmap::Frame& frame, bool twoBit,
-                       RenderMode mode, bool state) const;
+                       RenderMode mode, bool state, const GlyphBitmapSource* source = nullptr) const;
   void drawLine(int x1, int y1, int x2, int y2, bool state = true) const;
   void drawLine(int x1, int y1, int x2, int y2, int lineWidth, bool state) const;
   void drawArc(int maxRadius, int cx, int cy, int xDir, int yDir, int lineWidth, bool state) const;
@@ -467,6 +468,8 @@ class GfxRenderer {
   void displayGrayBuffer() const;
   // Active input encoding, used when drawing monochrome overlays into planes.
   bool grayPlanesAreAbsolute() const { return absoluteGrayPlanes; }
+  // Selects the plane encoding while drawing planes to show later. Reset it before setRenderMode(BW).
+  void setGrayPlanesAbsolute(const bool absolute) const { absoluteGrayPlanes = absolute; }
   // B/W pass: draw 2-bit image pixels as a 2x2 ordered dither instead of
   // "any ink is black". Only for pages that get no image grayscale pass,
   // because overlay gray planes expect every gray pixel black in the base.
@@ -479,6 +482,8 @@ class GfxRenderer {
   // with the same grayscale mode used for the planes.
   void writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* scratch, int yStart, int numRows) const;
   bool storeBwBuffer();  // Returns true if buffer was stored successfully
+  // Copy the snapshot without consuming it or changing the panel baseline.
+  bool copyStoredBwBuffer();
   // Restore and free the stored buffer. resyncPanelBaseline rewrites the
   // controller's differential baseline to the restored frame — correct after
   // a grayscale render (the glass matches the stored BW plane), WRONG when

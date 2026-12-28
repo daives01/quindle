@@ -71,7 +71,7 @@ bool Shelf::save() const {
     item["wait"] = hold.waitDays;
     item["ready"] = hold.ready;
   }
-  if (doc.overflowed()) return false;
+  if (doc.overflowed() || measureJson(doc) > MAX_CACHE_BYTES) return false;
   std::string json;
   serializeJson(doc, json);
   return platform_.files.write(CACHE_PATH, json);
@@ -98,9 +98,12 @@ bool Shelf::update(std::vector<Loan> loans, std::vector<Hold> holds, const Cover
       if (known.id == loan.id && known.card == loan.card) loan.path = known.path;
     }
   }
-  loans_ = std::move(loans);
-  holds_ = std::move(holds);
-  return save();
+  loans_.swap(loans);
+  holds_.swap(holds);
+  if (save()) return true;
+  loans_.swap(loans);
+  holds_.swap(holds);
+  return false;
 }
 
 bool Shelf::onReader(const Loan& loan) const {
@@ -147,7 +150,10 @@ std::string Shelf::newPath(const std::string& title) const {
   const std::string stem = folder_ + "/" + StringUtils::sanitizeFilename(title, MAX_NAME_BYTES);
   for (int n = 1; n < 100; n++) {
     const std::string path = stem + (n == 1 ? "" : " (" + std::to_string(n) + ")") + ".epub";
-    if (!platform_.files.exists(path) && !platform_.files.exists(path + ".rights")) return path;
+    if (!platform_.files.exists(path) && !platform_.files.exists(path + ".rights") &&
+        !platform_.files.exists(path + ".key") && !platform_.files.exists(path + ".part") &&
+        !platform_.files.exists(path + ".rights.tmp"))
+      return path;
   }
   return {};
 }
@@ -167,8 +173,7 @@ Status Shelf::download(const size_t index, LibbyClient& client, AdeptClient& ade
     if (grant.expires != 0 && grant.expires <= platform_.nowMs() / 1000) return Error::Expired;
   }
 
-  const bool again = !loan.path.empty() && files.exists(loan.path);
-  const std::string path = again ? loan.path : newPath(loan.title);
+  std::string path = newPath(loan.title);
   if (path.empty()) return Error::Card;
   const std::string part = path + ".part";
   Status status = platform_.http.download(grant.url, part);
@@ -182,17 +187,17 @@ Status Shelf::download(const size_t index, LibbyClient& client, AdeptClient& ade
   // The licence and key go first, so a book never appears without them.
   const bool licensed = loan.isOpenFormat() ||
                         (files.write(path + ".rights", grant.rights) && files.writeKey(path, grant.key, grant.expires));
-  if (!licensed || !files.replace(part, path)) {
+  if (licensed && files.replace(part, path)) {
+    loan.path.swap(path);
+    if (save()) return {};
+    loan.path.swap(path);
+    if (!files.remove(path)) return Error::Card;
+  } else {
     files.remove(part);
-    if (!again) {
-      files.remove(path + ".rights");
-      files.remove(path + ".key");
-    }
-    return Error::Card;
   }
-  loan.path = path;
-  save();
-  return {};
+  files.remove(path + ".rights");
+  files.remove(path + ".key");
+  return Error::Card;
 }
 
 }  // namespace libby

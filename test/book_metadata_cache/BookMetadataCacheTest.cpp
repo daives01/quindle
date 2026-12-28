@@ -7,10 +7,16 @@
 #include <iterator>
 #include <new>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "Epub/BookMetadataCache.h"
+#include "Epub/Href.h"
+#include "Epub/parsers/CoverImageParser.h"
+#include "Epub/parsers/TocNavParser.h"
+#include "Epub/parsers/TocNcxParser.h"
 #include "ZipFile.h"
+#include "test/Mutations.h"
 #include "test/ScopedTempDir.h"
 
 // Counting allocator: heap bytes allocated while `counting` is set and not yet freed.
@@ -103,6 +109,8 @@ TEST(BookMetadataCacheToc, LinksOnlyEntriesInTheSameSpine) {
   for (int spine : {0, 2, 0, 9, 0}) cache.createTocEntry("Story", chapterHref(spine), "start", 1);
   ASSERT_TRUE(cache.endTocPass() && cache.endWrite());
   ASSERT_TRUE(cache.buildBookBin("book.epub", {}) && cache.load());
+  EXPECT_EQ(cache.getTocAnchors(0).size(), 3u);
+  EXPECT_TRUE(cache.getTocAnchors(1).empty());
   EXPECT_EQ(cache.getSpineEntry(0).tocIndex, 0);
   EXPECT_EQ(cache.getSpineEntry(1).tocIndex, 0);  // inherited
   EXPECT_EQ(cache.getSpineEntry(2).tocIndex, 1);
@@ -118,18 +126,19 @@ TEST(BookMetadataCacheToc, PreviousFormatKeepsProgressDuringUpgrade) {
   const auto dir = tempDir.path().string();
   const auto sizes = buildBook(dir, 1);
   const auto path = tempDir.path() / "book.bin";
-  // One TOC entry: the previous format ends just before its forward link.
-  std::fstream(path, std::ios::in | std::ios::out | std::ios::binary).put(11);
-  std::filesystem::resize_file(path, std::filesystem::file_size(path) - sizeof(int16_t));
+  for (int version : {13, 12, 11}) {
+    std::fstream(path, std::ios::in | std::ios::out | std::ios::binary).put(version);
+    if (version == 11) std::filesystem::resize_file(path, std::filesystem::file_size(path) - sizeof(int16_t));
 
-  bool upgrade = false;
-  BookMetadataCache cache(dir);
-  EXPECT_FALSE(cache.load(&upgrade));
-  EXPECT_TRUE(upgrade);
-  uint32_t before, through, total, first;
-  ASSERT_TRUE(BookMetadataCache::readProgressSizes(dir, 0, before, through, total, first));
-  EXPECT_EQ(through, sizes.front());
-  EXPECT_EQ(total, sizes.front());
+    bool upgrade = false;
+    BookMetadataCache cache(dir);
+    EXPECT_FALSE(cache.load(&upgrade));
+    EXPECT_TRUE(upgrade);
+    uint32_t before, through, total, first;
+    ASSERT_TRUE(BookMetadataCache::readProgressSizes(dir, 0, before, through, total, first));
+    EXPECT_EQ(through, sizes.front());
+    EXPECT_EQ(total, sizes.front());
+  }
 }
 
 TEST(BookMetadataCacheToc, RejectsTruncatedTocInsteadOfPublishingPartialCache) {
@@ -257,4 +266,118 @@ TEST(BookMetadataCacheToc, TitleIsStoredWithoutSoftHyphens) {
   ASSERT_TRUE(cache.buildBookBin("book.epub", {}));
   ASSERT_TRUE(cache.load());
   EXPECT_EQ(cache.getTocEntry(0).title, "Cap\xC3\xADtulo 1 caf\xC3\xA9");
+}
+
+TEST(BookMetadataCacheToc, DamagedCacheKeepsEveryEntryInBounds) {
+  const ScopedTempDir tempDir;
+  const auto dir = tempDir.path().string();
+  buildBook(dir, 3);
+  const auto path = tempDir.path() / "book.bin";
+  std::ifstream input(path, std::ios::binary);
+  const std::string book{std::istreambuf_iterator<char>(input), {}};
+  checkMutations(book, [&](const std::string& damaged) {
+    std::ofstream(path, std::ios::binary).write(damaged.data(), damaged.size());
+    BookMetadataCache cache(dir);
+    if (!cache.load()) return;
+    ASSERT_LE(cache.getSpineCount(), static_cast<int>(book.size()));
+    ASSERT_LE(cache.getTocCount(), static_cast<int>(book.size()));
+    for (int i = 0; i < cache.getSpineCount(); ++i) EXPECT_LE(cache.getSpineEntry(i).href.size(), book.size());
+    for (int i = 0; i < cache.getTocCount(); ++i) {
+      const auto entry = cache.getTocEntry(i);
+      EXPECT_LE(entry.title.size(), book.size());
+      EXPECT_LT(entry.spineIndex, cache.getSpineCount());
+      EXPECT_LT(entry.nextInSpine, cache.getTocCount());
+    }
+  });
+}
+
+TEST(BookMetadataCacheToc, ResolvesReferencesFromTheirSourceDocument) {
+  const ScopedTempDir tempDir;
+  BookMetadataCache cache(tempDir.path().string());
+  ASSERT_TRUE(cache.beginWrite() && cache.beginContentOpfPass());
+  for (auto path : {"notes.xhtml", "OPS/Notes/notes.xhtml", "OPS/Text/ch#1.xhtml"}) cache.createSpineEntry(path);
+  ASSERT_TRUE(cache.endContentOpfPass() && cache.beginTocPass());
+  const std::string ncx = "OPS/Nav/toc.ncx";
+  const std::string xml =
+      "<ncx><navMap><navPoint><navLabel><text>Chapter</text></navLabel>"
+      "<content src='../Text/ch%231.xhtml#sec%201'/></navPoint></navMap></ncx>";
+  TocNcxParser parser(ncx, xml.size(), &cache);
+  ASSERT_TRUE(parser.setup());
+  ASSERT_EQ(parser.write(reinterpret_cast<const uint8_t*>(xml.data()), xml.size()), xml.size());
+  ASSERT_TRUE(cache.endTocPass() && cache.endWrite());
+  ASSERT_TRUE(cache.buildBookBin("book.epub", {}) && cache.load());
+  EXPECT_EQ(cache.getTocEntry(0).spineIndex, 2);
+  EXPECT_EQ(cache.getTocEntry(0).anchor, "sec 1");
+  std::string anchor;
+  EXPECT_EQ(cache.findSpinePath(epub::resolveHref("OPS/Text/ch#1.xhtml", "../Notes/notes.xhtml#n%201", anchor)), 1);
+  EXPECT_EQ(anchor, "n 1");
+  EXPECT_EQ(cache.findSpinePath("missing/notes.xhtml"), -1);
+  EXPECT_EQ(cache.findSpinePath("missing/ch#1.xhtml"), 2);
+}
+
+TEST(BookMetadataCacheToc, NavLinksResolveWithinTheDocumentAndItsDecodedDirectory) {
+  const ScopedTempDir tempDir;
+  BookMetadataCache cache(tempDir.path().string());
+  const std::string nav = "Part#1/nav.xhtml";
+  ASSERT_TRUE(cache.beginWrite() && cache.beginContentOpfPass());
+  cache.createSpineEntry(nav);
+  cache.createSpineEntry("Part#1/next chapter.xhtml");
+  ASSERT_TRUE(cache.endContentOpfPass() && cache.beginTocPass());
+  const std::string xml =
+      "<html><body><nav epub:type='toc'><ol><li><a href='#intro'>Intro&mdash;One</a></li>"
+      "<li><a href='next%20chapter.xhtml#part%202'>Next</a></li></ol></nav></body></html>";
+  TocNavParser parser(nav, xml.size(), &cache);
+  ASSERT_TRUE(parser.setup());
+  ASSERT_EQ(parser.write(reinterpret_cast<const uint8_t*>(xml.data()), xml.size()), xml.size());
+  ASSERT_TRUE(cache.endTocPass() && cache.endWrite());
+  ASSERT_TRUE(cache.buildBookBin("book.epub", {}) && cache.load());
+  ASSERT_EQ(cache.getTocCount(), 2);
+  EXPECT_EQ(cache.getTocEntry(0).spineIndex, 0);
+  EXPECT_EQ(cache.getTocEntry(0).anchor, "intro");
+  EXPECT_EQ(cache.getTocEntry(0).title, "Intro—One");
+  EXPECT_EQ(cache.getTocEntry(1).spineIndex, 1);
+  EXPECT_EQ(cache.getTocEntry(1).anchor, "part 2");
+}
+
+TEST(BookMetadataCacheToc, BoundsAnchorCountAndBytes) {
+  const ScopedTempDir tempDir;
+  BookMetadataCache cache(tempDir.path().string());
+  ASSERT_TRUE(cache.beginWrite() && cache.beginContentOpfPass());
+  for (int i = 0; i < 2; ++i) cache.createSpineEntry(chapterHref(i));
+  ASSERT_TRUE(cache.endContentOpfPass() && cache.beginTocPass());
+  for (int i = 0; i < 1025; ++i) {
+    cache.createTocEntry("Short", chapterHref(0), std::to_string(i), 1);
+    if (i < 65) cache.createTocEntry("Long", chapterHref(1), std::string(1024, 'a'), 1);
+  }
+  ASSERT_TRUE(cache.endTocPass() && cache.endWrite());
+  ASSERT_TRUE(cache.buildBookBin("book.epub", {}) && cache.load());
+  EXPECT_EQ(cache.getTocAnchors(0).size(), 1024u);
+  EXPECT_EQ(cache.getTocAnchors(1).size(), 64u);
+}
+
+TEST(BookMetadataCacheToc, ConcurrentSpineAndTocReadsKeepTheirPositions) {
+  const ScopedTempDir tempDir;
+  const auto dir = tempDir.path().string();
+  buildBook(dir, 64);
+  BookMetadataCache cache(dir);
+  ASSERT_TRUE(cache.load());
+  std::thread reader([&] {
+    for (int i = 0; i < 512; ++i) EXPECT_EQ(cache.getSpineEntry(i % 64).href, chapterHref(i % 64));
+  });
+  for (int i = 0; i < 512; ++i) EXPECT_EQ(cache.getTocEntry(i % 64).title, "Chapter " + std::to_string(i % 64));
+  reader.join();
+}
+
+TEST(CoverImageParser, ResolvesLocalRasterInWrapperDirectory) {
+  const std::string source = "OPS/Covers/wrapper.svg";
+  for (const std::string tag :
+       {"<image xlink:href='../Art/front%20cover.jpg'/>", "<svg:image href='../Art/front%20cover.jpg'/>",
+        "<img src='../Art/front%20cover.jpg'/>"}) {
+    CoverImageParser parser(source);
+    const std::string xml =
+        "<svg><image href='https://example.org/image.png'/><image href='other.svg'/>" + tag + "</svg>";
+    for (char c : xml)
+      if (!parser.write(c)) break;
+    EXPECT_EQ(parser.finish(), "OPS/Art/front cover.jpg");
+  }
 }

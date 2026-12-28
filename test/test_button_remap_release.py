@@ -1,6 +1,7 @@
 """Compile the production remapping loop with input/storage stubs."""
 
 from pathlib import Path
+from host_sources import emit_sources
 import subprocess
 import tempfile
 
@@ -183,6 +184,7 @@ int main() {
 }
 """
 
+emit_sources({"test.cpp": harness})
 with tempfile.TemporaryDirectory(prefix="button-remap-release-") as directory:
     path = Path(directory)
     (path / "test.cpp").write_text(harness)

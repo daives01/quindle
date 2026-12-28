@@ -26,10 +26,11 @@ bool XtcReaderActivity::loadBook() {
     LOG_ERR("XTR", "Failed to load XTC");
     return false;
   }
+  // Both the menu and the status bar use the lazy chapter list.
+  if (loadedXtc->hasChapters()) loadedXtc->getChapters();
   xtc = std::move(loadedXtc);
   xtc->setupCacheDir();
-  loadProgress();
-  return true;
+  return loadProgress();
 }
 
 void XtcReaderActivity::openChapterSelection() {
@@ -202,6 +203,13 @@ void XtcReaderActivity::renderPage() {
       }
     }
 
+    if (display.isInverted()) {  // night mode has no grays
+      free(pageBuffer);
+      ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+      markPageRendered();
+      return;
+    }
+
     if (pagesUntilFullRefresh <= 1) {
       // Periodic ghost cleanup: scrub via the normal path, then run the
       // settle flavor of the grayscale base pass (DTM planes are equal after
@@ -329,8 +337,8 @@ void XtcReaderActivity::onReturnFromEndOfBook() {
   }
 }
 
-void XtcReaderActivity::saveProgress() const {
-  if (!xtc) return;
+void XtcReaderActivity::saveProgress() {
+  if (!xtc || currentPage == lastSavedPage) return;
   uint8_t data[4];
   data[0] = currentPage & 0xFF;
   data[1] = (currentPage >> 8) & 0xFF;
@@ -338,22 +346,22 @@ void XtcReaderActivity::saveProgress() const {
   data[3] = (currentPage >> 24) & 0xFF;
   if (!ProgressFile::writeAtomic(xtc->getCachePath(), data, sizeof(data))) {
     LOG_ERR("XTC", "Failed to save progress: page %lu", currentPage);
+  } else {
+    lastSavedPage = currentPage;
   }
 }
 
-void XtcReaderActivity::loadProgress() {
-  if (!xtc) return;
-  HalFile f;
-  if (Storage.openFileForRead("XTC", xtc->getCachePath() + "/progress.bin", f)) {
-    uint8_t data[4];
-    if (f.read(data, 4) == 4) {
-      currentPage = data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24);
-      if (currentPage >= xtc->getPageCount() && xtc->getPageCount() > 0) {
-        currentPage = xtc->getPageCount() - 1;
-      }
-      LOG_DBG("XTC", "Loaded progress: page %lu/%lu", currentPage + 1, xtc->getPageCount());
-    }
+bool XtcReaderActivity::loadProgress() {
+  uint8_t data[4];
+  const int size = ProgressFile::read(xtc->getCachePath(), data, sizeof(data));
+  if (size != 4) return size >= 0;
+  currentPage = data[0] | (data[1] << 8) | (data[2] << 16) | (static_cast<uint32_t>(data[3]) << 24);
+  lastSavedPage = currentPage;
+  if (currentPage >= xtc->getPageCount() && xtc->getPageCount() > 0) {
+    currentPage = xtc->getPageCount() - 1;
   }
+  LOG_DBG("XTC", "Loaded progress: page %lu/%lu", currentPage + 1, xtc->getPageCount());
+  return true;
 }
 
 ScreenshotInfo XtcReaderActivity::getScreenshotInfo() const {

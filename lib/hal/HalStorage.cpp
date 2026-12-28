@@ -43,9 +43,9 @@ class HalStorage::StorageLock {
   ~StorageLock() { xSemaphoreGiveRecursive(HalStorage::getInstance().storageMutex); }
 };
 
-void HalStorage::prepareForDeepSleep() {
+bool HalStorage::prepareForDeepSleep() {
   StorageLock lock;
-  SDCard.shutdown();
+  return SDCard.shutdown();
 }
 
 bool HalStorage::beginUsbDrive() {
@@ -88,10 +88,12 @@ bool HalStorage::usbDriveHostSuspended() const {
 #endif
 }
 
-void HalStorage::endUsbDrive() {
+bool HalStorage::endUsbDrive() {
 #if FREEINK_CAP_USB_MSC
   StorageLock lock;
-  usbMassStorage.end();
+  return usbMassStorage.end();
+#else
+  return true;
 #endif
 }
 

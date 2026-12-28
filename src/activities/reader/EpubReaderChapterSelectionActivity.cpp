@@ -4,6 +4,7 @@
 #include <GfxRenderer.h>
 #include <I18n.h>
 
+#include <algorithm>
 #include <string>
 
 #include "MappedInputManager.h"
@@ -50,16 +51,15 @@ void EpubReaderChapterSelectionActivity::onEnter() {
 // the window stay RAM-only.
 void EpubReaderChapterSelectionActivity::refreshTocWindow(const int start) {
   const int total = listCount();
-  int clamped = start;
-  if (clamped > total - TOC_WINDOW) clamped = total - TOC_WINDOW;
-  if (clamped < 0) clamped = 0;
-  if (clamped == windowStart) return;
+  const int count = std::min({total, TOC_WINDOW, nav.visibleRows + 1});
+  const int clamped = std::clamp(start, 0, total - count);
+  if (clamped == windowStart && count == windowCount) return;
 
-  windowCount = total - clamped < TOC_WINDOW ? total - clamped : TOC_WINDOW;
+  windowCount = count;
   for (int i = 0; i < windowCount; i++) {
     const auto tocItem = epub->getTocItem(clamped + i);
-    std::string indent(tocItem.level > 0 ? (tocItem.level - 1) * 2 : 0, ' ');
-    windowLabels[i] = indent + tocItem.title;
+    windowLabels[i].assign(tocItem.level > 0 ? (tocItem.level - 1) * 2 : 0, ' ');
+    windowLabels[i] += tocItem.title;
     fui::ListItem item;
     item.label = windowLabels[i].c_str();
     item.actionValue = static_cast<int16_t>(clamped + i);
@@ -150,6 +150,7 @@ void EpubReaderChapterSelectionActivity::buildScreen(UiScreen& screen) {
   refreshTocWindow(nav.top);
   props.items = windowItems;
   props.itemsWindowFirst = static_cast<uint16_t>(windowStart);
+  props.itemsWindowCount = static_cast<uint16_t>(windowCount);
   screen.list(props);
 }
 

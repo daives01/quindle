@@ -1,5 +1,6 @@
 #pragma once
 
+#include <SecureHttpClient.h>
 #include <WolfsslCrypto.h>
 
 #include <atomic>
@@ -15,6 +16,7 @@ namespace libby {
 class DeviceHttp final : public Http {
  public:
   explicit DeviceHttp(std::function<bool()> cancelled) : cancelled_(std::move(cancelled)) {}
+  void close() { session.end(); }
   Reply send(const Request& request) override;
   Status download(const std::string& url, const std::string& path) override;
 
@@ -23,6 +25,7 @@ class DeviceHttp final : public Http {
   std::atomic<size_t> total{0};
 
  private:
+  freeink::SecureHttpClient session;
   std::function<bool()> cancelled_;
 };
 

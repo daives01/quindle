@@ -1,5 +1,6 @@
 #include "ChapterXPathResolver.h"
 
+#include <Epub/HtmlEntityHandler.h>
 #include <Epub/VisibleTextUtils.h>
 #include <Logging.h>
 #include <Print.h>
@@ -101,6 +102,7 @@ class ParagraphTextCounter final : public Print {
     XML_SetUserData(parser, this);
     XML_SetElementHandler(parser, &ParagraphTextCounter::startElement, &ParagraphTextCounter::endElement);
     XML_SetCharacterDataHandler(parser, &ParagraphTextCounter::characterData);
+    XML_SetDefaultHandlerExpand(parser, htmlEntity<characterData>);
   }
 
   ~ParagraphTextCounter() override { destroyXmlParser(parser); }
@@ -233,6 +235,7 @@ class XPathParagraphResolver final : public Print {
 
     XML_SetUserData(parser, this);
     XML_SetElementHandler(parser, &XPathParagraphResolver::startElement, &XPathParagraphResolver::endElement);
+    XML_SetDefaultHandlerExpand(parser, [](void*, const XML_Char*, int) {});
   }
 
   ~XPathParagraphResolver() override { destroyXmlParser(parser); }
@@ -371,6 +374,7 @@ class XPathProgressResolver final : public Print {
     XML_SetUserData(parser, this);
     XML_SetElementHandler(parser, &XPathProgressResolver::startElement, &XPathProgressResolver::endElement);
     XML_SetCharacterDataHandler(parser, &XPathProgressResolver::characterData);
+    XML_SetDefaultHandlerExpand(parser, htmlEntity<characterData>);
     XML_SetCommentHandler(parser, &XPathProgressResolver::comment);
     XML_SetProcessingInstructionHandler(parser, &XPathProgressResolver::processingInstruction);
     XML_SetCdataSectionHandler(parser, &XPathProgressResolver::startCdataSection,

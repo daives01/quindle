@@ -73,7 +73,8 @@ inline constexpr char DICTIONARY_PLAIN_HEADWORD_MARKER = '\x01';
 // <stem>.dict.dz, and an optional <stem>.syn synonym index. Lookups
 // binary-search a lazily built sampled-offset sidecar (<stem>.qidx, byte offset
 // of every SAMPLE_INTERVAL-th .idx entry), then linear-scan at most
-// SAMPLE_INTERVAL entries. A present .syn gets a parallel <stem>.sidx sidecar;
+// SAMPLE_INTERVAL entries plus duplicates. Unsorted indexes scan blocks
+// whose prefix range includes the query. A .syn gets a parallel .sidx sidecar;
 // its entries carry an ordinal (the N-th .idx entry) resolved back to a byte
 // offset via the same fixed-interval .qidx samples. Everything streams from SD;
 // no index is held in RAM.
@@ -184,6 +185,8 @@ class Dictionary {
     uint32_t entryCount = 0;   // .idx entries the sidecar was built over; 0 = unknown
     uint32_t synSize = 0;
     uint32_t synSampleCount = 0;
+    bool sorted = false;
+    bool synSorted = false;
     bool synOpened = false;  // openSynonyms() has run (success or failure)
     // A .syn exists but couldn't be searched (open failure, or no usable .sidx),
     // so a miss is an unfinished search rather than a verdict. Distinct from
@@ -211,10 +214,7 @@ class Dictionary {
   uint32_t bisectSamples(HalFile& sidecar, serialization::BufferedFileReader& source, uint32_t sampleCount,
                          const char* target);
 
-  // Every .idx entry whose headword matches target exactly. The .idx is
-  // sorted, so the entries of one headword are adjacent and one scan collects
-  // them all. *readError is set when the scan was cut short by an IO failure,
-  // which is a read failure rather than a miss.
+  void scanMatches(LookupSession& session, const char* target, DictEntryList& out, bool* readError, bool synonyms);
   void locateAll(LookupSession& session, const char* target, DictEntryList& out, bool* readError);
 
   // Resolve an ordinal (the N-th .idx entry, 0-based) to its .dict location via
@@ -234,7 +234,7 @@ class Dictionary {
                            uint32_t suffixBytes, void (*yieldFn)(void*), void* ctx, IndexResult* outResult);
 
   // True when sidecarPath must be (re)built from sourcePath: missing/unreadable/
-  // wrong-version sidecar, or a source-size mismatch. Shared by needsIndex() and
+  // wrong-version sidecar, or a change in size or mtime. Shared by needsIndex() and
   // buildIndex() so each sidecar is rebuilt only when actually stale.
   static bool sidecarIsStale(const std::string& sourcePath, const std::string& sidecarPath, uint32_t magic);
 

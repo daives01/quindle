@@ -1,5 +1,6 @@
 #include "Epub/converters/GifToFramebufferConverter.h"
 #include "ImageTest.h"
+#include "test/Mutations.h"
 
 namespace {
 std::vector<uint8_t> makeGif() {
@@ -67,10 +68,25 @@ TEST_F(GifFramebufferTest, ScalesClippedTransparentSubframeAndPreservesCacheOnSc
 TEST_F(GifFramebufferTest, CacheWriteFailureKeepsCompletedRowsAndDropsCache) {
   FileTest::files["image.gif"] = makeGif();
   // Fail after the header and three row writes, leaving a partial pixel batch.
+  HalMemory::hasPsram = false;
   FileTest::writesUntilFailure = 5;
   GifToFramebufferConverter gif;
   ASSERT_FALSE(gif.decodeToFramebuffer("image.gif", renderer, config));
   EXPECT_EQ(frame, expectedFrame([&](int x, int y) { return dither(canvasGray(x, y), x, y); }, 4));
   EXPECT_FALSE(FileTest::files.contains(config.cachePath));
 }
+TEST_F(GifFramebufferTest, DamagedGifStaysInsideTheFrame) {
+  checkMutations(makeGif(), [&](const auto& bytes) {
+    FileTest::files["image.gif"] = bytes;
+    resetFrame();
+    GifToFramebufferConverter gif;
+    if (!gif.decodeToFramebuffer("image.gif", renderer, config))
+      EXPECT_FALSE(FileTest::files.contains(config.cachePath));
+    const auto guard = [](auto from) { return std::all_of(from, from + GUARD, [](uint8_t v) { return v == 0xa5; }); };
+    EXPECT_TRUE(guard(frame.begin()));
+    EXPECT_TRUE(guard(frame.end() - GUARD));
+    FileTest::files.erase(config.cachePath);
+  });
+}
+
 }  // namespace

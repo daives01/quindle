@@ -67,6 +67,7 @@ bool showOnDevice(const SettingInfo& setting) {
       setting.valuePtr == &CrossPointSettings::sleepScreenCoverFilter) {
     return pictures || mode == Mode::COVER || mode == Mode::COVER_TRANSPARENT || mode == Mode::TRANSPARENT_CUSTOM;
   }
+  if (setting.valuePtr == &CrossPointSettings::quickResumeSleepScreen) return mode != Mode::QUICK_RESUME;
   // Merged into the Text Settings screen.
   if (setting.category == StrId::STR_CAT_READER && setting.inTextSettings) return false;
   return true;
@@ -125,20 +126,26 @@ constexpr size_t EXTRA_ROWS_PER_SECTION = 6;
 }  // namespace
 
 void SettingsActivity::rebuildSettings() {
-  // Pick up any fonts uploaded/deleted over the web server since the last
-  // reader activity ran — otherwise the font-family picker shows stale list.
-  sdFontSystem.refreshIfDirty();
-
-  // Rescan /dictionaries on every rebuild to pick up dictionaries copied to the
-  // SD card since the last visit. Only the Reader section shows the row.
-  std::vector<DictionaryEntry> dictionaries;
-  if (section == SettingsSection::Reader) DictionaryRegistry::discover(dictionaries);
-
-  auto all = getSettingsList(&sdFontSystem.registry(), &dictionaries);
+  std::vector<SettingInfo> all;
+  const auto wants = [](const char* key) {
+    return !key || (strcmp(key, SLEEP_PICTURE_SETTING_KEY) && strcmp(key, "fontSize") && strcmp(key, "fontFamily"));
+  };
+  forEachSetting(nullptr, &dictionaries, wants, [&](SettingInfo& setting) {
+    if (sectionFor(setting) != section || !showOnDevice(setting)) return;
+    const bool sleep = setting.nameId == StrId::STR_SLEEP_SCREEN;
+    all.push_back(std::move(setting));
+    using Mode = CrossPointSettings::SLEEP_SCREEN_MODE;
+    if (sleep && (SETTINGS.sleepScreen == Mode::CUSTOM || SETTINGS.sleepScreen == Mode::COVER_CUSTOM)) {
+      if (!picturesLoaded) {
+        pictures = sleep_pictures::list();
+        picturesLoaded = true;
+      }
+      if (!pictures.empty()) all.push_back(buildSleepPictureSetting(pictures));
+    }
+  });
 
   const auto include = [this](const SettingInfo& setting) {
-    return sectionFor(setting) == section && showOnDevice(setting) &&
-           (section != SettingsSection::Controls || belongsToControlsGroup(setting, controlsGroup));
+    return section != SettingsSection::Controls || belongsToControlsGroup(setting, controlsGroup);
   };
   const size_t count = std::count_if(all.begin(), all.end(), include);
   settings.clear();
@@ -164,10 +171,7 @@ void SettingsActivity::rebuildSettings() {
       }
       const auto addGroup = [&](ControlsGroup group, StrId title, SettingAction action) {
         if (std::any_of(all.begin(), all.end(),
-                        [&](const SettingInfo& setting) {
-                          return sectionFor(setting) == section && showOnDevice(setting) &&
-                                 belongsToControlsGroup(setting, group);
-                        }) ||
+                        [&](const SettingInfo& setting) { return belongsToControlsGroup(setting, group); }) ||
             (group == ControlsGroup::Front && canRemapFront)) {
           addAction(section, title, action);
         }
@@ -244,6 +248,8 @@ SettingsActivity::SettingsActivity(GfxRenderer& renderer, MappedInputManager& ma
 
 void SettingsActivity::onEnter() {
   UiListActivity::onEnter();
+  if (section == SettingsSection::Reader) DictionaryRegistry::discover(dictionaries);
+  if (section == SettingsSection::Display || section == SettingsSection::Reader) sdFontSystem.refreshIfDirty();
 
   preserveQuickResumeTimeoutOn =
       SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT;
@@ -292,23 +298,13 @@ void SettingsActivity::activateIndex(const int index) {
   app.clearTapFlash();
   nav.selected = index;
   toggleSelectedSetting();
-  requestUpdate();
-}
-
-void SettingsActivity::applyUiSettingChange(uint8_t CrossPointSettings::* valuePtr) {
-  // Theme changes take effect immediately, on this screen — reload the theme
-  // and re-derive the app's tokens so the very next repaint is in the new look.
-  if (valuePtr != &CrossPointSettings::uiTheme) {
-    return;
-  }
-  UITheme::getInstance().reload();
-  // Re-derive the shared tokens for the new look; the gate stays closed until
-  // the repaint that rebuilds the interaction table in the new layout.
-  resetUi();
+  if (!saveSettingsAfterInput) requestUpdate();
 }
 
 bool SettingsActivity::handleCustomInput() {
-  return optionPopup.handleInput(mappedInput, [this] { requestUpdate(); });
+  return optionPopup.handleInput(mappedInput, [this] {
+    if (!saveSettingsAfterInput) requestUpdate();
+  });
 }
 
 void SettingsActivity::toggleSelectedSetting() {
@@ -343,11 +339,12 @@ void SettingsActivity::toggleSelectedSetting() {
       const auto valuePtr = setting.valuePtr;
       optionPopup.show(setting.nameId, enumLabels.data(), static_cast<int>(enumLabels.size()), currentValue,
                        [this, valuePtr, sleepScreenChanged, quickResumeTimeoutChanged](int idx) {
+                         if (SETTINGS.*valuePtr == idx) return;
                          SETTINGS.*valuePtr = idx;
                          syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
-                         SETTINGS.saveToFile();
-                         rebuildSettings();
-                         applyUiSettingChange(valuePtr);
+                         saveSettingsAfterInput = true;
+                         if (sleepScreenChanged || valuePtr == &CrossPointSettings::slideSwitchAction)
+                           rebuildSettings();
                        });
       requestUpdate();
       return;
@@ -360,11 +357,11 @@ void SettingsActivity::toggleSelectedSetting() {
     const uint8_t cur = setting.valueGetter();
     if (totalValues > 2) {
       const auto valueSetter = setting.valueSetter;
-      auto onSelect = [this, valueSetter, sleepScreenChanged, quickResumeTimeoutChanged](int idx) {
+      auto onSelect = [this, valueSetter, cur, sleepScreenChanged, quickResumeTimeoutChanged](int idx) {
+        if (idx == cur) return;
         valueSetter(idx);
         syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
-        SETTINGS.saveToFile();
-        rebuildSettings();
+        saveSettingsAfterInput = true;
       };
       if (!setting.enumStringValues.empty()) {
         optionPopup.show(setting.nameId, setting.enumStringValues, cur, std::move(onSelect));
@@ -494,6 +491,7 @@ void SettingsActivity::toggleSelectedSetting() {
         startActivityForResult(std::make_unique<FontDownloadActivity>(renderer, mappedInput),
                                [this](const ActivityResult&) {
                                  SETTINGS.saveToFile();
+                                 sdFontSystem.refreshIfDirty();
                                  rebuildSettings();
                                });
         break;
@@ -618,11 +616,8 @@ void SettingsActivity::toggleSelectedSetting() {
   }
 
   syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
-  SETTINGS.saveToFile();
-  const auto valuePtr = setting.valuePtr;  // rebuildSettings() replaces `setting`
-  rebuildSettings();
-  applyUiSettingChange(valuePtr);
-  // Rows can appear/disappear with a change (e.g. the footnote-back toggle).
+  saveSettingsAfterInput = true;
+  if (sleepScreenChanged || setting.valuePtr == &CrossPointSettings::slideSwitchAction) rebuildSettings();
   nav.selected = std::min(selectedSetting, static_cast<int>(settings.size()) - 1);
 }
 
@@ -703,9 +698,11 @@ void SettingsActivity::refreshLibrary() {
   RenderLock lock;
   library::BuildStats stats;
   const bool ok = booksfolder::buildIndex(renderer, stats);
-  if (!ok) LOG_ERR("SET", "library index build failed");
-  GUI.drawPopup(renderer, ok ? tr(STR_LIBRARY_REBUILD_DONE) : tr(STR_LIBRARY_REBUILD_FAILED));
-  delay(1000);
+  if (!ok) {
+    LOG_ERR("SET", "library index build failed");
+    GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILD_FAILED));
+    delay(1000);
+  }
   requestUpdate();
 }
 

@@ -44,6 +44,7 @@ std::string forNewBooks() {
 }
 
 bool buildIndex(GfxRenderer& renderer, library::BuildStats& stats) {
+  if (SETTINGS.booksFolder[0] && !ensure(SETTINGS.booksFolder)) return false;
   constexpr unsigned long COUNT_INTERVAL_MS = 2000;  // each count is a screen refresh
   GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
   unsigned long shownAt = millis();
@@ -54,9 +55,8 @@ bool buildIndex(GfxRenderer& renderer, library::BuildStats& stats) {
     GUI.drawPopup(renderer, text);
     shownAt = millis();
   };
-  const bool chosen = SETTINGS.booksFolder[0] && ensure(SETTINGS.booksFolder);
-  return library::buildLibraryIndex(chosen ? SETTINGS.booksFolder : "/", stats, SETTINGS.libraryUseMetadata != 0,
-                                    showCount);
+  return library::buildLibraryIndex(SETTINGS.booksFolder[0] ? SETTINGS.booksFolder : "/", stats,
+                                    SETTINGS.libraryUseMetadata != 0, showCount);
 }
 
 }  // namespace booksfolder

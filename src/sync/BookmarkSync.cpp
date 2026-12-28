@@ -1,7 +1,6 @@
 #include "BookmarkSync.h"
 
 #include <ArduinoJson.h>
-#include <HalStorage.h>
 #include <KOReaderCredentialStore.h>
 #include <Logging.h>
 
@@ -175,8 +174,7 @@ bool bookmarkSync::run(SyncRequest& sync, const std::string& bookPath, const std
 
   std::vector<BookmarkEntry> bookmarks;
   BookmarkFile::SyncState state;
-  if (!BookmarkFile::load(bookPath, bookmarks, &state) &&
-      Storage.exists(BookmarkUtil::getBookmarkPath(bookPath).c_str())) {
+  if (!BookmarkFile::load(bookPath, bookmarks, &state)) {
     // An unreadable file is not an empty list: saving the server's list over it would drop local bookmarks.
     LOG_ERR("BKS", "Bookmark file unreadable; sync skipped");
     return false;

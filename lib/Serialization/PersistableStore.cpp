@@ -9,6 +9,31 @@
 #include <cstring>
 #include <limits>
 
+bool PersistableStoreBase::setAsideUnread(const char* path) {
+  const std::string saved(path);
+  const std::string backup = saved + ".bak";
+  const std::string& source = Storage.exists(path) ? saved : backup;
+  if (!Storage.exists(source.c_str())) return true;
+  {
+    JsonDocument doc;
+    if (readDocFromFile(path, doc)) return false;
+  }
+  {
+    HalFile file = Storage.open(source.c_str());
+    if (!file) return false;
+    uint8_t buffer[256];
+    for (uint64_t left = file.fileSize64(); left > 0;) {
+      const int n = file.read(buffer, std::min<uint64_t>(left, sizeof(buffer)));
+      if (n <= 0) return false;
+      left -= n;
+    }
+  }
+  const std::string bad = saved + ".bad";
+  if (Storage.exists(bad.c_str())) Storage.remove(bad.c_str());
+  LOG_ERR("PERSIST", "Setting aside unusable %s", source.c_str());
+  return Storage.rename(source.c_str(), bad.c_str());
+}
+
 bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& doc, const size_t maxBytes) {
   const size_t size = measureJson(doc);
   String json;

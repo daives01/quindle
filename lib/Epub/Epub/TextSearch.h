@@ -51,7 +51,6 @@ class TextSearch final : public Print {
   static void XMLCALL startElement(void* self, const XML_Char* name, const XML_Char** attributes);
   static void XMLCALL endElement(void* self, const XML_Char* name);
   static void XMLCALL characters(void* self, const XML_Char* text, int length);
-  static void XMLCALL entity(void* self, const XML_Char* text, int length);
 
   void addText(const char* text, size_t length);
   void addCodepoint(uint32_t cp, uint32_t at);

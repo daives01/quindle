@@ -8,6 +8,7 @@
 
 #include "activities/Activity.h"
 #include "components/UiAppHost.h"
+#include "network/WifiJoin.h"
 #include "util/ButtonNavigator.h"
 
 struct Rect;
@@ -15,12 +16,19 @@ struct ThemeMetrics;
 struct WifiCredential;
 
 // Structure to hold WiFi network information
+struct WifiHint {
+  uint8_t channel = 0;
+  uint8_t bssid[6] = {};
+};
+
 struct WifiNetworkInfo {
+  WifiHint hint;
   std::string ssid;
   int32_t rssi;
   bool isEncrypted;
   bool hasSavedPassword;             // Whether we have saved credentials for this network
   bool isHiddenPlaceholder = false;  // Synthetic "Add hidden network..." list entry
+  bool isRescan = false;             // Synthetic "Scan again" list entry
 };
 
 // WiFi selection states
@@ -83,6 +91,8 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
 
   // Whether we are attempting to auto-connect or auto-scan saved networks.
   bool autoConnecting = false;
+  unsigned scanRetries = 0;
+  unsigned long retryScanAt = 0;
 
   // True from the Confirm press that stops auto-connect until that button is released.
   bool manualNetworkListRequested = false;
@@ -93,11 +103,13 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   // Save/forget prompt selection (0 = Yes, 1 = No)
   int savePromptSelection = 0;
   int forgetPromptSelection = 0;
+  bool credentialWriteFailed = false;
+  bool saveCredentialChoice();
 
   // Connection timeout
   static constexpr unsigned long CONNECTION_TIMEOUT_MS = 15000;
   static constexpr unsigned long AUTO_CONNECTION_TIMEOUT_MS = 7000;
-  unsigned long connectionStartTime = 0;
+  WifiJoin join;
 
   // The UiAppHost app hosts the network list and the save/forget prompts
   // (themed rows and dialogs, touch routing); every other state keeps its
@@ -108,7 +120,6 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
 
   static void listScreen(UiScreen& screen, void* user);
   static void onRowEvent(const freeink::ui::ActionEvent& event, void* user);
-  static void onScanEvent(const freeink::ui::ActionEvent& event, void* user);
   static void onPromptEvent(const freeink::ui::ActionEvent& event, void* user);
   void buildListScreen(UiScreen& screen);
   void buildPromptDialog(UiScreen& screen);
@@ -121,11 +132,11 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
 
   void startWifiScan(bool autoScan = false);
   void processWifiScanResults();
-  void appendHiddenNetworkEntry();
+  void appendActionEntries();
   void selectNetwork(int index);
   void promptHiddenSsid();
   void promptPasswordEntry();
-  void attemptConnection();
+  void attemptConnection(bool useHint = true);
   void checkConnectionStatus();
   bool tryAutoConnectCredential(const WifiCredential& cred);
   bool tryNextSavedNetworkFromScan();

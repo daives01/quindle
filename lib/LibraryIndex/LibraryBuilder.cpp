@@ -66,14 +66,13 @@ struct StagedEntry {
 };
 constexpr size_t STAGE_STRIDE = sizeof(StagedEntry);
 
-// Sort array element. Holding a 12-byte key prefix rather than the whole fold
-// keeps this at 14 bytes per book; ties fall back to the ordinal, so the order
-// is total and a rebuild cannot shuffle equal-prefix books between runs.
-struct SortKey {
-  char key[12];
+template <size_t N>
+struct Key {
+  char key[N];
   uint16_t ordinal;
 };
-static_assert(sizeof(SortKey) == 14, "SortKey must stay small: it is the only per-book resident cost");
+using SortKey = Key<CLIX_AUTHOR_KEY_BYTES>;
+using TitleKey = Key<CLIX_FOLD_BYTES>;
 
 // Only books in a series need one. The hash keeps two series apart when their
 // names share the whole prefix.
@@ -107,22 +106,27 @@ struct SpellingSlot {
 };
 static_assert(sizeof(SpellingSlot) <= 136, "spelling vote scratch grew unexpectedly");
 
-bool sortKeyLess(const SortKey& a, const SortKey& b) {
+template <size_t N>
+bool sortKeyLess(const Key<N>& a, const Key<N>& b) {
   const int cmp = memcmp(a.key, b.key, sizeof(a.key));
   if (cmp != 0) return cmp < 0;
   return a.ordinal < b.ordinal;
 }
 
-// Let FreeRTOS run the idle task during every long phase, including builds
-// without a UI callback and the sort/emit work after the directory walk. The
-// counter keeps the delay out of tight per-byte operations while bounding CPU
-// work between yields.
-void serviceBuilder(uint32_t& workUnits) {
-  if ((++workUnits & 0x1Fu) == 0) delay(1);
-}
+// Keep idle-task service independent of card speed and PSRAM availability.
+struct BuilderService {
+  uint32_t units = 0;
+  uint32_t last = millis();
+  void poll() {
+    if ((++units & 31) || millis() - last < 10) return;
+    delay(1);
+    last = millis();
+  }
+};
 
 bool recoverInterruptedInstall() {
   if (!Storage.exists(BACKUP_PATH)) return true;
+  LibraryIndexFile::invalidateCache();
   if (!Storage.exists(INDEX_PATH)) {
     if (Storage.rename(BACKUP_PATH, INDEX_PATH)) {
       LOG_INF("LIBIDX", "restored previous index after interrupted install");
@@ -173,6 +177,7 @@ bool recoverInterruptedInstall() {
 }
 
 bool installNewIndex() {
+  LibraryIndexFile::invalidateCache();
   const bool hadPrevious = Storage.exists(INDEX_PATH);
 
   // A backup beside a live index is left by a successful install interrupted
@@ -304,6 +309,32 @@ constexpr uint16_t FIRST_SEEN_UNRESOLVED = 0xFFFF;
 struct WalkState {
   HalFile stage;
   serialization::BufferedFileWriter* stageOut = nullptr;
+  // Keep a prefix in PSRAM. Once a block cannot be allocated the rest goes to disk.
+  static constexpr size_t BLOCK = 128 * STAGE_STRIDE;
+  HalMemory::PsramBuffer blocks[CLIX_MAX_RECORDS / 128];
+  size_t resident = 0;
+
+  void append(const StagedEntry& entry) {
+    if (resident == books * STAGE_STRIDE) {
+      auto& block = blocks[resident / BLOCK];
+      if (!block && HalMemory::getPsramHeap().freeBytes > BLOCK + 1024 * 1024) block = HalMemory::allocatePsram(BLOCK);
+      if (block) {
+        memcpy(block.get() + resident % BLOCK, &entry, STAGE_STRIDE);
+        resident += STAGE_STRIDE;
+        return;
+      }
+    }
+    stageOut->write(&entry, STAGE_STRIDE);
+  }
+
+  bool readStage(HalFile& file, size_t offset, void* dest, size_t len) const {
+    if (offset < resident) {
+      if (len > BLOCK - offset % BLOCK || len > resident - offset) return false;
+      memcpy(dest, blocks[offset / BLOCK].get() + offset % BLOCK, len);
+      return true;
+    }
+    return file.seekSet(offset - resident) && file.read(dest, len) == static_cast<int>(len);
+  }
   char* nameBuf = nullptr;
   StagedEntry* stagedEntry = nullptr;
   uint16_t books = 0;
@@ -317,6 +348,7 @@ struct WalkState {
   uint16_t activeDedupCount = 0;
   bool dedupDegraded = false;
   bool failed = false;
+  bool changed = false;
   bool readMetadata = false;
   LibraryIndexFile* previous = nullptr;
   BuildStats* stats = nullptr;
@@ -327,7 +359,8 @@ struct WalkState {
   PriorEntry* prior = nullptr;
   uint16_t priorCount = 0;
   uint16_t reused = 0;
-  uint32_t serviceUnits = 0;
+  BuilderService service;
+  bool truncated = false;
   const std::function<void(uint16_t)>* onBook = nullptr;
 };
 
@@ -337,7 +370,7 @@ struct WalkState {
 const std::string kNoTitle;
 
 int findPrior(WalkState& st, const uint64_t pathHash) {
-  serviceBuilder(st.serviceUnits);
+  st.service.poll();
   if (st.priorCount == 0) return -1;
   PriorEntry* const end = st.prior + st.priorCount;
   PriorEntry* candidate = std::lower_bound(
@@ -351,23 +384,12 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
 
 // parentBasename and depth are gone with the folder-as-author rule they served:
 // nothing about a book's surroundings names its author any more.
-[[gnu::noinline]] bool stageRecord(WalkState& st, const std::string& name, const uint32_t fileSize,
+[[gnu::noinline]] bool stageRecord(WalkState& st, const std::string& name, const uint64_t sourceSize,
                                    const uint16_t folderId, const std::string& fullPath,
                                    const uint32_t modificationTime) {
-  StagedEntry& entry = *st.stagedEntry;
-  memset(&entry, 0, sizeof(entry));
-  // The filename is a fallback for the title and nothing else: no parsing, and
-  // never an author. Per review on #2885 -- no other reader parses filenames,
-  // and a name pulled out of one by pattern is a guess wearing a fact's clothes.
-  std::string title = stemOf(name);
-  std::string author;
-  std::string series;
-  int32_t seriesNumber = CLIX_NO_SERIES_NUMBER;
-  bool titleFromBook = false;
-  bool authorFromBook = false;
-
-  entry.pathHash = clixPathHash(fullPath.data(), fullPath.size());
-  const int priorIndex = findPrior(st, entry.pathHash);
+  const uint32_t fileSize = static_cast<uint32_t>(sourceSize);
+  const uint64_t pathHash = clixPathHash(fullPath.data(), fullPath.size());
+  const int priorIndex = findPrior(st, pathHash);
 
   const bool isXtc = FsHelpers::hasXtcExtension(name);
   const bool extractionExpected = st.readMetadata && (FsHelpers::hasEpubExtension(name) || isXtc);
@@ -384,6 +406,27 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
         priorRecord.modificationTime == modificationTime && st.previous->header().foldVersion == CLIX_FOLD_VERSION &&
         st.previous->header().metadataEnabled == st.readMetadata && priorRecord.metadataStatus == expectedStatus;
   }
+
+  if (!st.stageOut) {
+    st.changed = !reuseMetadata;
+    if (st.changed) return false;
+    markPriorMatched(st.prior[priorIndex]);
+    ++st.books;
+    return true;
+  }
+
+  StagedEntry& entry = *st.stagedEntry;
+  memset(&entry, 0, sizeof(entry));
+  entry.pathHash = pathHash;
+  // The filename is a fallback for the title and nothing else: no parsing, and
+  // never an author. Per review on #2885 -- no other reader parses filenames,
+  // and a name pulled out of one by pattern is a guess wearing a fact's clothes.
+  std::string title = stemOf(name);
+  std::string author;
+  std::string series;
+  int32_t seriesNumber = CLIX_NO_SERIES_NUMBER;
+  bool titleFromBook = false;
+  bool authorFromBook = false;
 
   if (reuseMetadata) {
     if (!st.previous->readSourceAuthor(priorRecord, author)) {
@@ -427,7 +470,7 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
         author = xtc.getAuthor();
       }
     } else {
-      Epub epub(fullPath, CACHE_DIR);
+      Epub epub(fullPath, CACHE_DIR, sourceSize, modificationTime);
       std::optional<float> seriesIndex;
       loaded = epub.loadMetadata(bookTitle, author, series, seriesIndex);
       seriesNumber = seriesHundredths(seriesIndex);
@@ -507,7 +550,7 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
     st.seriesBooks++;
   }
 
-  st.stageOut->write(&entry, STAGE_STRIDE);
+  st.append(entry);
   st.books++;
   if (*st.onBook) (*st.onBook)(st.books);
   return true;
@@ -543,19 +586,24 @@ void walk(WalkState& st, HalFile& dir, const std::string& path, const int depth)
   uint16_t myFolderId = 0;
 
   for (HalFile entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
-    serviceBuilder(st.serviceUnits);
-    if (st.failed || st.books >= CLIX_MAX_RECORDS) {
+    st.service.poll();
+    if (st.failed || st.changed || st.truncated) {
       entry.close();
       break;
     }
     st.nameBuf[0] = '\0';
     entry.getName(st.nameBuf, NAME_BUF_SIZE);
     const bool isDir = entry.isDirectory();
-    const uint32_t size = isDir ? 0 : static_cast<uint32_t>(entry.fileSize());
+    const uint64_t sourceSize = isDir ? 0 : entry.fileSize64();
+    const uint32_t size = static_cast<uint32_t>(sourceSize);
     const uint32_t modificationTime = isDir ? 0 : entry.modificationTime();
     if (!isDir) entry.close();
 
-    if (st.nameBuf[0] == '\0' || isHiddenOrSidecar(st.nameBuf)) continue;
+    if (!st.nameBuf[0]) {
+      st.failed = true;
+      break;
+    }
+    if (isHiddenOrSidecar(st.nameBuf)) continue;
     const std::string name(st.nameBuf);
 
     if (isDir) {
@@ -570,7 +618,7 @@ void walk(WalkState& st, HalFile& dir, const std::string& path, const int depth)
         if (!entry || !entry.isDirectory()) continue;
       }
       walk(st, entry, childPath, depth + 1);
-      if (st.failed || st.books >= CLIX_MAX_RECORDS) break;
+      if (st.failed || st.changed || st.truncated) break;
       continue;
     }
     if (!isLibraryBookFile(name)) continue;
@@ -610,6 +658,10 @@ void walk(WalkState& st, HalFile& dir, const std::string& path, const int depth)
         st.dedupDegraded = true;
       }
     }
+    if (st.books >= CLIX_MAX_RECORDS) {
+      st.truncated = true;
+      break;
+    }
     if (!folderEmitted) {
       // Folders are emitted lazily, so only directories that actually hold a
       // book get an id and the ids stay dense.
@@ -617,8 +669,8 @@ void walk(WalkState& st, HalFile& dir, const std::string& path, const int depth)
       // In range: entries whose folder path exceeds FOLDER_PATH_BYTES were
       // skipped above, so no book reaches this line with an overlong path.
       const uint8_t pathLen = static_cast<uint8_t>(path.size());
-      if (st.folders.write(&pathLen, 1) != 1 ||
-          st.folders.write(reinterpret_cast<const uint8_t*>(path.data()), pathLen) != pathLen) {
+      if (st.stageOut && (st.folders.write(&pathLen, 1) != 1 ||
+                          st.folders.write(reinterpret_cast<const uint8_t*>(path.data()), pathLen) != pathLen)) {
         LOG_ERR("LIBIDX", "folder stage write failed: %s", path.c_str());
         st.failed = true;
         break;
@@ -627,7 +679,7 @@ void walk(WalkState& st, HalFile& dir, const std::string& path, const int depth)
       st.folderId++;
       folderEmitted = true;
     }
-    if (!stageRecord(st, name, size, myFolderId, joinLibraryPath(path, name), modificationTime)) break;
+    if (!stageRecord(st, name, sourceSize, myFolderId, joinLibraryPath(path, name), modificationTime)) break;
   }
 }
 
@@ -645,7 +697,7 @@ uint32_t blobBytesFor(const StagedEntry& entry, const StagedEntry& canonical) {
 bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order, const uint16_t* resolvedFirstSeen,
                const bool coreSortsAvailable, BuildStats& stats) {
   const uint16_t n = st.books;
-  uint32_t serviceUnits = 0;
+  auto& service = st.service;
 
   auto arrivalOrder = makeUniqueNoThrow<uint16_t[]>(n == 0 ? 1 : n);
   if (!arrivalOrder) {
@@ -697,19 +749,19 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     if (ioFailed) return;
     outBuffer.write(data, len);
   };
-  const auto padTo = [&outBuffer, &ioFailed, &serviceUnits](const uint32_t target) {
+  const auto padTo = [&outBuffer, &ioFailed, &service](const uint32_t target) {
     if (ioFailed) return;
     static const uint8_t zeros[64] = {0};
     while (outBuffer.position() < target) {
-      serviceBuilder(serviceUnits);
+      service.poll();
       const uint32_t gap = target - static_cast<uint32_t>(outBuffer.position());
       const size_t want = std::min<uint32_t>(gap, sizeof(zeros));
       outBuffer.write(zeros, want);
     }
   };
-  const auto readStageAt = [&stage, &ioFailed](const uint64_t offset, void* data, const size_t len) {
+  const auto readStageAt = [&st, &stage, &ioFailed](const uint64_t offset, void* data, const size_t len) {
     if (ioFailed) return false;
-    if (!stage.seekSet(offset) || stage.read(reinterpret_cast<uint8_t*>(data), len) != static_cast<int>(len)) {
+    if (!st.readStage(stage, offset, data, len)) {
       LOG_ERR("LIBIDX", "record stage read failed at %u", static_cast<unsigned>(offset));
       ioFailed = true;
       return false;
@@ -730,7 +782,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
       // huge unsigned length.
       int got = 0;
       while ((got = folders.read(buf, sizeof(buf))) > 0) {
-        serviceBuilder(serviceUnits);
+        service.poll();
         put(buf, static_cast<size_t>(got));
         copied += static_cast<uint32_t>(got);
       }
@@ -771,7 +823,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
   auto authorSort = rankable && n > 1 ? makeUniqueNoThrow<SortKey[]>(n) : nullptr;
   if (authorSort) {
     for (uint16_t i = 0; i < n; i++) {
-      serviceBuilder(serviceUnits);
+      service.poll();
       ClixRecord r{};
       if (!readStageAt(static_cast<uint64_t>(order[i]) * STAGE_STRIDE, &r, sizeof(r))) break;
       if (r.authorKeyLen == 0) {
@@ -786,7 +838,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     if (!ioFailed) {
       if (n > 1) {
         delay(1);
-        std::sort(authorSort.get(), authorSort.get() + n, sortKeyLess);
+        std::sort(authorSort.get(), authorSort.get() + n, sortKeyLess<CLIX_AUTHOR_KEY_BYTES>);
         delay(1);
       }
     }
@@ -796,19 +848,8 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
 
   // --- one spelling per person --------------------------------------------
   //
-  // The author KEY already merges "Xun, Lu", "Lu Xun_" and
-  // "Lu Xun [Xun, Lu]" into one identity, because its tokens are
-  // sorted. The displayed STRING is still whatever each filename happened to
-  // carry, so one person appears under several spellings in the same list.
-  //
-  // Fix: within each key group show the spelling that occurs most often, ties
-  // broken by the shortest and then alphabetically. It never invents or reorders
-  // a name — it picks one of the strings that actually exist — which is what
-  // keeps "Lu Xun" and "Natsume Soseki" safe from a forename/surname rule
-  // that would confidently get them backwards.
-  //
-  // authorSort is already grouped: books by one person are contiguous in it. So
-  // this is one walk over the runs, holding only the current run's spellings.
+  // A record key is only a prefix. Vote separately for each full identity
+  // within it, preferring the shortest then alphabetical spelling on ties.
   std::unique_ptr<uint16_t[]> canonicalFrom;
   std::unique_ptr<SpellingSlot[]> spellingScratch;
   if (authorSort && n > 1) {
@@ -816,7 +857,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
   }
   if (canonicalFrom) {
     for (uint16_t i = 0; i < n; i++) {
-      serviceBuilder(serviceUnits);
+      service.poll();
       canonicalFrom[i] = i;
     }
     spellingScratch = makeUniqueNoThrow<SpellingSlot[]>(MAX_AUTHOR_SPELLINGS);
@@ -831,11 +872,11 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
   if (!ioFailed && canonicalFrom && spellingScratch && authorSort && n > 1) {
     uint16_t runStart = 0;
     while (runStart < n) {
-      serviceBuilder(serviceUnits);
+      service.poll();
       uint16_t runEnd = runStart + 1;
       while (runEnd < n &&
              memcmp(authorSort[runEnd].key, authorSort[runStart].key, sizeof(authorSort[runStart].key)) == 0) {
-        serviceBuilder(serviceUnits);
+        service.poll();
         runEnd++;
       }
       // A run of one has nothing to reconcile, and the unknown-author run (key
@@ -854,58 +895,59 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
         uint8_t spellingCount = 0;
 
         for (uint16_t a = runStart; a < runEnd; a++) {
-          serviceBuilder(serviceUnits);
+          service.poll();
           const uint16_t ord = authorSort[a].ordinal;
           uint8_t len = 0;
           if (!readStageAt(static_cast<uint64_t>(order[ord]) * STAGE_STRIDE + offsetof(StagedEntry, authorLen), &len,
                            sizeof(len)))
             break;
-          if (len == 0) continue;
+          if (len == 0) {
+            canonicalFrom[ord] = MAX_AUTHOR_SPELLINGS;
+            continue;
+          }
 
           char buf[STAGE_AUTHOR_BYTES];
           const size_t want = std::min<size_t>(len, sizeof(buf));
           if (!readStageAt(static_cast<uint64_t>(order[ord]) * STAGE_STRIDE + offsetof(StagedEntry, author), buf, want))
             break;
-          bool merged = false;
-          for (uint8_t i = 0; i < spellingCount; i++) {
-            SpellingSlot& sp = spellingScratch[i];
-            if (sp.len == want && memcmp(sp.text, buf, want) == 0) {
-              sp.count++;
-              merged = true;
-              break;
-            }
-          }
-          // A hard cap so a card full of near-identical spellings cannot grow this
-          // without bound. Sixteen is far past anything real; beyond it the vote
-          // simply decides among the first sixteen.
-          if (!merged && spellingCount < MAX_AUTHOR_SPELLINGS) {
-            SpellingSlot& sp = spellingScratch[spellingCount++];
+          uint8_t slot = 0;
+          while (slot < spellingCount &&
+                 (spellingScratch[slot].len != want || memcmp(spellingScratch[slot].text, buf, want) != 0))
+            ++slot;
+          if (slot == spellingCount && slot < MAX_AUTHOR_SPELLINGS) {
+            auto& sp = spellingScratch[spellingCount++];
             memcpy(sp.text, buf, want);
             sp.ordinal = ord;
-            sp.count = 1;
+            sp.count = 0;
             sp.len = static_cast<uint8_t>(want);
           }
+          // Untracked spellings keep their own name.
+          if (slot < spellingCount) ++spellingScratch[slot].count;
+          canonicalFrom[ord] = slot;
         }
+        if (ioFailed) break;
 
-        uint16_t bestOrdinal = authorSort[runStart].ordinal;
-        int bestScore = -1;
-        size_t bestLen = 0;
-        const char* bestText = nullptr;
-        for (uint8_t i = 0; i < spellingCount; i++) {
-          const SpellingSlot& sp = spellingScratch[i];
-          const bool better = sp.count > bestScore || (sp.count == bestScore && sp.len < bestLen) ||
-                              (sp.count == bestScore && sp.len == bestLen &&
-                               (bestText == nullptr || memcmp(sp.text, bestText, sp.len) < 0));
-          if (better) {
-            bestScore = sp.count;
-            bestLen = sp.len;
-            bestText = sp.text;
-            bestOrdinal = sp.ordinal;
+        uint16_t winners[MAX_AUTHOR_SPELLINGS];
+        const auto identity = [](const SpellingSlot& sp) { return authorIdentity(std::string_view(sp.text, sp.len)); };
+        for (uint8_t i = 0; i < spellingCount; ++i) {
+          const auto* best = &spellingScratch[i];
+          if (spellingCount > 1) {
+            const auto key = identity(*best);
+            for (uint8_t j = 0; j < spellingCount; ++j) {
+              const auto& sp = spellingScratch[j];
+              if (i == j || sp.count < best->count || identity(sp) != key) continue;
+              if (sp.count > best->count || sp.len < best->len ||
+                  (sp.len == best->len && memcmp(sp.text, best->text, sp.len) < 0))
+                best = &sp;
+            }
           }
+          winners[i] = best->ordinal;
         }
         for (uint16_t a = runStart; a < runEnd; a++) {
-          serviceBuilder(serviceUnits);
-          canonicalFrom[authorSort[a].ordinal] = bestOrdinal;
+          service.poll();
+          const auto ord = authorSort[a].ordinal;
+          const auto slot = canonicalFrom[ord];
+          canonicalFrom[ord] = slot < spellingCount ? winners[slot] : ord;
         }
       }
       runStart = runEnd;
@@ -925,7 +967,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
   // same string, so they cannot split across two places.
   if (!ioFailed && authorSort && canonicalFrom && n > 1) {
     for (uint16_t i = 0; i < n; i++) {
-      serviceBuilder(serviceUnits);
+      service.poll();
       // canonicalFrom holds TITLE-order positions, and the staging file is keyed
       // by walk order — order[] is the map between them. Reading staging with the
       // title position directly fetches an unrelated book, which is what split
@@ -954,7 +996,12 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     }
     if (!ioFailed) {
       delay(1);
-      std::sort(authorSort.get(), authorSort.get() + n, sortKeyLess);
+      std::sort(authorSort.get(), authorSort.get() + n, [&](const SortKey& a, const SortKey& b) {
+        const int cmp = memcmp(a.key, b.key, sizeof(a.key));
+        if (cmp) return cmp < 0;
+        const auto left = canonicalFrom[a.ordinal], right = canonicalFrom[b.ordinal];
+        return left == right ? a.ordinal < b.ordinal : left < right;
+      });
       delay(1);
     }
   }
@@ -963,7 +1010,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     uint16_t found = 0;
     std::string series;
     for (uint16_t i = 0; i < n && found < st.seriesBooks; i++) {
-      serviceBuilder(serviceUnits);
+      service.poll();
       const uint64_t base = static_cast<uint64_t>(order[i]) * STAGE_STRIDE;
       uint8_t len = 0;
       if (!readStageAt(base + offsetof(StagedEntry, seriesLen), &len, sizeof(len))) break;
@@ -1000,7 +1047,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
       auto mtimes = makeUniqueNoThrow<uint32_t[]>(n);
       if (mtimes) {
         for (uint16_t i = 0; i < n; i++) {
-          serviceBuilder(serviceUnits);
+          service.poll();
           if (!readStageAt(static_cast<uint64_t>(order[i]) * STAGE_STRIDE + offsetof(ClixRecord, modificationTime),
                            &mtimes[i], sizeof(mtimes[i]))) {
             mtimes.reset();
@@ -1029,7 +1076,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     // Without sorting, preserve walk order by mapping each staging ordinal back
     // to its position in the title-ordered record section.
     for (uint16_t i = 0; i < n; i++) {
-      serviceBuilder(serviceUnits);
+      service.poll();
       arrivalOrder[order[i]] = i;
     }
     LOG_INF("LIBIDX", "%u books: sort allocation unavailable; index kept in walk order", static_cast<unsigned>(n));
@@ -1080,7 +1127,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
 
   uint32_t nameCursor = 0;
   for (uint16_t i = 0; i < n; i++) {
-    serviceBuilder(serviceUnits);
+    service.poll();
     if (!fetch(order[i], entry)) break;
     entry.record.nameOff = nameCursor;
     // The blob holds the path hash, basename, chosen author spelling, title, and
@@ -1095,24 +1142,24 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
   padTo(header.permStart);
 
   for (uint16_t k = 0; k < n; k++) {
-    serviceBuilder(serviceUnits);
+    service.poll();
     const uint16_t ordinal = authorSort ? authorSort[k].ordinal : k;
     put(&ordinal, sizeof(ordinal));
   }
   for (uint16_t k = 0; k < n; k++) {
-    serviceBuilder(serviceUnits);
+    service.poll();
     const uint16_t ordinal = arrivalOrder[k];
     put(&ordinal, sizeof(ordinal));
   }
   for (uint16_t k = 0; k < header.seriesCount; k++) {
-    serviceBuilder(serviceUnits);
+    service.poll();
     put(&seriesSort[k].ordinal, sizeof(seriesSort[k].ordinal));
   }
   padTo(header.nameStart);
 
   uint32_t blobWritten = 0;
   for (uint16_t i = 0; i < n; i++) {
-    serviceBuilder(serviceUnits);
+    service.poll();
     if (!fetch(order[i], entry)) break;
     put(&entry.pathHash, sizeof(entry.pathHash));
     put(entry.name, entry.record.nameLen);
@@ -1142,8 +1189,8 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
   const uint32_t written = static_cast<uint32_t>(outBuffer.position());
   if (!outBuffer.flush()) ioFailed = true;
 
-  header.flags =
-      (stats.ranksDegraded ? CLIX_FLAG_RANKS_DEGRADED : 0) | (stats.dedupDegraded ? CLIX_FLAG_DEDUP_DEGRADED : 0);
+  header.flags = (st.truncated ? CLIX_FLAG_TRUNCATED : 0) | (stats.ranksDegraded ? CLIX_FLAG_RANKS_DEGRADED : 0) |
+                 (stats.dedupDegraded ? CLIX_FLAG_DEDUP_DEGRADED : 0);
 
   if (!out.seekSet(0)) {
     ioFailed = true;
@@ -1198,6 +1245,7 @@ bool isLibraryBookFile(const std::string_view path) {
 }
 
 bool markLibraryIndexDirty() {
+  LibraryIndexFile::invalidateCache();
   if (Storage.exists(DIRTY_PATH)) return true;
   if (!Storage.exists(CACHE_DIR) && !Storage.mkdir(CACHE_DIR)) {
     LOG_ERR("LIBIDX", "cannot create cache directory for dirty marker");
@@ -1218,15 +1266,13 @@ bool isLibraryIndexDirty() { return dirtyInMemory || Storage.exists(DIRTY_PATH);
 bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readMetadata,
                        const std::function<void(uint16_t)>& onBook) {
   const uint32_t startMs = millis();
-  uint32_t serviceUnits = 0;
+  WalkState st;
+  auto& service = st.service;
   stats = BuildStats{};
   if (rootPath[0] != '\0' && normalizeLibraryRootAliases(rootPath).empty()) rootPath = "/";
 
-  Storage.mkdir(CACHE_DIR);
+  if (!Storage.exists(CACHE_DIR) && !Storage.mkdir(CACHE_DIR)) return false;
   if (!recoverInterruptedInstall()) return false;
-  Storage.remove(STAGE_PATH);
-  const std::string folderStagePath = std::string(STAGE_PATH) + ".f";
-  Storage.remove(folderStagePath.c_str());
 
   auto nameBuf = makeUniqueNoThrow<char[]>(NAME_BUF_SIZE);
   if (!nameBuf) {
@@ -1268,7 +1314,7 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
       }
 
       for (uint16_t i = 0; i < priorCount; i++) {
-        serviceBuilder(serviceUnits);
+        service.poll();
         ClixRecord r{};
         uint64_t pathHash = 0;
         if (!previous.readRecord(i, r) || !previous.readPathHash(r, pathHash)) {
@@ -1287,7 +1333,6 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
     }
   }
 
-  WalkState st;
   st.nameBuf = nameBuf.get();
   st.stagedEntry = stagedEntry.get();
   st.dedupKeys = dedupKeys.get();
@@ -1300,6 +1345,39 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
   st.stats = &stats;
   st.onBook = &onBook;
 
+  const auto scan = [&] {
+    if (isLibrarySkipped(rootPath)) return;
+    HalFile root = Storage.open(rootPath);
+    if (root && root.isDirectory())
+      walk(st, root, rootPath, 0);
+    else
+      st.failed = true;
+  };
+  // Without a writer the walk compares identities only, stopping at the first difference.
+  if (previous.isOpen() && !isLibraryIndexDirty() && previous.header().foldVersion == CLIX_FOLD_VERSION &&
+      previous.header().metadataEnabled == readMetadata && !previous.ranksDegraded()) {
+    scan();
+    if (st.failed) return false;
+    if (!st.changed && st.books == priorCount && !st.unreadableSkipped && st.truncated == previous.truncated()) {
+      stats.books = stats.metadataReused = stats.unchanged = st.books;
+      stats.folders = st.folderId;
+      stats.duplicatesDropped = st.duplicatesDropped;
+      stats.dedupDegraded = previous.dedupDegraded();
+      stats.walkMs = millis() - startMs;
+      clearLibraryIndexDirty();
+      return true;
+    }
+    for (uint16_t i = 0; i < priorCount; ++i) priorList[i].ordinalAndMatched = priorOrdinal(priorList[i]);
+    st.books = st.folderId = st.duplicatesDropped = st.unreadableSkipped = 0;
+    st.folderBytes = 0;
+    st.changed = false;
+    st.truncated = false;
+    st.dedupDegraded = !dedupKeys;
+  }
+
+  Storage.remove(STAGE_PATH);
+  const std::string folderStagePath = std::string(STAGE_PATH) + ".f";
+  Storage.remove(folderStagePath.c_str());
   if (!Storage.openFileForWrite("LIBIDX", STAGE_PATH, st.stage) ||
       !Storage.openFileForWrite("LIBIDX", folderStagePath, st.folders)) {
     LOG_ERR("LIBIDX", "cannot open staging files");
@@ -1314,10 +1392,7 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
   {
     serialization::BufferedFileWriter stageOut(st.stage, LIBRARY_IO_BUFFER_SIZE);
     st.stageOut = &stageOut;
-    if (!isLibrarySkipped(rootPath)) {
-      HalFile root = Storage.open(rootPath);
-      if (root && root.isDirectory()) walk(st, root, rootPath, 0);
-    }
+    scan();
     st.stageOut = nullptr;
     stageFlushed = stageOut.flush();
   }
@@ -1339,19 +1414,6 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
   stats.dedupDegraded = st.dedupDegraded;
   stats.unchanged = st.reused;
   stats.enriched = st.enriched;
-
-  if (previous.isOpen() && st.books == priorCount && st.reused == priorCount && stats.metadataReused == priorCount &&
-      st.unreadableSkipped == 0) {
-    previous.close();
-    Storage.remove(STAGE_PATH);
-    Storage.remove(folderStagePath.c_str());
-    stats.walkMs = millis() - startMs;
-    LOG_INF("LIBIDX", "unchanged: %u reused, %u parsed, no replacement, %ums",
-            static_cast<unsigned>(stats.metadataReused), static_cast<unsigned>(stats.parsed),
-            static_cast<unsigned>(stats.walkMs));
-    clearLibraryIndexDirty();
-    return true;
-  }
 
   // --- second pass: renames, then genuinely new books ----------------------
   //
@@ -1389,10 +1451,9 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
       return false;
     }
     for (uint16_t i = 0; i < st.books; i++) {
-      serviceBuilder(serviceUnits);
+      service.poll();
       ClixRecord r{};
-      if (!read.seekSet(static_cast<uint64_t>(i) * STAGE_STRIDE) ||
-          read.read(reinterpret_cast<uint8_t*>(&r), sizeof(r)) != static_cast<int>(sizeof(r))) {
+      if (!st.readStage(read, i * STAGE_STRIDE, &r, sizeof(r))) {
         LOG_ERR("LIBIDX", "firstSeen reconciliation: short read at record %u", static_cast<unsigned>(i));
         read.close();
         Storage.remove(STAGE_PATH);
@@ -1432,7 +1493,7 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
       return false;
     }
     for (uint16_t q = 0; q < priorCount; q++) {
-      serviceBuilder(serviceUnits);
+      service.poll();
       if (priorList && !priorMatched(priorList[q])) stats.removed++;
     }
   }
@@ -1452,8 +1513,6 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
   stagedEntry.reset();
   dedupKeys.reset();
 
-  // Read the staged fold prefixes back and sort ordinals. The checked 14-byte
-  // key allocation reaches 57,344 bytes at the 4,096-record format ceiling.
   auto order = makeUniqueNoThrow<uint16_t[]>(st.books == 0 ? 1 : st.books);
   if (!order) {
     LOG_ERR("LIBIDX", "order array alloc failed (%u books)", static_cast<unsigned>(st.books));
@@ -1462,16 +1521,16 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
     return false;
   }
   for (uint16_t i = 0; i < st.books; i++) {
-    serviceBuilder(serviceUnits);
+    service.poll();
     order[i] = i;
   }
 
   bool coreSortsAvailable = true;
   if (st.books > 1) {
     LOG_DBG("LIBIDX", "title sort alloc: %u bytes, heap %u, max block %u",
-            static_cast<unsigned>(st.books * sizeof(SortKey)), static_cast<unsigned>(ESP.getFreeHeap()),
+            static_cast<unsigned>(st.books * sizeof(TitleKey)), static_cast<unsigned>(ESP.getFreeHeap()),
             static_cast<unsigned>(ESP.getMaxAllocHeap()));
-    auto keys = makeUniqueNoThrow<SortKey[]>(st.books);
+    auto keys = makeUniqueNoThrow<TitleKey[]>(st.books);
     if (keys) {
       HalFile stage;
       if (!Storage.openFileForRead("LIBIDX", STAGE_PATH, stage)) {
@@ -1481,11 +1540,10 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
         return false;
       }
       for (uint16_t i = 0; i < st.books; i++) {
-        serviceBuilder(serviceUnits);
+        service.poll();
         ClixRecord r{};
         const uint64_t offset = static_cast<uint64_t>(i) * STAGE_STRIDE;
-        if (!stage.seekSet(offset) ||
-            stage.read(reinterpret_cast<uint8_t*>(&r), sizeof(r)) != static_cast<int>(sizeof(r))) {
+        if (!st.readStage(stage, offset, &r, sizeof(r))) {
           LOG_ERR("LIBIDX", "title sort: record stage read failed at %u", static_cast<unsigned>(offset));
           stage.close();
           Storage.remove(STAGE_PATH);
@@ -1503,10 +1561,10 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
         return false;
       }
       delay(1);
-      std::sort(keys.get(), keys.get() + st.books, sortKeyLess);
+      std::sort(keys.get(), keys.get() + st.books, sortKeyLess<CLIX_FOLD_BYTES>);
       delay(1);
       for (uint16_t i = 0; i < st.books; i++) {
-        serviceBuilder(serviceUnits);
+        service.poll();
         order[i] = keys[i].ordinal;
       }
     } else {

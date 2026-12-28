@@ -2,7 +2,7 @@
 
 A fork of [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) for one device, the Xteink X4 Pro (ESP32-S3, 8 MB PSRAM, 480×800 e-ink, touch). `src/` and `lib/` stay close to upstream so its fixes can still be merged. The code for other boards is not built or tested here.
 
-[README.md](README.md) has the build and test commands.
+Check changes with `python3 scripts/check.py`. [README.md](README.md) lists the steps.
 
 ## Rules
 

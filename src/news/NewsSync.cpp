@@ -6,6 +6,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <SecureHttpClient.h>
 
 #include <algorithm>
 #include <cstring>
@@ -129,7 +130,7 @@ int64_t Sync::now() const {
 }
 
 // Fetches one feed and saves what is new. `page` collects the answer when it is not a feed.
-Sync::Result Sync::load(Feed& feed, std::string* page) {
+Sync::Result Sync::load(Feed& feed, std::string* page, freeink::SecureHttpClient* session) {
   const size_t limit = feed.seen.empty() ? FIRST_ARTICLES : MAX_ARTICLES;
   const int64_t fetchedAt = now();
   std::vector<Candidate> newest;
@@ -190,6 +191,18 @@ Sync::Result Sync::load(Feed& feed, std::string* page) {
   Storage.mkdir("/.crosspoint");
   Storage.mkdir(FOLDER);
   HttpDownloader::FetchOptions options;
+  const auto valid = [](const std::string& value) {
+    return !value.empty() && value.size() <= 256 && value.find_first_of("\r\n") == std::string::npos;
+  };
+  if (valid(feed.etag))
+    options.headers.emplace_back("If-None-Match", feed.etag);
+  else if (valid(feed.lastModified))
+    options.headers.emplace_back("If-Modified-Since", feed.lastModified);
+  std::string etag, lastModified;
+  options.session = session;
+  options.cancelled = cancelled;
+  options.etagOut = &etag;
+  options.lastModifiedOut = &lastModified;
   options.accept = "application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.5";
   const bool complete = HttpDownloader::fetchUrl(
       feed.url,
@@ -203,6 +216,7 @@ Sync::Result Sync::load(Feed& feed, std::string* page) {
         return wanted;
       },
       options);
+  if (!options.headers.empty() && HttpDownloader::lastStatus() == 304 && !cancelled()) return Result::Ok;
   const bool finished = parser.finish();
 
   Result result = Result::Ok;
@@ -246,41 +260,58 @@ Sync::Result Sync::load(Feed& feed, std::string* page) {
       if (std::find(listed.begin(), listed.end(), id) == listed.end()) listed.push_back(id);
     }
   }
+  if (complete && finished) {
+    if (!valid(etag)) etag.clear();
+    if (!valid(lastModified)) lastModified.clear();
+    changed |= feed.etag != etag || feed.lastModified != lastModified;
+    feed.etag = std::move(etag);
+    feed.lastModified = std::move(lastModified);
+  }
+  changed |= feed.seen != listed || feed.title.empty();
   feed.seen = std::move(listed);
   if (feed.title.empty()) feed.title = parser.title().empty() ? siteName(feed.url) : parser.title();
-  [[maybe_unused]] const auto before = store.articles.size();
+  const auto before = store.articles.size();
   for (Candidate& item : newest) {
     if (!item.article.id) continue;
     if (item.written) store.fileCreated(item.article.id);
     store.articles.push_back(std::move(item.article));
   }
+  changed |= store.articles.size() != before;
   LOG_INF("NEWS", "%d items, %u new", items, static_cast<unsigned>(store.articles.size() - before));
   store.prune(feed.id, limit);
   return Result::Ok;
 }
 
-void Sync::downloadBooks(const uint32_t feed) {
+void Sync::downloadBooks(Feed& feed) {
   int tries = 0;
   for (SavedArticle& article : store.articles) {
-    if (article.feed != feed || article.epubUrl.empty()) continue;
+    if (article.feed != feed.id || article.epubUrl.empty()) continue;
     if (cancelled() || ++tries > MAX_BOOKS) return;
-    const auto result = HttpDownloader::downloadToFile(article.epubUrl, article.path());
+    const auto result = HttpDownloader::downloadToFile(article.epubUrl, article.path(), nullptr, cancelled);
     if (result == HttpDownloader::OK) {
       store.fileCreated(article.id);
       article.epubUrl.clear();
     } else {
+      if (!cancelled()) feed.failed = true;
       LOG_ERR("NEWS", "Attached book failed: %d", static_cast<int>(result));
     }
   }
 }
 
 Sync::Result Sync::refresh() {
+  // An attachment retry can set the failure flag back to its original value.
+  auto failed = makeUniqueNoThrow<bool[]>(store.feeds.size());
+  changed = !failed;
+  if (failed) {
+    for (size_t i = 0; i < store.feeds.size(); ++i) failed[i] = store.feeds[i].failed;
+  }
   Result result = Result::Ok;
   bool anyAnswered = store.feeds.empty();
+  freeink::SecureHttpClient session;
   for (size_t i = 0; i < store.feeds.size() && !cancelled(); ++i) {
     current = static_cast<int>(i);
     Feed& feed = store.feeds[i];
-    const Result loaded = load(feed);
+    const Result loaded = load(feed, nullptr, &session);
     if (loaded == Result::Cancelled) break;
     feed.failed = loaded != Result::Ok;
     anyAnswered = anyAnswered || loaded != Result::NoConnection;
@@ -288,9 +319,19 @@ Sync::Result Sync::refresh() {
       result = Result::Card;
       break;
     }
-    if (loaded == Result::Ok) downloadBooks(feed.id);
   }
-  if (!store.save()) return Result::Card;
+  session.end();
+  if (result == Result::Ok) {
+    for (size_t i = 0; i < store.feeds.size() && !cancelled(); ++i) {
+      if (store.feeds[i].failed) continue;
+      current = static_cast<int>(i);
+      downloadBooks(store.feeds[i]);
+    }
+  }
+  if (failed) {
+    for (size_t i = 0; i < store.feeds.size(); ++i) changed |= failed[i] != store.feeds[i].failed;
+  }
+  if ((changed || store.hasPendingFiles()) && !store.save()) return Result::Card;
   if (cancelled()) return Result::Cancelled;
   return anyAnswered ? result : Result::NoConnection;
 }
@@ -311,7 +352,7 @@ Sync::Result Sync::add(const std::string& typed, std::vector<FeedLink>& choices)
     const Result result = load(feed, page);
     if (result != Result::Ok) return result;
     store.feeds.push_back(std::move(feed));
-    downloadBooks(id);
+    downloadBooks(store.feeds.back());
     if (!store.save()) return Result::Card;
     addedId = id;
     return Result::Ok;

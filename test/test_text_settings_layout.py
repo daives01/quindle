@@ -1,6 +1,7 @@
 """Run with python3 test/test_text_settings_layout.py (requires a host C++ compiler)."""
 
 from pathlib import Path
+from cpp_block import block
 import re
 import subprocess
 import tempfile
@@ -17,7 +18,7 @@ tokens = (ROOT / "src/components/UIThemeTokens.h").read_text()
 
 
 def method(source, signature):
-    return signature + source.split(signature, 1)[1].split("\n}", 1)[0] + "\n}\n"
+    return block(source, signature) + "\n"
 
 
 # Exercise production geometry with the real SDK screen and tab components,
@@ -29,17 +30,12 @@ style_labels = re.sub(
     style_labels,
 )
 enter = activity.split("  metrics_ =", 1)[1].split("\n  fonts_.clear();", 1)[0]
-build = activity.split("void TextSettingsActivity::buildScreen(UiScreen& screen) {", 1)[1]
-rows = "  fui::ListProps props;" + build.split("  fui::ListProps props;", 1)[1]
-rows = rows.split("\nconst char* TextSettingsActivity::confirmLabelText", 1)[0]
-build = build.split("\n  // rowItems_", 1)[0]
-sync = lists.split("void UiListActivity::syncListViewport(", 1)[1]
-sync = "void TextSettingsActivity::syncListViewport(" + sync.split(
-    "\nvoid UiListActivity::drawChrome", 1
-)[0]
-tab_bar = tabs.split("void UiTabListActivity::buildTabBar(UiScreen& screen) {", 1)[1]
-chrome = activity.split("void TextSettingsActivity::drawChrome() {", 1)[1]
-chrome = chrome.split("\nvoid TextSettingsActivity::drawFooter()", 1)[0]
+build = method(activity, "void TextSettingsActivity::buildScreen(").split("{", 1)[1]
+rows = build[build.index("  fui::ListProps props;"):]
+build = build[:build.index("buildTabBar(screen);") + len("buildTabBar(screen);")]
+sync = method(lists, "void UiListActivity::syncListViewport(").replace("UiListActivity::", "TextSettingsActivity::")
+tab_bar = method(tabs, "void UiTabListActivity::buildTabBar(").split("{", 1)[1]
+chrome = method(activity, "void TextSettingsActivity::drawChrome()").split("{", 1)[1]
 preview_caption = "void renderPreview(" + preview.split("void renderPreview(", 1)[1]
 preview_caption = preview_caption.split("\n  const int fontId =", 1)[0] + "\n}\n"
 preview_caption = preview_caption.replace(

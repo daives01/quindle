@@ -444,7 +444,7 @@ bool GifToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
 #if CROSSPOINT_ACCELERATED_IMAGES
   if (ctx.packedWriter) ctx.packedWriter->flush();
 #endif
-  if (ctx.caching && !ctx.cache.finalize()) {
+  if (ctx.caching && !ctx.cache.finalize(config)) {
     LOG_ERR("GIF", "Failed to finalize pixel cache: %s", config.cachePath.c_str());
     return false;
   }

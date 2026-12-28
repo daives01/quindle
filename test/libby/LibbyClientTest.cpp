@@ -129,9 +129,11 @@ TEST_F(LibbyTest, LinksWithoutLosingTheOldSession) {
   ASSERT_TRUE(client.startLink(code).ok());
   EXPECT_EQ(code, "12345678");
   EXPECT_FALSE(header(http.requests[0], "Authorization"));
+  EXPECT_FALSE(http.requests.back().repeatable);
   bool entered = true;
   ASSERT_TRUE(client.pollLink(code, entered).ok());
   EXPECT_FALSE(entered);
+  EXPECT_TRUE(http.requests.back().repeatable);
   ASSERT_TRUE(client.pollLink(code, entered).ok());
   EXPECT_TRUE(entered);
   EXPECT_EQ(world.files.files[LIBBY_SESSION_PATH], "old");
@@ -189,6 +191,8 @@ TEST_F(LibbyTest, TokenStaysWithLibby) {
   ASSERT_TRUE(client.fetchAcsm(loan, acsm).ok());
   EXPECT_TRUE(header(http.requests[0], "Authorization"));
   EXPECT_FALSE(header(http.requests[1], "Authorization"));
+  EXPECT_FALSE(http.requests[0].repeatable);
+  EXPECT_FALSE(http.requests[1].repeatable);
 
   http.routes.clear();
   http.on("/fulfill/", 200, R"({"fulfill":{"href":"http://overdrive.com/a.acsm"}})");

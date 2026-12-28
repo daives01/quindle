@@ -22,11 +22,13 @@
 // The KOSync progress client and document ids are replaced by fakes: the engine's sequencing is under test.
 std::vector<std::string> progressFetches;
 bool primaryProgressMissing = false;
+bool alternateUnavailable = false;
 int KOReaderSyncClient::lastHttpCode = 0;
 KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& documentHash, KOReaderProgress& out) {
   progressFetches.push_back(documentHash);
   const bool primary = documentHash == "filename-id";
   if (primary && primaryProgressMissing) return NOT_FOUND;
+  if (!primary && alternateUnavailable) return NETWORK_ERROR;
   out.progress = primary ? "/primary" : "/alternate";
   return OK;
 }
@@ -58,6 +60,39 @@ size_t acceptedCount(const std::string& body) {
   JsonDocument doc;
   deserializeJson(doc, body);
   return doc["items"].size();
+}
+
+void unreadableBookmarksSurviveSave() {
+  fake::reset();
+  const auto path = BookmarkUtil::getBookmarkPath(book);
+  fake::add(path, "{");
+  std::vector<BookmarkEntry> bookmarks;
+  assert(!BookmarkFile::load(book, bookmarks));
+  assert(!BookmarkFile::save(book, {bookmark("/new", false)}));
+  assert(!BookmarkFile::load(book, bookmarks));
+
+  fake::reset();
+  fake::add(path + ".bak", "{");
+  fake::server = [](const std::string&, const std::string&, const std::string&) -> std::string {
+    return R"({"cursor":0,"more":false,"items":[]})";
+  };
+  SyncRequest sync;
+  assert(sync.ready());
+  assert(!bookmarkSync::run(sync, book, document));
+  assert(!Storage.exists(path.c_str()));
+}
+
+void separateBookmarkFiles() {
+  fake::reset();
+  fake::add("/.crosspoint/bookmarks/a_b.json", R"({"bookmarks":[{"xpath":"/legacy"}]})");
+  std::vector<BookmarkEntry> entries;
+  assert(BookmarkFile::load("/a/b.epub", entries) && entries.size() == 1 && entries[0].xpath == "/legacy");
+  assert(BookmarkFile::save("/a/b.epub", {bookmark("/nested", false)}));
+  assert(BookmarkFile::save("/a_b.epub", {bookmark("/flat", false)}));
+  assert(BookmarkFile::save("/a/b.txt", {bookmark("/text", false)}));
+  assert(BookmarkFile::load("/a/b.epub", entries) && entries.size() == 1 && entries[0].xpath == "/nested");
+  assert(BookmarkFile::load("/a_b.epub", entries) && entries.size() == 1 && entries[0].xpath == "/flat");
+  assert(BookmarkFile::load("/a/b.txt", entries) && entries.size() == 1 && entries[0].xpath == "/text");
 }
 
 void localDeletionIsRemembered() {
@@ -189,6 +224,10 @@ void engineGatesEveryUpload() {
   primaryProgressMissing = true;
   pull = syncEngine::pull(book, true);
   assert(pull.result == KOReaderSyncClient::OK && pull.remote.progress == "/alternate" && !pull.alternate);
+  // A failed second lookup must not authorize an automatic upload.
+  alternateUnavailable = true;
+  assert(syncEngine::pull(book, true).result == KOReaderSyncClient::NETWORK_ERROR);
+  alternateUnavailable = false;
   primaryProgressMissing = false;
   pull = syncEngine::pull(book, true);
   assert(pull.remote.progress == "/primary" && pull.alternate && pull.alternate->progress == "/alternate");
@@ -409,6 +448,8 @@ void summaryIsCutOnCharacterBoundary() {
 
 int main() {
   fake::syncHeap = 100000;  // room for the heap transfer buffer and TLS
+  unreadableBookmarksSurviveSave();
+  separateBookmarkFiles();
   localDeletionIsRemembered();
   bookmarksMerge();
   engineGatesEveryUpload();

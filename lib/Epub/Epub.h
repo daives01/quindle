@@ -2,6 +2,7 @@
 
 #include <ContentProtection.h>
 #include <Print.h>
+#include <ZipFile.h>
 
 #include <memory>
 #include <optional>
@@ -11,8 +12,6 @@
 
 #include "Epub/BookMetadataCache.h"
 #include "Epub/css/CssParser.h"
-
-class ZipFile;
 
 class Epub {
  public:
@@ -30,6 +29,7 @@ class Epub {
   std::string tocNavItem;
   // where is the EPUBfile?
   std::string filepath;
+  ZipFile archive{filepath};
   // the base path for items in the EPUB file
   std::string contentBasePath;
   // Cache key based on filepath, source size, and modification time.
@@ -38,6 +38,7 @@ class Epub {
   std::unique_ptr<BookMetadataCache> bookMetadataCache;
   // CSS parser for styling
   std::unique_ptr<CssParser> cssParser;
+  bool validateCssPayload = false;
   // CSS files
   std::vector<std::string> cssFiles;
   // Optional encrypted-entry accessor. Entries are decoded in memory and stay
@@ -55,6 +56,7 @@ class Epub {
   bool parseTocNcxFile(ZipFile* sharedZip) const;
   bool parseTocNavFile(ZipFile* sharedZip) const;
   void discoverCssFilesFromZip(ZipFile* sharedZip = nullptr);
+  bool rebuildCss(CssParser::CacheStatus status);
   CssParser::ParseResult parseCssFiles(CssParser::CacheStatus existingCacheStatus) const;
 
  public:
@@ -65,6 +67,8 @@ class Epub {
   // Cache of the book now at filepath. Moves its path-only cache from older firmware to the new key.
   static std::string findCachePath(const std::string& filepath, const std::string& cacheDir);
   explicit Epub(std::string filepath, const std::string& cacheDir);
+  // Metadata-only reader with the identity already obtained by the directory walk.
+  Epub(std::string filepath, const std::string& cacheDir, uint64_t size, uint32_t modificationTime);
   ~Epub() = default;
   std::string& getBasePath() { return contentBasePath; }
   bool load(bool buildIfMissing = true, bool skipLoadingCss = false);
@@ -105,6 +109,9 @@ class Epub {
 
   size_t getBookSize() const;
   float calculateProgress(int currentSpineIndex, float currentSpineRead) const;
+  CssParser::CacheLoadResult ensureCssLoaded(bool& invalidatedSections);
   CssParser* getCssParser() const { return cssParser.get(); }
+  std::vector<std::string> getTocAnchors(int spine) const { return bookMetadataCache->getTocAnchors(spine); }
   int resolveHrefToSpineIndex(const std::string& href) const;
+  int resolveHrefToSpineIndex(const std::string& href, int sourceSpine, std::string& anchor) const;
 };

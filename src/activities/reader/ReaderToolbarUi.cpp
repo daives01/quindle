@@ -295,6 +295,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   // rowInset pulls the rows back to the title's spaceLg alignment.
   listProps_.rowInset = tokens.spaceLg;
   const fui::Rect listRect = screen.body();
+  listMiddle_ = listRect.y + listRect.height / 2;
   const int count = std::max(0, model_.itemCount);
   // The nav owns selection + viewport (same fui::ListNav idiom as the list
   // menu screens). A shown cursor re-follows into view on every build; a

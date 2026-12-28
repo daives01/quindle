@@ -19,13 +19,16 @@ namespace {
 constexpr char FILE_PATH[] = "/.crosspoint/weather.json";
 constexpr size_t MAX_ANSWER = 32 * 1024;
 
-bool fetchJson(const std::string& url, JsonDocument& doc) {
+bool fetchJson(const std::string& url, JsonDocument& doc, const std::function<bool()>& cancelled) {
   std::string answer;
-  const bool fetched = HttpDownloader::fetchUrl(url, [&](const uint8_t* data, const size_t length) {
-    if (answer.size() + length > MAX_ANSWER) return false;
-    answer.append(reinterpret_cast<const char*>(data), length);
-    return true;
-  });
+  const bool fetched = HttpDownloader::fetchUrl(
+      url,
+      [&](const uint8_t* data, const size_t length) {
+        if (answer.size() + length > MAX_ANSWER) return false;
+        answer.append(reinterpret_cast<const char*>(data), length);
+        return true;
+      },
+      "", "", {}, cancelled);
   if (fetched && !deserializeJson(doc, answer)) return true;
   LOG_ERR("WEATHER", "Request failed, HTTP %d", HttpDownloader::lastStatus());
   return false;
@@ -93,12 +96,12 @@ bool setPlace(const Place& place) {
   return save(forecast);
 }
 
-bool find(const std::string& town, std::vector<Place>& places) {
+bool find(const std::string& town, std::vector<Place>& places, const std::function<bool()>& cancelled) {
   places.clear();
   JsonDocument doc;
   if (!fetchJson(
           "https://geocoding-api.open-meteo.com/v1/search?count=8&language=en&format=json&name=" + urlEncoded(town),
-          doc)) {
+          doc, cancelled)) {
     return false;
   }
   for (JsonObjectConst found : doc["results"].as<JsonArrayConst>()) {
@@ -115,7 +118,7 @@ bool find(const std::string& town, std::vector<Place>& places) {
   return true;
 }
 
-bool refresh(const int64_t now) {
+bool refresh(const int64_t now, const std::function<bool()>& cancelled) {
   Forecast forecast = load();
   if (!forecast.place.isSet()) return false;
   char url[320];
@@ -125,11 +128,15 @@ bool refresh(const int64_t now) {
            "temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=7&temperature_unit=%s",
            forecast.place.latitude, forecast.place.longitude, forecast.place.fahrenheit ? "fahrenheit" : "celsius");
   JsonDocument doc;
-  if (!fetchJson(url, doc)) return false;
+  if (!fetchJson(url, doc, cancelled)) return false;
   const JsonObjectConst daily = doc["daily"];
   const JsonArrayConst dates = daily["time"];
   forecast.days.clear();
   for (size_t i = 0; i < dates.size(); ++i) {
+    // Missing values would otherwise replace the saved forecast with clear skies at 0°.
+    if (!daily["temperature_2m_max"][i].is<float>() || !daily["temperature_2m_min"][i].is<float>() ||
+        !daily["weather_code"][i].is<int>())
+      continue;
     Day day;
     day.date = news::parseFeedDate(dates[i] | "") / 86400;
     day.high = static_cast<int>(std::lround(daily["temperature_2m_max"][i] | 0.0f));

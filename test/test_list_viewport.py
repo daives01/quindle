@@ -1,6 +1,7 @@
 """Run with python3 test/test_list_viewport.py (requires a host C++ compiler)."""
 
 from pathlib import Path
+from host_sources import emit_sources
 import subprocess
 import tempfile
 
@@ -71,6 +72,7 @@ int main() {
   }
 }
 """
+emit_sources({"test.cpp": "#include <initializer_list>\n" + harness})
 with tempfile.TemporaryDirectory() as directory:
     cpp = Path(directory) / "viewport.cpp"
     executable = Path(directory) / "viewport"

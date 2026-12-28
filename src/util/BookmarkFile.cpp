@@ -10,6 +10,10 @@
 #include "BookmarkUtil.h"
 
 namespace {
+bool missing(const std::string& path) {
+  return !Storage.exists(path.c_str()) && !Storage.exists((path + ".bak").c_str());
+}
+
 void readSyncState(const JsonDocument& doc, BookmarkFile::SyncState& state) {
   state.account = doc["acct"] | "";
   for (JsonVariantConst item : doc["del"].as<JsonArrayConst>()) {
@@ -28,13 +32,14 @@ bool BookmarkFile::load(const std::string& bookPath, std::vector<BookmarkEntry>&
 
   // Read/write go through PersistableStoreBase so the JSON parser and
   // serializer stay instantiated once, in PersistableStore.cpp.
-  const std::string path = BookmarkUtil::getBookmarkPath(bookPath);
+  const std::string path = BookmarkUtil::existingBookmarkPath(bookPath);
   JsonDocument doc;
   if (!PersistableStoreBase::readDocFromFile(path.c_str(), doc)) {
-    return false;
+    return missing(path);
   }
 
   JsonArray arr = doc["bookmarks"].as<JsonArray>();
+  if (arr.isNull()) return false;
   bookmarks.reserve(arr.size());
   for (JsonObject obj : arr) {
     bookmarks.emplace_back();
@@ -66,7 +71,11 @@ bool BookmarkFile::save(const std::string& bookPath, const std::vector<BookmarkE
   SyncState state;
   {
     JsonDocument previous;
-    if (PersistableStoreBase::readDocFromFile(BookmarkUtil::getBookmarkPath(bookPath).c_str(), previous)) {
+    const auto path = BookmarkUtil::existingBookmarkPath(bookPath);
+    if (!PersistableStoreBase::readDocFromFile(path.c_str(), previous)) {
+      if (!missing(path)) return false;
+    } else {
+      if (!previous["bookmarks"].is<JsonArray>()) return false;
       readSyncState(previous, state);
       for (JsonObjectConst obj : previous["bookmarks"].as<JsonArrayConst>()) {
         // After a first sync every removal is recorded: a renamed bookmark loses its synced

@@ -12,10 +12,7 @@ local function last(level) return COUNT[level+1] end
 -- progress
 local function number() return s[base+1]+256*s[base+2] end
 local function row() return (s[1]>0 and COUNT[1]+COUNT[2]*(s[1]-1) or 0)+number() end
-local function clock(t)
-  local m,s=t//60%60,t%60
-  return (t<3600 and "" or t//3600 ..(m<10 and ":0" or ":"))..m..(s<10 and ":0" or ":")..s
-end
+-- clock
 local function open(read,step)
   base=2+27*s[1]
   time=111+2*s[1]
@@ -69,7 +66,7 @@ return function(k,saved,read,passed)
   elseif k>120 then
     if k<125 and k-121~=s[1] then s[1]=k-121; open(read,0) end
   elseif done then
-    if k==101 then open(read,1) end
+    if k==101 then open(read,nextPuzzle(number())-number()) end
   elseif k==101 then s[2]=0
   elseif k==102 then s[2]=1
   elseif k==103 or k==105 then

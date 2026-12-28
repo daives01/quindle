@@ -8,6 +8,7 @@
 
 #include "Epub.h"
 #include "ReaderRenderSpec.h"
+#include "SectionPageTable.h"
 
 class Page;
 class GfxRenderer;
@@ -20,6 +21,7 @@ class Section {
   GfxRenderer& renderer;
   std::string filePath;
   HalFile file;
+  SectionPageTable pageTable;
 
   bool writeSectionFileHeader(const ReaderRenderSpec& spec);
   uint32_t onPageComplete(std::unique_ptr<Page> page);
@@ -90,7 +92,7 @@ class Section {
   explicit Section(const std::shared_ptr<Epub>& epub, int spineIndex, GfxRenderer& renderer);
   ~Section();
   bool loadSectionFile(const ReaderRenderSpec& spec);
-  bool clearCache() const;
+  bool clearCache();
   bool createSectionFile(const ReaderRenderSpec& spec, const std::function<void()>& popupFn = nullptr);
 
   // Incremental build: lay out the section a few pages at a time so a large chapter

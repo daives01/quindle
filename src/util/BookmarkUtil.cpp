@@ -1,5 +1,6 @@
 #include "BookmarkUtil.h"
 
+#include <HalStorage.h>
 #include <Utf8.h>
 #include <mbedtls/sha256.h>
 
@@ -12,7 +13,18 @@
 std::string BookmarkUtil::getBookmarksDir() { return "/.crosspoint/bookmarks/"; }
 
 std::string BookmarkUtil::getBookmarkPath(const std::string& bookPath) {
-  // remove leading slash and replace internal slashes to create a flat filename
+  char id[SYNC_ID_HEX_SIZE];
+  formatSyncId(syncId(bookPath), id);
+  return getBookmarksDir() + id + ".bkm";
+}
+
+std::string BookmarkUtil::existingBookmarkPath(const std::string& bookPath) {
+  const auto path = getBookmarkPath(bookPath);
+  if (Storage.exists(path.c_str())) return path;
+  if (Storage.exists((path + ".bak").c_str())) return path + ".bak";
+
+  // Older files flattened folders and dropped the extension. Two books may share one,
+  // so keep it intact when saving their separate lists.
   std::string bookName = std::string(bookPath).erase(0, 1);
   std::replace(bookName.begin(), bookName.end(), '/', '_');
   std::replace(bookName.begin(), bookName.end(), '\\', '_');
@@ -21,7 +33,10 @@ std::string BookmarkUtil::getBookmarkPath(const std::string& bookPath) {
     bookName.erase(lastDot);
   }
   bookName += ".json";
-  return getBookmarksDir() + bookName;
+  const auto legacy = getBookmarksDir() + bookName;
+  if (Storage.exists(legacy.c_str())) return legacy;
+  if (Storage.exists((legacy + ".bak").c_str())) return legacy + ".bak";
+  return path;
 }
 
 std::string BookmarkUtil::sanitizeBookmarkSummary(std::string summary) {

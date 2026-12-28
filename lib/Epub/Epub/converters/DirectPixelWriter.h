@@ -5,6 +5,7 @@
 #include <HalDisplay.h>
 #include <stdint.h>
 
+#include <algorithm>
 #include <cassert>
 
 // Direct framebuffer writer that eliminates per-pixel overhead from the image
@@ -230,6 +231,18 @@ struct DirectCacheWriter {
     rowPtr = (static_cast<unsigned>(localRow) < static_cast<unsigned>(bandRows))
                  ? buffer + (size_t)localRow * bytesPerRow
                  : nullptr;
+  }
+
+  // Dithered levels are already in [0,3]. Preserve neighbours at partial bytes.
+  void writeSpan(int screenX, const uint8_t* levels, int count) const {
+    if (!rowPtr) return;
+    const int x = screenX - originX;
+    int i = std::max(0, -x);
+    const int end = std::min(count, bytesPerRow * 4 - x);
+    for (; i < end && ((x + i) & 3); ++i) writePixel(screenX + i, levels[i]);
+    for (; i + 4 <= end; i += 4)
+      rowPtr[(x + i) / 4] = (levels[i] << 6) | (levels[i + 1] << 4) | (levels[i + 2] << 2) | levels[i + 3];
+    for (; i < end; ++i) writePixel(screenX + i, levels[i]);
   }
 
   // Write a 2-bit pixel value. Drops the write if the row is out of band or the

@@ -3,7 +3,9 @@
 Run: python3 test/test_recursive_dictionary.py (requires a C++20 compiler).
 """
 from pathlib import Path
+from cpp_block import block
 import re
+from host_sources import emit_sources
 import subprocess
 import tempfile
 
@@ -12,22 +14,11 @@ viewer = (ROOT / "src/activities/reader/DictionaryDefinitionActivity.cpp").read_
 header = (ROOT / "src/activities/reader/DictionaryDefinitionActivity.h").read_text()
 selector = (ROOT / "src/activities/reader/ClipSelectionActivity.h").read_text()
 
-
-def block(source, signature, semicolon=False):
-    start = source.index(signature)
-    opening = source.index("{", start)
-    depth = 1
-    end = opening + 1
-    while depth:
-        depth += (source[end] == "{") - (source[end] == "}")
-        end += 1
-    return source[start:end + int(semicolon)]
-
-
 methods = "\n".join(block(viewer, signature) for signature in (
     "bool DictionaryDefinitionActivity::prepareDefinition",
     "bool DictionaryDefinitionActivity::layoutHtmlPages",
     "int DictionaryDefinitionActivity::measureSpan",
+    "int DictionaryDefinitionActivity::plainLineOffset",
     "bool DictionaryDefinitionActivity::reserveLines",
     "bool DictionaryDefinitionActivity::wrapText",
     "bool DictionaryDefinitionActivity::prepareFont",
@@ -47,7 +38,7 @@ marker = next(line for line in (ROOT / "src/util/Dictionary.h").read_text().spli
               if "DICTIONARY_PLAIN_HEADWORD_MARKER =" in line)
 selection = block(selector, "struct Selection {", True)
 plain_scratch = block(viewer, "struct DictionaryDefinitionActivity::PlainSelectionLine {", True)
-constants = viewer.split("namespace {", 1)[1].split("}  // namespace", 1)[0]
+constants = block(viewer, "namespace {")[len("namespace {"):-1]
 # The harness copies every constant but only some methods; clang's -Wall flags the unused ones.
 constants = re.sub(r"^constexpr ", "[[maybe_unused]] constexpr ", constants, flags=re.MULTILINE)
 viewer_loop = block(viewer, "void DictionaryDefinitionActivity::loop()")
@@ -148,7 +139,9 @@ struct Renderer {
     return static_cast<int>(10.0f * compression + 0.5f);
   }
 };
+struct CrossPointSettings { enum { LEFT_ALIGN, CENTER_ALIGN, RIGHT_ALIGN }; };
 struct Settings {
+  int paragraphAlignment = CrossPointSettings::LEFT_ALIGN;
   bool touchReaderControls = true;
   float lineCompression = 1.0f;
   int getReaderFontId() const { return 0; }
@@ -236,6 +229,7 @@ struct DictionaryDefinitionActivity {
   ActivityResult result;
   std::unique_ptr<ClipSelectionActivity> child;
   ActivityResultHandler callback;
+  int plainLineOffset(int, const char*, bool) const;
   BodyArea bodyArea() const { return {0, 0, 12, 20}; }
   void requestUpdate() {}
   void requestUpdateAndWait() {}
@@ -395,6 +389,13 @@ int main() {
   assert(cjk.block->words == std::vector<std::string>({"你", "好", "世"}));
   assert(cjk.y == 10 && cjk.block->ranges[0].start == 8 && cjk.block->ranges[1].start == 11);
   view.lookup->selectionPages.clear();
+  SETTINGS.paragraphAlignment = CrossPointSettings::CENTER_ALIGN;
+  assert(view.buildPlainSelectionPages());
+  assert(static_cast<const PageLine&>(*view.lookup->selectionPages[0]->elements[0]).block->positions[0] == 2);
+  view.lookup->selectionPages.clear();
+  SETTINGS.paragraphAlignment = CrossPointSettings::RIGHT_ALIGN;
+  assert(view.plainLineOffset(0, "one two", false) == 5);
+  SETTINGS.paragraphAlignment = CrossPointSettings::LEFT_ALIGN;
   SETTINGS.lineCompression = 1.5f;
   assert(view.prepareDefinition(view.content) && view.buildPlainSelectionPages());
   assert(view.renderer.lastLineCompression == 1.5f);
@@ -672,9 +673,12 @@ int main() {
 
 harness = harness.replace('bool DictionaryDefinitionActivity::prepareDefinition',
                           plain_scratch + '\nbool DictionaryDefinitionActivity::prepareDefinition', 1)
+
+emit_sources({"navigation.cpp": harness, "lookup.cpp": lookup_harness})
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory)
     (path / "navigation.cpp").write_text(harness)
+    (path / "lookup.cpp").write_text(lookup_harness)
     subprocess.run(["cc", "-c", str(ROOT / "lib/MiniBidi/minibidi.c"), "-o", str(path / "minibidi.o")], check=True)
     subprocess.run([
         "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
@@ -686,7 +690,6 @@ with tempfile.TemporaryDirectory() as directory:
         "-o", str(path / "navigation"),
     ], check=True)
     subprocess.run([str(path / "navigation")], check=True)
-    (path / "lookup.cpp").write_text(lookup_harness)
     subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
                     "-I", str(ROOT / "lib/Epub/Epub"), "-I", str(ROOT / "lib/Utf8"),
                     str(path / "lookup.cpp"),

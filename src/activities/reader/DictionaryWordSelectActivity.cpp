@@ -28,30 +28,16 @@ void DictionaryWordSelectActivity::onEnter() {
 }
 
 void DictionaryWordSelectActivity::performLookup() {
-  {
-    RenderLock lock;
-    popupMsg = StrId::STR_DICT_LOOKING_UP;
-    popup = Popup::Busy;
-  }
-  if (!dictOpenAttempted) {
-    dictOpenAttempted = true;
-    dictOpenOk = dict.open(SETTINGS.dictionaryName);
-    // needsIndex() opens and validates the .qidx sidecar, so ask it once per
-    // open rather than once per word: the answer only changes when we build
-    // the sidecar ourselves, which is handled below.
-    dictNeedsIndex = dictOpenOk && dict.needsIndex();
-  }
-  {
-    RenderLock lock;
-    popupMsg = dictNeedsIndex ? StrId::STR_DICT_INDEXING : StrId::STR_DICT_LOOKING_UP;
-  }
-  requestUpdateAndWait();  // paint the page + busy popup before blocking on SD
-
-  bool ok = dictOpenOk;
+  // onEnter already requested the busy screen. Only indexing needs a different message.
+  bool ok = dict.open(SETTINGS.dictionaryName);
   Dictionary::IndexResult indexResult = Dictionary::IndexResult::Ok;
-  if (ok && dictNeedsIndex) {
+  if (ok && dict.needsIndex()) {
+    {
+      RenderLock lock;
+      popupMsg = StrId::STR_DICT_INDEXING;
+    }
+    requestUpdateAndWait();
     ok = dict.buildIndex(&indexBuildYield, nullptr, &indexResult);
-    dictNeedsIndex = !ok;  // a successful build leaves the sidecar fresh; a failed one retries
   }
 
   std::string definition;
@@ -73,6 +59,7 @@ void DictionaryWordSelectActivity::performLookup() {
                                                                     std::move(definition), dict.definitionsAreHtml());
     if (!activity || !activity->enableLookup(dict, std::move(lookupText))) {
       LOG_ERR("DICT", "OOM: definition activity");
+      RenderLock lock;
       popup = Popup::Error;
       popupMsg = StrId::STR_DICT_LOW_MEMORY;
       popupTime = millis();
@@ -85,6 +72,7 @@ void DictionaryWordSelectActivity::performLookup() {
     });
     return;
   }
+  RenderLock lock;
   // Name the failure: a genuine miss is "Not found"; a word that WAS found but
   // couldn't be read is a real error — and we distinguish decompression from a
   // low-memory allocation from a generic read error.
@@ -144,6 +132,7 @@ void DictionaryWordSelectActivity::loop() {
 }
 
 void DictionaryWordSelectActivity::render(RenderLock&&) {
+  if (popup == Popup::None) return;
   renderer.clearScreen();
 
   auto* fcm = renderer.getFontCacheManager();
@@ -152,9 +141,5 @@ void DictionaryWordSelectActivity::render(RenderLock&&) {
   scope.endScanAndPrewarm();
   if (page) page->render(renderer, fontId, marginLeft, marginTop);
 
-  if (popup != Popup::None) {
-    GUI.drawPopup(renderer, I18N.get(popupMsg));
-    return;
-  }
-  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+  GUI.drawPopup(renderer, I18N.get(popupMsg));
 }

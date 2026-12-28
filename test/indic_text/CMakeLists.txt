@@ -1,7 +1,7 @@
 add_executable(IndicTextTest
   IndicTextTest.cpp
   ${REPO_ROOT}/lib/Utf8/IndicReorder.cpp
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
+  $<TARGET_OBJECTS:test_utf8>
 )
 
 target_include_directories(IndicTextTest PRIVATE

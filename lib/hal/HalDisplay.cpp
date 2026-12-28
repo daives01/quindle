@@ -58,9 +58,19 @@ EInkDisplay::RefreshMode convertRefreshMode(HalDisplay::RefreshMode mode) {
   }
 }
 
+// The X4 Pro's drivers clean the panel on the first plain refresh after a text page, unless it is a
+// reader refresh. A menu over the page is one, so the clean waits for the screen that replaces the book.
+HalDisplay::RefreshMode HalDisplay::refreshAfterText(const RefreshMode mode) {
+  const bool clean = textGhost && !reading && mode == FAST_REFRESH;
+  textGrays = false;
+  if (!reading || mode != FAST_REFRESH) textGhost = false;
+  return clean ? HALF_REFRESH : mode;
+}
+
 void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen) {
   endTyping();
   restoreBaseline();
+  mode = refreshAfterText(mode);
   if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
     einkDisplay.requestResync(1);
   }
@@ -109,6 +119,7 @@ void HalDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, b
 void HalDisplay::displayBufferAsync(HalDisplay::RefreshMode mode) {
   endTyping();
   restoreBaseline();
+  mode = refreshAfterText(mode);
   if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
     einkDisplay.requestResync(1);
   }
@@ -154,7 +165,12 @@ void HalDisplay::returnFrameBufferStorage() { einkDisplay.returnBuildStorage(); 
 
 bool HalDisplay::displayGrayscaleBase(GrayscaleMode mode, RefreshMode fallback, bool turnOffScreen) {
   endTyping();
-  stageTextPage(mode);
+  if (mode == GrayscaleMode::Direct && baselineStale && grayscaleCapabilities(mode).supported()) {
+    // Neither this refresh nor the clean one after it uses the shown page.
+    graysPromised = textStaged = textPage = baselineStale = false;
+  } else {
+    stageTextPage(mode);
+  }
   if (gpio.deviceIsX3() && fallback == HALF_REFRESH) einkDisplay.requestResync();
   return einkDisplay.displayGrayscaleBase(mode, static_cast<EInkDisplay::RefreshMode>(fallback), turnOffScreen);
 }
@@ -218,6 +234,7 @@ void HalDisplay::stageTextPage(const GrayscaleMode mode) {
 
 void HalDisplay::displayGrayBuffer(bool turnOffScreen) {
   einkDisplay.displayGrayBuffer(turnOffScreen);
+  if (reading && BoardConfig::isX4Pro()) textGrays = textGhost = true;
   textPage = textStaged;
   if (textPage) baselineStale = false;
 }

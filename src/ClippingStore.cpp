@@ -47,7 +47,20 @@ void copyBounded(char* dst, const size_t dstSize, const char* src) {
   dst[utf8SafeTruncateBuffer(dst, static_cast<int>(strlen(dst)))] = '\0';
 }
 
-bool copyBytes(HalFile& in, HalFile& out, uint16_t length) {
+// Pack the existing on-disk fields without struct padding or a card lock per field.
+template <typename... Fields>
+bool writeRecordHeader(HalFile& file, const Fields&... fields) {
+  std::array<uint8_t, (sizeof(Fields) + ...)> bytes;
+  size_t offset = 0;
+  const auto append = [&](const auto& field) {
+    memcpy(bytes.data() + offset, &field, sizeof(field));
+    offset += sizeof(field);
+  };
+  (append(fields), ...);
+  return file.write(bytes.data(), bytes.size()) == bytes.size();
+}
+
+bool copyBytes(HalFile& in, HalFile& out, size_t length) {
   std::array<uint8_t, TEXT_COPY_BUFFER_SIZE> buffer{};
   while (length > 0) {
     const size_t chunk = std::min<size_t>(length, buffer.size());
@@ -57,17 +70,49 @@ bool copyBytes(HalFile& in, HalFile& out, uint16_t length) {
     if (out.write(buffer.data(), chunk) != chunk) {
       return false;
     }
-    length = static_cast<uint16_t>(length - chunk);
+    length -= chunk;
   }
   return true;
 }
+
+bool readHeader(HalFile& f, uint8_t& version, ClippingBook& book) {
+  return serialization::tryReadPod(f, version) && version >= LEGACY_VERSION && version <= VERSION &&
+         serialization::tryReadPod(f, book.count) && serialization::tryReadString(f, book.title, HEADER_STRING_MAX) &&
+         serialization::tryReadString(f, book.author, HEADER_STRING_MAX) &&
+         serialization::tryReadString(f, book.path, HEADER_STRING_MAX);
+}
+
+// The Clippings screen follows the path in the header. Keep the original until the book move commits.
+bool copyStore(const std::string& source, const std::string& target, const std::string& bookPath) {
+  HalFile in = Storage.open(source.c_str());
+  uint8_t version;
+  ClippingBook book;
+  if (!in || bookPath.size() > HEADER_STRING_MAX || !readHeader(in, version, book)) return false;
+  const auto size = in.size();
+  if (in.position() > size) return false;
+  const auto tmp = target + ".tmp";
+  HalFile out;
+  if (!Storage.openFileForWrite("CLIP", tmp, out)) return false;
+  const bool copied = serialization::tryWritePod(out, version) && serialization::tryWritePod(out, book.count) &&
+                      serialization::tryWriteString(out, book.title) &&
+                      serialization::tryWriteString(out, book.author) && serialization::tryWriteString(out, bookPath) &&
+                      copyBytes(in, out, size - in.position());
+  if (out.close() && copied && Storage.rename(tmp.c_str(), target.c_str())) return true;
+  Storage.remove(tmp.c_str());
+  return false;
+}
+
 constexpr const char* STORE_SUFFIXES[] = {"", ".bak", ".tmp", ".deleted", ".migrate.bak"};
-enum class MovePhase { Check, Move, Rollback };
+enum class MovePhase { Check, Move, Rollback, Commit };
 
 bool moveStoreFiles(const std::string& from, const std::string& to, const MovePhase phase) {
   const std::string source = storeFilePathForBook(from, "epub");
   const std::string target = storeFilePathForBook(to, "epub");
   if (source == target) return true;
+  // Commit walks the renamed tree, so target is the old store.
+  if (phase == MovePhase::Commit) {
+    return !Storage.exists(source.c_str()) || !Storage.exists(target.c_str()) || Storage.remove(target.c_str());
+  }
   return std::all_of(std::begin(STORE_SUFFIXES), std::end(STORE_SUFFIXES), [&](const char* suffix) {
     const std::string oldPath = source + suffix;
     const std::string newPath = target + suffix;
@@ -76,6 +121,15 @@ bool moveStoreFiles(const std::string& from, const std::string& to, const MovePh
         LOG_ERR("CLIP", "Move would overwrite saved clippings: %s", to.c_str());
         return false;
       }
+    } else if (!*suffix) {
+      if (phase == MovePhase::Rollback) {
+        return !Storage.exists(newPath.c_str()) || (Storage.exists(oldPath.c_str()) && Storage.remove(newPath.c_str()));
+      }
+      const auto backup = oldPath + ".bak";
+      if (!Storage.exists(oldPath.c_str()) && Storage.exists(backup.c_str()) &&
+          !Storage.rename(backup.c_str(), oldPath.c_str()))
+        return false;
+      return !Storage.exists(oldPath.c_str()) || copyStore(oldPath, newPath, to);
     } else {
       const auto& src = phase == MovePhase::Move ? oldPath : newPath;
       const auto& dst = phase == MovePhase::Move ? newPath : oldPath;
@@ -86,13 +140,6 @@ bool moveStoreFiles(const std::string& from, const std::string& to, const MovePh
     }
     return true;
   });
-}
-
-bool readHeader(HalFile& f, uint8_t& version, ClippingBook& book) {
-  return serialization::tryReadPod(f, version) && version >= LEGACY_VERSION && version <= VERSION &&
-         serialization::tryReadPod(f, book.count) && serialization::tryReadString(f, book.title, HEADER_STRING_MAX) &&
-         serialization::tryReadString(f, book.author, HEADER_STRING_MAX) &&
-         serialization::tryReadString(f, book.path, HEADER_STRING_MAX);
 }
 
 struct MoveDirectory {
@@ -250,7 +297,7 @@ bool ClippingStore::removeClippingAt(const size_t index) {
       LOG_ERR("CLIP", "Failed to queue clipping deletion");
       return false;
     }
-    journal.flush();
+    if (!journal.close()) return false;
   }
   Clipping clipping = std::move(clippingRef(index));
   for (size_t i = index; i + 1 < clippingSize; ++i) clippingRef(i) = clippingRef(i + 1);
@@ -271,25 +318,19 @@ const Clipping* ClippingStore::clippingAt(const size_t index) const {
   return &clippingBlocks[index / CLIPPINGS_PER_BLOCK][index % CLIPPINGS_PER_BLOCK];
 }
 
-bool ClippingStore::readClippingPreview(const size_t index, char* out, const size_t outSize, size_t& outLength) const {
-  outLength = 0;
-  if (out && outSize > 0) out[0] = '\0';
-  const Clipping* clipping = clippingAt(index);
-  if (!out || outSize == 0 || !clipping || storeFilePath.empty()) {
-    LOG_ERR("CLIP", "Invalid clipping preview index: %u", static_cast<unsigned>(index));
-    return false;
+void ClippingStore::readClippingPreviews(const size_t start, const std::span<Preview> previews) const {
+  for (auto& preview : previews) preview[0] = '\0';
+  HalFile file;
+  if (previews.empty() || start >= clippingSize || !Storage.openFileForRead("CLIP", storeFilePath, file)) return;
+  for (size_t slot = 0; slot < previews.size() && start + slot < clippingSize; ++slot) {
+    const auto& clipping = *clippingAt(start + slot);
+    auto& preview = previews[slot];
+    size_t length;
+    if (!file.seek(clipping.textOffset) ||
+        !clippingPreview::read(file, clipping.textLength, preview.data(), preview.size(), length)) {
+      LOG_ERR("CLIP", "Failed to read clipping preview at %u", clipping.textOffset);
+    }
   }
-  if (clipping->textLength == 0) return true;
-
-  HalFile f;
-  if (!Storage.openFileForRead("CLIP", storeFilePath, f)) return false;
-  if (!f.seek(clipping->textOffset)) {
-    LOG_ERR("CLIP", "Failed to seek clipping preview at %u", clipping->textOffset);
-    return false;
-  }
-  const bool ok = clippingPreview::read(f, clipping->textLength, out, outSize, outLength);
-  if (!ok) LOG_ERR("CLIP", "Failed to read clipping preview at %u", clipping->textOffset);
-  return ok;
 }
 
 bool ClippingStore::readClippingText(const size_t index, std::string& out) const {
@@ -554,11 +595,9 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
   if (Storage.exists(backupPath.c_str()) && Storage.exists(storeFilePath.c_str())) Storage.remove(backupPath.c_str());
 
   HalFile source;
-  const std::string& sourcePath = storeFilePath;
-  const bool hasTextSource = Storage.exists(sourcePath.c_str());
   const bool hasDestination = Storage.exists(storeFilePath.c_str());
-  if (hasTextSource && !Storage.openFileForRead("CLIP", sourcePath, source)) {
-    LOG_ERR("CLIP", "Failed to open clipping source for rewrite: %s", sourcePath.c_str());
+  if (hasDestination && !Storage.openFileForRead("CLIP", storeFilePath, source)) {
+    LOG_ERR("CLIP", "Failed to open clipping source for rewrite: %s", storeFilePath.c_str());
     return false;
   }
 
@@ -581,31 +620,16 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
 
   for (uint16_t i = 0; i < count; ++i) {
     const Clipping& clipping = clippingRef(i);
-    if (!serialization::tryWritePod(f, clipping.spineIndex) || !serialization::tryWritePod(f, clipping.startPage) ||
-        !serialization::tryWritePod(f, clipping.endPage) || !serialization::tryWritePod(f, clipping.pageCount) ||
-        !serialization::tryWritePod(f, clipping.startWordIndex) ||
-        !serialization::tryWritePod(f, clipping.endWordIndex) || !serialization::tryWritePod(f, clipping.wordCount) ||
-        !serialization::tryWritePod(f, clipping.paragraphIndex) || !serialization::tryWritePod(f, clipping.timestamp) ||
-        !serialization::tryWritePod(f, clipping.layoutSignature) ||
-        !serialization::tryWritePod(f, clipping.startOffset) || !serialization::tryWritePod(f, clipping.endOffset) ||
-        !serialization::tryWritePod(f, clipping.syncRevision) ||
-        !serialization::tryWritePod(f, clipping.pendingUpload) ||
-        f.write(reinterpret_cast<const uint8_t*>(clipping.id), sizeof(clipping.id)) != sizeof(clipping.id) ||
-        f.write(reinterpret_cast<const uint8_t*>(clipping.chapterTitle), sizeof(clipping.chapterTitle)) !=
-            sizeof(clipping.chapterTitle)) {
-      LOG_ERR("CLIP", "Failed to write clipping record %u: %s", i, storeFilePath.c_str());
-      f.close();
-      if (source) source.close();
-      Storage.remove(tmpPath.c_str());
-      return false;
-    }
-
     const bool useReplacement = replacementText && i == replacementIndex;
     const uint16_t textLen = useReplacement
                                  ? static_cast<uint16_t>(std::min(replacementText->size(), CLIPPING_TEXT_MAX))
                                  : clipping.textLength;
-    if (!serialization::tryWritePod(f, textLen)) {
-      LOG_ERR("CLIP", "Failed to write clipping text length %u: %s", i, tmpPath.c_str());
+    if (!writeRecordHeader(f, clipping.spineIndex, clipping.startPage, clipping.endPage, clipping.pageCount,
+                           clipping.startWordIndex, clipping.endWordIndex, clipping.wordCount, clipping.paragraphIndex,
+                           clipping.timestamp, clipping.layoutSignature, clipping.startOffset, clipping.endOffset,
+                           clipping.syncRevision, clipping.pendingUpload, clipping.id, clipping.chapterTitle,
+                           textLen)) {
+      LOG_ERR("CLIP", "Failed to write clipping record %u: %s", i, tmpPath.c_str());
       f.close();
       if (source) source.close();
       Storage.remove(tmpPath.c_str());
@@ -629,9 +653,11 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
     newTextOffsets[i] = newTextOffset;
   }
 
-  f.flush();
-  f.close();
   if (source) source.close();
+  if (!f.close()) {
+    Storage.remove(tmpPath.c_str());
+    return false;
+  }
 
   if (hasDestination && !Storage.rename(storeFilePath.c_str(), backupPath.c_str())) {
     LOG_ERR("CLIP", "Failed to back up clipping file: %s", storeFilePath.c_str());
@@ -688,16 +714,33 @@ bool ClippingStore::deleteForFilePath(const std::string& filePath, const std::st
 
 namespace {
 // A protected book separated from its key no longer opens, and sync reads the plugin metadata next to the book.
-bool moveSidecars(const std::string& from, const std::string& to) {
-  static constexpr const char* SIDECARS[] = {".key", ".rights", ".meta.json"};
-  for (size_t i = 0; i < std::size(SIDECARS); i++) {
-    const std::string source = from + SIDECARS[i];
-    if (!Storage.exists(source.c_str()) || Storage.rename(source.c_str(), (to + SIDECARS[i]).c_str())) continue;
+template <size_t N>
+bool moveSidecars(const std::string& from, const std::string& to, const char* const (&suffixes)[N]) {
+  // Rollback must never take a pre-existing file from the destination.
+  for (const char* suffix : suffixes) {
+    if (Storage.exists((to + suffix).c_str())) return false;
+  }
+  for (size_t i = 0; i < N; i++) {
+    const std::string source = from + suffixes[i];
+    if (!Storage.exists(source.c_str()) || Storage.rename(source.c_str(), (to + suffixes[i]).c_str())) continue;
     LOG_ERR("CLIP", "Failed to move %s", source.c_str());
-    for (size_t j = 0; j < i; j++) Storage.rename((to + SIDECARS[j]).c_str(), (from + SIDECARS[j]).c_str());
+    for (size_t j = 0; j < i; j++) Storage.rename((to + suffixes[j]).c_str(), (from + suffixes[j]).c_str());
     return false;
   }
   return true;
+}
+
+bool moveFileState(const std::string& from, const std::string& to) {
+  const auto app = [](const std::string& path) {
+    return path.rfind("/Apps/", 0) == 0 && path.find('/', 6) == std::string::npos && path.size() > 10 &&
+           path.compare(path.size() - 4, 4, ".lua") == 0;
+  };
+  if (app(from) && app(to)) {
+    static constexpr const char* saves[] = {".save", ".save.bak"};
+    return moveSidecars("/Apps/." + from.substr(6), "/Apps/." + to.substr(6), saves);
+  }
+  static constexpr const char* sidecars[] = {".key", ".rights", ".meta.json"};
+  return moveSidecars(from, to, sidecars);
 }
 }  // namespace
 
@@ -718,11 +761,17 @@ bool ClippingStore::moveBook(const std::string& from, const std::string& to) {
     return false;
   }
   const auto move = [&](const MovePhase phase) {
-    return directory ? moveTreeStores(from, to, phase, stack.get(), name.get()) : moveStoreFiles(from, to, phase);
+    const auto& source = phase == MovePhase::Commit ? to : from;
+    const auto& target = phase == MovePhase::Commit ? from : to;
+    return directory ? moveTreeStores(source, target, phase, stack.get(), name.get())
+                     : moveStoreFiles(source, target, phase);
   };
   if (!move(MovePhase::Check)) return false;
   if (move(MovePhase::Move) && Storage.rename(from.c_str(), to.c_str())) {
-    if (directory || moveSidecars(from, to)) return true;
+    if (directory || moveFileState(from, to)) {
+      if (!move(MovePhase::Commit)) LOG_ERR("CLIP", "Failed to remove old clipping state: %s", from.c_str());
+      return true;
+    }
     if (!Storage.rename(to.c_str(), from.c_str())) {
       LOG_ERR("CLIP", "Book move rollback failed: %s -> %s", from.c_str(), to.c_str());
       return false;

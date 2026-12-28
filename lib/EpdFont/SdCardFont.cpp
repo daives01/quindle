@@ -1890,25 +1890,30 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
     }
 
     uint32_t fetched = 0;
-    EpdGlyph tempGlyph;
-    int32_t lastReadIndex = INT32_MIN;
-    for (uint32_t i = 0; i < needCount; i++) {
-      int32_t gIdx = mappings[i].glyphIndex;
-      uint32_t fileOff = s.glyphsFileOffset + static_cast<uint32_t>(gIdx) * sizeof(EpdGlyph);
-      if (gIdx != lastReadIndex + 1) {
-        if (!file.seekSet(fileOff)) {
-          LOG_ERR("SDCF", "buildAdvanceTable: failed to seek to glyph %d (style %u)", gIdx, si);
-          break;
-        }
+    EpdGlyph batch[16];
+    int32_t nextIndex = -1;
+    while (fetched < needCount) {
+      const int32_t first = mappings[fetched].glyphIndex;
+      uint32_t count = 1;
+      while (count < std::size(batch) && fetched + count < needCount &&
+             mappings[fetched + count].glyphIndex == first + static_cast<int32_t>(count)) {
+        ++count;
       }
-      if (file.read(reinterpret_cast<uint8_t*>(&tempGlyph), sizeof(EpdGlyph)) != sizeof(EpdGlyph)) {
-        LOG_ERR("SDCF", "buildAdvanceTable: short glyph read (style %u, glyph %d)", si, gIdx);
+      if (first != nextIndex && !file.seekSet(s.glyphsFileOffset + static_cast<uint32_t>(first) * sizeof(EpdGlyph))) {
+        LOG_ERR("SDCF", "buildAdvanceTable: failed to seek to glyph %d (style %u)", first, si);
         break;
       }
-      lastReadIndex = gIdx;
-      staged[fetched].codepoint = mappings[i].codepoint;
-      staged[fetched].advanceX = glyphEntryValid(s, tempGlyph, mappings[i].codepoint) ? tempGlyph.advanceX : 0;
-      fetched++;
+      const int bytes = count * sizeof(EpdGlyph);
+      if (file.read(reinterpret_cast<uint8_t*>(batch), bytes) != bytes) {
+        LOG_ERR("SDCF", "buildAdvanceTable: short glyph read (style %u, glyph %d)", si, first);
+        break;
+      }
+      nextIndex = first + count;
+      for (uint32_t j = 0; j < count; ++j, ++fetched) {
+        const uint32_t cp = mappings[fetched].codepoint;
+        staged[fetched].codepoint = cp;
+        staged[fetched].advanceX = glyphEntryValid(s, batch[j], cp) ? batch[j].advanceX : 0;
+      }
     }
     file.close();
 

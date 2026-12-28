@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+from host_sources import emit_sources
 import subprocess
 import tempfile
 
@@ -49,6 +50,7 @@ harness = (
       'computeTtfFontId("Family", 123, 14, false));\n}\n'
 )
 
+emit_sources({"test.cpp": harness})
 with tempfile.TemporaryDirectory(prefix="vector-font-identity-") as directory:
     cpp = Path(directory) / "identity.cpp"
     executable = Path(directory) / "identity"

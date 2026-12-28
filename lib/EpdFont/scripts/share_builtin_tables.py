@@ -39,8 +39,9 @@ def compact_glyphs(name, face):
         if not match:
             raise ValueError(f"{name}: invalid glyph record: {line}")
         w, h, advance, left, top, length, offset = map(int, match[1].split(","))
-        if not (0 <= w <= 255 and 0 <= h <= 255 and 0 <= advance <= 65535
-                and -128 <= left <= 127 and -128 <= top <= 127 and 0 <= offset <= 65535
+        if not (0 <= w <= 63 and 0 <= advance <= 1023 and -22 <= left <= 9
+                and 0 <= h <= 44 and -3 <= top <= 42 and (h or top == 0)
+                and 0 <= offset <= 65535
                 and length == (w * h + per_byte - 1) // per_byte):
             # Future larger faces can still use the original full-width representation.
             return face

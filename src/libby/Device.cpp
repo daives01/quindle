@@ -12,6 +12,7 @@
 
 #include "Codec.h"
 #include "RootCertificates.h"
+#include "network/TransferBuffer.h"
 #include "network/WifiPowerSaveGuard.h"
 #include "util/PluginLocations.h"
 
@@ -59,10 +60,13 @@ Reply DeviceHttp::send(const Request& request) {
   std::string method = request.method;
   const std::string* body = &request.body;
   const std::string empty;
+  const bool reuse = request.repeatable && method == "GET" && !request.beforeSend;
+  auto& http = session;
   for (int hop = 0;; hop++) {
-    freeink::SecureHttpClient http;
+    if (!reuse) http.end();
+    http.setReuse(reuse);
     configure(http);
-    // Connecting first also means that the client never sends a request twice.
+    // A checkpointed request always starts on a fresh socket.
     if (!http.begin(url) || !http.connect(cancelled_)) {
       LOG_ERR("LIBBY", "No connection");
       return reply;
@@ -105,6 +109,7 @@ Reply DeviceHttp::send(const Request& request) {
 }
 
 Status DeviceHttp::download(const std::string& url, const std::string& path) {
+  close();
   received = total = 0;
   const std::string folder = path.substr(0, path.rfind('/'));
   if (!folder.empty() && !Storage.ensureDirectoryExists(folder.c_str())) return Error::Card;
@@ -112,10 +117,12 @@ Status DeviceHttp::download(const std::string& url, const std::string& path) {
   const WifiPowerSaveGuard fullPower;
   HalFile file;
   if (!Storage.openFileForWrite("LIBBY", path, file)) return Error::Card;
+  TransferBuffer buffer;
   freeink::FetchSink sink;
-  sink.write = [&file](const uint8_t* data, const size_t size) { return file.write(data, size) == size; };
+  sink.write = [&](const uint8_t* data, const size_t size) { return buffer.write(file, data, size); };
   sink.rewind = [&] {
-    file = HalFile();
+    buffer = {};
+    if (!file.close()) return false;
     return Storage.openFileForWrite("LIBBY", path, file);
   };
   sink.progress = [this](const size_t bytes, const size_t size) {
@@ -124,7 +131,7 @@ Status DeviceHttp::download(const std::string& url, const std::string& path) {
   };
   const freeink::FetchResult result = freeink::fetchResumable(
       url, {}, [](freeink::SecureHttpClient& http, bool) { configure(http); }, sink, cancelled_);
-  file.flush();
+  if (!buffer.close(file)) return Error::Card;
   if (result.aborted || cancelled_()) return Error::Cancelled;
   if (result.stopped) return Error::Card;
   if (result.status >= 300) return {Error::Server, "HTTP " + std::to_string(result.status)};
@@ -156,7 +163,7 @@ bool DeviceFiles::write(const std::string& path, const std::string& data) {
     HalFile file;
     if (!Storage.openFileForWrite("LIBBY", staged, file)) return false;
     complete = file.write(reinterpret_cast<const uint8_t*>(data.data()), data.size()) == data.size();
-    file.flush();
+    complete = file.close() && complete;
   }
   if (complete && Storage.replaceFile(staged.c_str(), path.c_str())) return true;
   Storage.remove(staged.c_str());
@@ -214,10 +221,14 @@ Device::Device(std::function<bool()> cancelled)
       libby(platform, testBase("LIBBY_TEST_BASE", "https://sentry.libbyapp.com")) {}
 
 Status Device::prepareClock() {
-  if (trustedtime::syncNow(CLOCK_TIMEOUT_MS)) return {};
-  // Some networks block time servers. The time kept from before is close enough.
-  if (trustedtime::trustedNow() > 0) return {};
-  return platform.cancelled() ? Error::Cancelled : Error::Clock;
+  trustedtime::startSync();
+  const unsigned long start = millis();
+  while (!trustedtime::trustedNow()) {
+    if (platform.cancelled()) return Error::Cancelled;
+    if (millis() - start >= CLOCK_TIMEOUT_MS) return Error::Clock;
+    delay(100);
+  }
+  return {};
 }
 
 std::string activationDeviceId() {

@@ -53,7 +53,7 @@ return function(k,saved,read)
   elseif k>120 then
     if k<130 and k-121~=s[1] then s[1]=k-121; open(read) end
   elseif over then
-    if k==101 then load(number()+1,read) end
+    if k==101 then load(nextPuzzle(number()),read) end
   elseif k==101 then load(number()>1 and number()-1 or COUNT,read)
   elseif k==103 then load(number()+1,read)
   elseif k<=64 or k==102 then
@@ -68,13 +68,13 @@ return function(k,saved,read)
       mark1=mark1==k and mark2==0 and 0 or k; mark2=0
     elseif mark1>0 and b[mark1]~=46 and b[mark1]&32==mine then
       if mark1==from and k==to then advance(read)
-      else mark1=0; mark2=0; note="Not that move" end
+      else mark1=0; mark2=0; note=s[1]<3 and "Not that move" or "Try another move" end
     end
   end
   for i=1,64 do
     local p=b[i]==46 and 32 or b[i]
     out[i]=(i==mark1 or i==mark2) and -p or p
   end
-  local msg=over and "" or note or read(row(),65)==119 and "White to play" or "Black to play"
+  local msg=over and (s[1]<3 and "Checkmate" or "Solved") or note or read(row(),65)==119 and "White to play" or "Black to play"
   return msg,over and "*Next" or "<|Hint|>",out,s,nil,menu()
 end,{columns=8,rows=8,chess=true}

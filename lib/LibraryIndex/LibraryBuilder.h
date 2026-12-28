@@ -1,15 +1,14 @@
 #pragma once
 
-// Builds the CLX1 index by walking the SD card once.
+// Builds the CLX1 index by walking the SD card.
 //
 // The walk derives filename fallbacks and can read title and author metadata from
 // EPUBs. Fresh metadata is reused from the previous index.
 //
 // Shape of the build, and why:
 //
-//   * ONE walk. Records go straight into a staging file in discovery order, so
-//     nothing proportional to the library stays resident. Phase-local sort arrays
-//     are fallible and released before the next large allocation.
+//   * Compare identities first on a manual refresh. An unchanged walk writes
+//     nothing. On the first difference restart the walk with staging enabled.
 //   * Duplicate directory entries are dropped. A damaged FAT can hand the same
 //     file out twice — measured on a real card: 6 of 75 entries were duplicate
 //     dirents resolving to one inode — and without this the shelf shows phantom

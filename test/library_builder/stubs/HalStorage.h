@@ -117,16 +117,19 @@ class HalFile {
   }
   bool isDirectory() const { return node && node->directory; }
   void rewindDirectory() { pos = 0; }
+  std::vector<std::string> children;
   HalFile openNextFile() {
-    std::vector<std::string> children;
-    for (const auto& [name, value] : fake::files) {
-      std::string parent = name.substr(0, name.find_last_of('/'));
-      if (parent.empty()) parent = "/";
-      if (name != path && parent == path) children.push_back(name);
-    }
-    const auto extras = fake::extraDirectoryEntries.find(path);
-    if (extras != fake::extraDirectoryEntries.end()) {
-      children.insert(children.end(), extras->second.begin(), extras->second.end());
+    if (pos == 0) {
+      children.clear();
+      for (const auto& [name, value] : fake::files) {
+        std::string parent = name.substr(0, name.find_last_of('/'));
+        if (parent.empty()) parent = "/";
+        if (name != path && parent == path) children.push_back(name);
+      }
+      const auto extras = fake::extraDirectoryEntries.find(path);
+      if (extras != fake::extraDirectoryEntries.end()) {
+        children.insert(children.end(), extras->second.begin(), extras->second.end());
+      }
     }
     if (pos >= children.size()) return {};
     HalFile file;
@@ -242,6 +245,7 @@ class HalStorage {
   bool openFileForWrite(const char* module, const std::string& path, HalFile& file) {
     return openFileForWrite(module, path.c_str(), file);
   }
+  bool remove(const std::string& path) { return remove(path.c_str()); }
   bool remove(const char* path) { return fake::files.erase(path) != 0; }
   bool rename(const char* from, const char* to) {
     if (fake::fail(fake::failRename) || !exists(from) || exists(to)) return false;

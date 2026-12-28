@@ -186,6 +186,7 @@ void SdCardFontSystem::begin(GfxRenderer& renderer, const EpdFontFamily& small, 
   provider.resolveFamily = [](void*, const uint32_t family, const float scale) {
     return bookFontSystem.resolve(family, scale);
   };
+  provider.hasFamilies = [] { return bookFontSystem.hasFamilies(); };
 #endif
   renderer.setFontVariantProvider(provider);
 

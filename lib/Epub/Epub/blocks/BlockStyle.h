@@ -103,9 +103,10 @@ struct BlockStyle {
         result.textAlignDefined = true;
       }
     } else {
-      result.marginTop = std::max(child.marginTop, marginTop);
+      result.marginTop = paddingTop > 0 ? marginTop : std::max(child.marginTop, marginTop);
       result.marginBottom = std::max(child.marginBottom, marginBottom);
-      result.paddingTop = static_cast<int16_t>(child.paddingTop + paddingTop);
+      result.paddingTop = static_cast<int16_t>(child.paddingTop + paddingTop +
+                                               (paddingTop > 0 ? std::max<int>(0, child.marginTop) : 0));
       result.paddingBottom = static_cast<int16_t>(child.paddingBottom + paddingBottom);
       // A container's break lands on its first child when they share the empty block.
       result.pageBreakBefore = child.pageBreakBefore || pageBreakBefore;
@@ -125,28 +126,27 @@ struct BlockStyle {
   }
 
   // Create a BlockStyle from CSS style properties, resolving CssLength values to pixels
-  // emSize is the current font line height, used for em/rem unit conversion
   // paragraphAlignment is the user's paragraphAlignment setting preference
   static BlockStyle fromCssStyle(const CssStyle& cssStyle, const float emSize, const CssTextAlign paragraphAlignment,
-                                 const uint16_t viewportWidth = 0) {
+                                 const uint16_t containerWidth = 0, const float rootEm = 0) {
     BlockStyle blockStyle;
-    const float vw = viewportWidth;
-    const auto maxHorizontalInsetPx = static_cast<int16_t>(emSize * MAX_HORIZONTAL_INSET_EM);
-    // Resolve all CssLength values to pixels using the current font's em size and viewport width
-    blockStyle.marginTop = cssStyle.marginTop.toPixelsInt16(emSize, vw);
-    blockStyle.marginBottom = cssStyle.marginBottom.toPixelsInt16(emSize, vw);
-    blockStyle.marginLeft = std::min(cssStyle.marginLeft.toPixelsInt16(emSize, vw), maxHorizontalInsetPx);
-    blockStyle.marginRight = std::min(cssStyle.marginRight.toPixelsInt16(emSize, vw), maxHorizontalInsetPx);
+    const float vw = containerWidth;
+    const auto maxHorizontalInsetPx = static_cast<int16_t>((rootEm > 0 ? rootEm : emSize) * MAX_HORIZONTAL_INSET_EM);
+    // Resolve all CssLength values to pixels using the local font size and parent width
+    blockStyle.marginTop = cssStyle.marginTop.toPixelsInt16(emSize, vw, rootEm);
+    blockStyle.marginBottom = cssStyle.marginBottom.toPixelsInt16(emSize, vw, rootEm);
+    blockStyle.marginLeft = std::min(cssStyle.marginLeft.toPixelsInt16(emSize, vw, rootEm), maxHorizontalInsetPx);
+    blockStyle.marginRight = std::min(cssStyle.marginRight.toPixelsInt16(emSize, vw, rootEm), maxHorizontalInsetPx);
 
-    blockStyle.paddingTop = cssStyle.paddingTop.toPixelsInt16(emSize, vw);
-    blockStyle.paddingBottom = cssStyle.paddingBottom.toPixelsInt16(emSize, vw);
-    blockStyle.paddingLeft = std::min(cssStyle.paddingLeft.toPixelsInt16(emSize, vw), maxHorizontalInsetPx);
-    blockStyle.paddingRight = std::min(cssStyle.paddingRight.toPixelsInt16(emSize, vw), maxHorizontalInsetPx);
+    blockStyle.paddingTop = cssStyle.paddingTop.toPixelsInt16(emSize, vw, rootEm);
+    blockStyle.paddingBottom = cssStyle.paddingBottom.toPixelsInt16(emSize, vw, rootEm);
+    blockStyle.paddingLeft = std::min(cssStyle.paddingLeft.toPixelsInt16(emSize, vw, rootEm), maxHorizontalInsetPx);
+    blockStyle.paddingRight = std::min(cssStyle.paddingRight.toPixelsInt16(emSize, vw, rootEm), maxHorizontalInsetPx);
 
     // For textIndent: if it's a percentage we can't resolve (no viewport width),
     // leave textIndentDefined=false so the space-width fallback in resolveFirstLineIndent() is used
     if (cssStyle.hasTextIndent() && cssStyle.textIndent.isResolvable(vw)) {
-      blockStyle.textIndent = cssStyle.textIndent.toPixelsInt16(emSize, vw);
+      blockStyle.textIndent = cssStyle.textIndent.toPixelsInt16(emSize, vw, rootEm);
       blockStyle.textIndentDefined = true;
     }
     blockStyle.textAlignDefined = cssStyle.hasTextAlign();

@@ -1,39 +1,37 @@
 #include "QrUtils.h"
 
+#include <HalMemory.h>
 #include <Utf8.h>
 #include <qrcode.h>
 
 #include <algorithm>
-#include <memory>
+#include <cstring>
 
 #include "Logging.h"
 
 void QrUtils::drawQrCode(const GfxRenderer& renderer, const Rect& bounds, const std::string& textPayload) {
-  // Dynamically calculate the QR code version based on text length
-  // Version 4 holds ~114 bytes, Version 10 ~395, Version 20 ~1066, up to 40
-  // qrcode.h max version is 40.
-  // Formula: approx version = size / 26 + 1 (very rough estimate, better to find best fit)
-  size_t len = textPayload.length();
-
-  // Truncate to max QR capacity at a UTF-8 safe boundary to avoid splitting multi-byte sequences
-  static constexpr size_t MAX_QR_CAPACITY = 2953;  // Version 40, ECC_LOW, byte mode
-  std::string truncated;
+  // The encoder does not check capacity. Use byte-mode limits at ECC_LOW.
+  constexpr size_t MAX_QR_CAPACITY = 2953;
+  size_t len = textPayload.size();
   const char* payload = textPayload.c_str();
+  HalMemory::PsramBuffer truncated;
   if (len > MAX_QR_CAPACITY) {
-    len = utf8SafeTruncateBuffer(textPayload.c_str(), static_cast<int>(MAX_QR_CAPACITY));
-    truncated = textPayload.substr(0, len);
-    payload = truncated.c_str();
+    len = utf8SafeTruncateBuffer(payload, MAX_QR_CAPACITY);
+    truncated = HalMemory::allocatePsram(len + 1);
+    if (!truncated) return;
+    memcpy(truncated.get(), payload, len);
+    truncated[len] = 0;
+    payload = reinterpret_cast<const char*>(truncated.get());
   }
 
   int version = 4;
-  if (len > 114) version = 10;
-  if (len > 395) version = 20;
-  if (len > 1066) version = 30;
-  if (len > 2110) version = 40;
+  if (len > 78) version = 10;
+  if (len > 271) version = 20;
+  if (len > 858) version = 30;
+  if (len > 1732) version = 40;
 
-  // Make sure we have a large enough buffer on the heap to avoid blowing the stack
-  uint32_t bufferSize = qrcode_getBufferSize(version);
-  auto qrcodeBytes = std::make_unique<uint8_t[]>(bufferSize);
+  auto qrcodeBytes = HalMemory::allocatePsram(qrcode_getBufferSize(version));
+  if (!qrcodeBytes) return;
 
   QRCode qrcode;
   // Initialize the QR code. We use ECC_LOW for max capacity.
@@ -43,7 +41,10 @@ void QrUtils::drawQrCode(const GfxRenderer& renderer, const Rect& bounds, const 
     // Determine the optimal pixel size.
     const int maxDim = std::min(bounds.width, bounds.height);
 
-    int px = maxDim / qrcode.size;
+    // In night mode the surrounding UI cannot supply the white four-module quiet zone.
+    const bool night = display.isInverted();
+    const int margin = night ? 4 : 0;
+    int px = maxDim / (qrcode.size + 2 * margin);
     if (px < 1) px = 1;
 
     // Calculate centering X and Y
@@ -51,11 +52,15 @@ void QrUtils::drawQrCode(const GfxRenderer& renderer, const Rect& bounds, const 
     const int xOff = bounds.x + (bounds.width - qrDisplaySize) / 2;
     const int yOff = bounds.y + (bounds.height - qrDisplaySize) / 2;
 
+    const int border = margin * px;
+    const int size = qrDisplaySize + 2 * border;
+    if (night) renderer.fillRect(xOff - border, yOff - border, size, size, true);
+
     // Draw the QR Code
     for (uint8_t cy = 0; cy < qrcode.size; cy++) {
       for (uint8_t cx = 0; cx < qrcode.size; cx++) {
         if (qrcode_getModule(&qrcode, cx, cy)) {
-          renderer.fillRect(xOff + px * cx, yOff + px * cy, px, px, true);
+          renderer.fillRect(xOff + px * cx, yOff + px * cy, px, px, !night);
         }
       }
     }

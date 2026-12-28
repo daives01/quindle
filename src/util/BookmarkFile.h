@@ -9,14 +9,13 @@
 // derivation (BookmarkUtil) and directory creation are hidden inside.
 namespace BookmarkFile {
 
-// Loads the bookmarks for bookPath. The vector is cleared first; a missing or
-// empty bookmark file yields an empty list and returns false.
 // Sync bookkeeping stored beside the bookmarks.
 struct SyncState {
   std::vector<uint64_t> deleted;  // sync ids of removed bookmarks the server has not been told about
   std::string account;            // account the synced flags and deletions belong to
 };
 
+// A missing file is an empty list. On read failure, do not save until a reload succeeds.
 bool load(const std::string& bookPath, std::vector<BookmarkEntry>& bookmarks, SyncState* state = nullptr);
 
 // Saves the bookmarks for bookPath, creating the bookmarks directory as needed.

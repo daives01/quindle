@@ -5,6 +5,7 @@
 #include <FontCacheManager.h>
 #include <FsHelpers.h>
 #include <HalDisplay.h>
+#include <HalGPIO.h>
 #include <HalPowerManager.h>
 #include <Memory.h>
 #include <VectorFontSupport.h>
@@ -87,9 +88,14 @@ void ActivityManager::renderTaskLoop() {
       display.continuePasses();
       continue;
     }
-    // Acquire the lock before reading currentActivity to avoid a TOCTOU race
-    // where the main task deletes the activity between the null-check and render().
     RenderLock lock;
+    if (renderRequest.exchange(RenderRequest::None) == RenderRequest::Idle) {
+      if (currentActivity && !requestedUpdate.load() && !gpio.inputPending()) {
+        HalPowerManager::Lock powerLock;
+        currentActivity->idleRender();
+      }
+      continue;
+    }
     if (currentActivity) {
       HalPowerManager::Lock powerLock;  // Ensure we don't go into low-power mode while rendering
       // Night mode is a global output polarity applied to every activity.
@@ -130,26 +136,22 @@ void ActivityManager::loop() {
     }
   }
 #endif
-  if (mappedInput.consumeSuppressedRelease()) return;
+  // Sleep gets a single pass through here.
+  if (mappedInput.consumeSuppressedRelease() && pendingAction != PendingAction::ReplaceForSleep) return;
 
   if (currentActivity && currentActivity->requiresExclusiveStorageLoop()) {
     currentActivity->loop();
     // An exclusive-storage activity must restart rather than navigate away:
     // processing a pending action here could re-enable filesystem users while
     // the USB host still owns the raw SD card.
-    if (requestedUpdate.exchange(false) && renderTaskHandle) {
-      xTaskNotify(renderTaskHandle, 1, eIncrement);
-    }
+    if (requestedUpdate.exchange(false)) requestUpdate(true);
     return;
   }
 
-  // Radio shutdown can defer a screen change after the outgoing activity has released its resources.
-  if (currentActivity && pendingAction == PendingAction::None) {
+  // A global gesture consumes the frame, but its screen change can still run below.
+  const auto dispatchInput = [this] {
     if (!currentActivity->isHomeActivity() && mappedInput.wasHomeGesture()) {
-      if (currentActivity->handleHomeGesture()) {
-        return;
-      }
-      goHome();
+      if (!currentActivity->handleHomeGesture()) goHome();
       return;
     }
 
@@ -187,7 +189,8 @@ void ActivityManager::loop() {
 
     // Note: do not hold a lock here, the loop() method must be responsible for acquire one if needed
     currentActivity->loop();
-  }
+  };
+  if (currentActivity && pendingAction == PendingAction::None) dispatchInput();
 
   while (pendingAction != PendingAction::None) {
     // The page turner's radio gives its heap back before the next screen allocates. Its teardown
@@ -276,13 +279,7 @@ void ActivityManager::loop() {
     }
   }
 
-  if (requestedUpdate.exchange(false)) {
-    // Using direct notification to signal the render task to update
-    // Increment counter so multiple rapid calls won't be lost
-    if (renderTaskHandle) {
-      xTaskNotify(renderTaskHandle, 1, eIncrement);
-    }
-  }
+  if (requestedUpdate.exchange(false)) requestUpdate(true);
 }
 
 void ActivityManager::exitActivity(const RenderLock& lock) {
@@ -581,16 +578,20 @@ void ActivityManager::prepareForSleep() {
 }
 
 void ActivityManager::requestUpdate(bool immediate) {
-  if (immediate) {
-    if (renderTaskHandle) {
-      xTaskNotify(renderTaskHandle, 1, eIncrement);
-    }
-  } else {
-    // Deferring the update until current loop is finished
-    // This is to avoid multiple updates being requested in the same loop
+  if (!immediate) {
     requestedUpdate = true;
+  } else if (renderTaskHandle && renderRequest.exchange(RenderRequest::Paint) == RenderRequest::None) {
+    xTaskNotify(renderTaskHandle, 1, eIncrement);
   }
 }
+
+void ActivityManager::requestIdleRender() {
+  auto expected = RenderRequest::None;
+  if (renderTaskHandle && renderRequest.compare_exchange_strong(expected, RenderRequest::Idle)) {
+    xTaskNotify(renderTaskHandle, 1, eIncrement);
+  }
+}
+
 void ActivityManager::requestUpdateAndWait() {
   if (!renderTaskHandle) {
     return;
@@ -617,7 +618,7 @@ void ActivityManager::requestUpdateAndWait() {
   // Cannot call while holding RenderLock or it will cause a deadlock
   assert(!holdingRenderLock && "Cannot call requestUpdateAndWait() while holding RenderLock");
 
-  xTaskNotify(renderTaskHandle, 1, eIncrement);
+  requestUpdate(true);
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 }
 

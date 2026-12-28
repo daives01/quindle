@@ -56,7 +56,7 @@ class ParsedText {
   static constexpr uint8_t FIRST_LINE_SMALL_CAPS_FLAG = 0x40;
   static constexpr uint8_t SLOT_FLAGS = TextBlock::SMALL_CAPS_SLOT_FLAG | FIRST_LINE_SMALL_CAPS_FLAG;
   bool firstLineSmallCaps = false;
-  void markFirstLineCandidates(const GfxRenderer& renderer, int fontId, int pageWidth);
+  std::vector<uint16_t> firstLineWidths(const GfxRenderer& renderer, int fontId, int pageWidth);
   void clearFirstLineMarksFrom(size_t firstLineEnd);
   static constexpr uint8_t MAX_SIZE_SLOTS = TextBlock::MAX_WORD_FONTS + 1;
   float sizeSlotScales[MAX_SIZE_SLOTS] = {1.0f};
@@ -133,7 +133,7 @@ class ParsedText {
   int resolveFirstLineIndent(bool isFirstLine, const GfxRenderer& renderer, int fontId) const;
   std::vector<size_t> computeLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth,
                                         std::vector<uint16_t>& wordWidths, std::vector<bool>& continuesVec,
-                                        std::vector<bool>& noSpaceBeforeVec);
+                                        std::vector<bool>& noSpaceBeforeVec, std::unique_ptr<int[]>& gaps);
   std::vector<size_t> computeHyphenatedLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth,
                                                   std::vector<uint16_t>& wordWidths, std::vector<bool>& continuesVec,
                                                   std::vector<bool>& noSpaceBeforeVec, size_t maxLines);
@@ -143,7 +143,7 @@ class ParsedText {
                    const std::vector<bool>& continuesVec, const std::vector<bool>& noSpaceBeforeVec,
                    const std::vector<size_t>& lineBreakIndices,
                    const std::function<void(std::unique_ptr<TextBlock>, uint32_t)>& processLine,
-                   const GfxRenderer& renderer, int fontId);
+                   const GfxRenderer& renderer, int fontId, const int* gaps);
   std::vector<uint16_t> calculateWordWidths(const GfxRenderer& renderer, int fontId);
 
  public:

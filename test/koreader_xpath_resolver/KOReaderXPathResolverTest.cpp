@@ -221,3 +221,9 @@ TEST(KOReaderXPathResolver, AcceptsPlainAndIndexedBodiesFromSync) {
     }
   }
 }
+
+TEST(KOReaderXPathResolver, CountsNamedEntitiesWithoutDoctype) {
+  const auto epub = epubWith("<html><body><p>A&nbsp;B</p><p>Next</p></body></html>");
+  EXPECT_EQ(ChapterXPathResolver::findXPathForVisibleTextOffset(epub, 0, 4),
+            "/body/DocFragment[1]/body/p[2]/text()[1].1");
+}

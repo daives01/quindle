@@ -55,7 +55,7 @@ struct DictionaryDefinitionActivity::PlainSelectionLine {
   std::vector<TextBlock::SourceRange> visualRanges;
   BlockStyle style;
 
-  void layout(const DictionaryDefinitionActivity& owner, const int fontId, const uint32_t offset) {
+  void layout(const DictionaryDefinitionActivity& owner, const int fontId, const uint32_t offset, const bool bold) {
     const char* bytes = text.c_str();
     const size_t length = text.size();
     words.clear();
@@ -90,7 +90,7 @@ struct DictionaryDefinitionActivity::PlainSelectionLine {
     }
     style.isRtl = BidiUtils::detectParagraphLevel(bytes) == 1;
     const bool reordered = BidiUtils::computeVisualWordOrder(words, style.isRtl, visualOrder);
-    int x = 0;
+    int x = owner.plainLineOffset(fontId, bytes, bold);
     for (size_t n = 0; n < words.size(); ++n) {
       const size_t index = reordered ? visualOrder[n] : n;
       if (n > 0) {
@@ -207,6 +207,14 @@ int DictionaryDefinitionActivity::measureSpan(const int fontId, const char* text
   memcpy(buf, text, len);
   buf[len] = '\0';
   return renderer.getTextAdvanceX(fontId, buf, family);
+}
+
+int DictionaryDefinitionActivity::plainLineOffset(int fontId, const char* text, bool bold) const {
+  const auto alignment = SETTINGS.paragraphAlignment;
+  if (alignment != CrossPointSettings::CENTER_ALIGN && alignment != CrossPointSettings::RIGHT_ALIGN) return 0;
+  const int width = renderer.getTextAdvanceX(fontId, text, bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+  const int extra = std::max(0, bodyArea().width - width);
+  return alignment == CrossPointSettings::CENTER_ALIGN ? extra / 2 : extra;
 }
 
 bool DictionaryDefinitionActivity::reserveLines(Definition& next, const size_t count) {
@@ -520,7 +528,7 @@ bool DictionaryDefinitionActivity::buildPlainSelectionPages() {
       heap = HalMemory::getDefaultHeap();
       const size_t lineBytes = length * (sizeof(TextBlock::SourceRange) + 12) + sizeof(TextBlock) + 1024;
       if (heap.freeBytes < lineBytes + HEAP_HEADROOM || heap.largestBlockBytes < lineBytes) return false;
-      scratch->layout(*this, fontId, line.start);
+      scratch->layout(*this, fontId, line.start, line.bold);
       auto block = scratch->pack();
       if (!block || !block->valid()) {
         LOG_ERR("DICT", "OOM: selection line (%u byte budget)", static_cast<unsigned>(lineBytes));
@@ -694,8 +702,8 @@ void DictionaryDefinitionActivity::drawBody(const int fontId, const int x, const
                                               std::min(static_cast<size_t>(lines[i].len), MAX_LINE_BYTES));
     memcpy(buf, definition.c_str() + lines[i].start, len);
     buf[len] = '\0';
-    renderer.drawText(fontId, x, startY + (i - firstLine) * lineHeight, buf, true,
-                      lines[i].bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+    renderer.drawText(fontId, x + plainLineOffset(fontId, buf, lines[i].bold), startY + (i - firstLine) * lineHeight,
+                      buf, true, lines[i].bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
   }
 }
 

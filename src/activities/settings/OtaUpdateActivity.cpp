@@ -15,7 +15,7 @@
 
 void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
   if (!success) {
-    LOG_ERR("OTA", "WiFi connection failed, exiting");
+    LOG_DBG("OTA", "WiFi selection cancelled");
     finish();
     return;
   }
@@ -43,6 +43,7 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
     LOG_DBG("OTA", "Update check failed: %d", res);
     {
       RenderLock lock(*this);
+      failedDetail = res == OtaUpdater::CLOCK_ERROR ? tr(STR_LIBBY_NO_CLOCK) : nullptr;
       state = FAILED;
     }
     return;
@@ -175,7 +176,7 @@ void OtaUpdateActivity::render(RenderLock&&) {
     const int hintY = top + height + metrics.verticalSpacing;
     const Rect hintBounds{metrics.contentSidePadding, hintY, pageWidth - metrics.contentSidePadding * 2,
                           pageHeight - hintY};
-    UITheme::drawCenteredWrappedText(renderer, hintBounds, UI_10_FONT_ID, tr(STR_POWER_ON_HINT), 3, true,
+    UITheme::drawCenteredWrappedText(renderer, hintBounds, UI_10_FONT_ID, tr(STR_RESTARTING_HINT), 3, true,
                                      EpdFontFamily::REGULAR, UITheme::TextVerticalAlignment::TOP);
   }
 

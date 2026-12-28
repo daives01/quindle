@@ -55,7 +55,22 @@ uv tool run --python 3.13 --from platformio --with-requirements requirements.txt
 
 The firmware is `.pio/build/quindle/firmware.bin`. The build never writes to a reader.
 
-To check a change faster, set `QUINDLE_FAST_LINK=1`. That firmware is laid out differently, so build without it before installing.
+### Check a change
+
+```sh
+python3 scripts/check.py              # staged, unstaged and untracked changes
+python3 scripts/check.py --fix        # format changed C++ files first
+python3 scripts/check.py cpp firmware # named steps
+python3 scripts/check.py --all        # include the simulator, page fuzzing and memory checks
+```
+
+Steps are `format`, `cpp` (CMake), `python`, `apps`, `node`, `firmware`, `simulator` (SDL2), `screens`, `fuzz` and `sanitize`.
+`screens` saves the main screens in light and dark mode to `.pio/screens/`.
+Use `fuzz` after changing page rendering. It builds the simulator with page checks enabled, then turns pages at random.
+`sanitize` runs the `cpp` tests with memory-error checks. Use it after changing a file parser.
+Logs are in `.pio/check/`.
+
+The checker uses `QUINDLE_FAST_LINK=1`. Rebuild with the normal command above before installing.
 
 ### Release
 
@@ -67,21 +82,6 @@ python3 scripts/release.py --publish    # does the same, then releases it on Git
 ```
 
 Everything is built on your computer. Readers find the release under **Settings → System → Check for Updates**.
-
-### Simulator
-
-To run Quindle on your computer, install SDL2 and add `-e simulator` to the `pio run` command. On macOS, run `git apply simulator/mac-sdk.patch` first and undo it afterwards with `git apply -R simulator/mac-sdk.patch`.
-
-### Tests
-
-```sh
-cmake -S test -B build/test && cmake --build build/test -j 4 && ctest --test-dir build/test -j 4
-sh apps/verify.sh
-for t in test/test_*.py; do uv run --no-project --with pillow --with freetype-py --with fonttools python "$t"; done
-node test/test_webui_plugin_navigation.cjs
-```
-
-After changing how book pages are drawn, build the simulator with `-DQUINDLE_CHECK_PAGES` and run `python3 simulator/fuzz_reader.py`. It turns pages at random and checks each one.
 
 ## Guides
 

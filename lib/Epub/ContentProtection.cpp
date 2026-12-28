@@ -22,6 +22,7 @@
 #include <esp_heap_caps.h>
 
 #include "BookKey.h"
+#include "Epub/ProtectedArchive.h"
 #include "Epub/parsers/EncryptionManifestProbe.h"
 
 namespace freeink {
@@ -98,17 +99,21 @@ class ProtectedBookDecryptor : public ContentDecryptor {
 }  // namespace
 
 std::unique_ptr<ContentDecryptor> openProtectedBook(const std::string& epubPath, std::string& err) {
+  ZipFile archive(epubPath);
+  return openProtectedBook(epubPath, err, archive);
+}
+
+std::unique_ptr<ContentDecryptor> openProtectedBook(const std::string& epubPath, std::string& err, ZipFile& archive) {
   err.clear();
   // Heap at open for crash reports: free vs largest block tells fragmentation
   // (largest collapses) from a leak.
   LOG_INF("CPRO", "open: free=%u max_block=%u", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 
-  // The reader's ZIP lookup scans without retaining a directory index.
   size_t manifestSize = 0;
-  if (!ZipFile(epubPath).getInflatedFileSize("META-INF/encryption.xml", &manifestSize)) return nullptr;
+  if (!archive.getInflatedFileSize("META-INF/encryption.xml", &manifestSize)) return nullptr;
   {
     EncryptionManifestProbe manifest;
-    if (!manifest.setup() || !ZipFile(epubPath).readFileToStream("META-INF/encryption.xml", manifest, 512) ||
+    if (!manifest.setup() || !archive.readFileToStream("META-INF/encryption.xml", manifest, 512) ||
         !manifest.finish()) {
       LOG_ERR("CPRO", "Cannot read encryption manifest");
       err = "cannot read encryption manifest";

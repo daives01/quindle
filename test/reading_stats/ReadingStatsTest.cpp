@@ -74,8 +74,7 @@ TEST(ReadingStats, CountsAFinishedBookOnce) {
   stats.add(at(TODAY - 2, 600, 9000, 9950), false);
   stats.add(at(TODAY - 1, 600, 9950, 10000), false);
   stats.add(at(TODAY, 600, 0, 10000, "/news.epub"), true);
-  ASSERT_EQ(stats.finished().size(), 1u);
-  EXPECT_EQ(stats.finished()[0], "a.epub");
+  EXPECT_EQ(stats.finishedCount(), 1u);
   EXPECT_EQ(stats.secondsLeft(), 0u);
 }
 
@@ -91,4 +90,18 @@ TEST(ReadingStats, EstimatesTheTimeLeft) {
   stats.add(at(TODAY, 60, 5000, 5050), false);
   EXPECT_EQ(stats.currentPath(), "/a.epub");
   EXPECT_EQ(stats.secondsLeft(), 4950u * 660 / 550);
+}
+
+TEST(ReadingStats, OversizedHistoryStillCountsTimeAndKeepsKnownPace) {
+  ReadingStats stats(TODAY);
+  stats.add(at(TODAY, 600, 0, 500), false);
+  for (int i = 0; i < 10000; ++i) {
+    const auto path = "/" + std::string(512, 'x') + std::to_string(i);
+    stats.add(at(TODAY, 1, 9900, 10000, path.c_str()), false);
+  }
+  EXPECT_TRUE(stats.limited());
+  EXPECT_LT(stats.finishedCount(), 10000u);
+  EXPECT_EQ(stats.secondsToday(), 10600u);
+  stats.add(at(TODAY, 60, 500, 550), false);
+  EXPECT_EQ(stats.secondsLeft(), 9450u * 660 / 550);
 }

@@ -6,6 +6,7 @@
 #include "RecentBooksStore.h"
 #include "activities/Activity.h"
 #include "components/CoverGridHomeUi.h"
+#include "util/BackgroundTask.h"
 #include "util/ButtonNavigator.h"
 
 struct Rect;
@@ -14,8 +15,7 @@ class HomeActivity final : public Activity {
   std::unique_ptr<CoverGridHomeUi> coverGridUi;
   ButtonNavigator buttonNavigator;
   int selectorIndex = 0;
-  bool recentsLoading = false;
-  bool recentsLoaded = false;
+  int standardHeight = 0;
   bool firstRenderDone = false;
   bool hasOpdsServers = false;
   // The home slot after Library and Apps shows OPDS when a server is configured. NONE hides the slot.
@@ -102,14 +102,15 @@ class HomeActivity final : public Activity {
   bool restoreCoverBuffer();  // Restore frame buffer from stored cover
   void freeCoverBuffer();     // Free the stored cover buffer
   void loadRecentBooks(int maxBooks);
-  void loadRecentCovers(int coverHeight);
   void fillCoverGridFromLibrary();
-  void resolveGridCoverPaths();
   void makeNextCover();
   // Counts through the books twice: the covers on screen, then the other size of each.
   int nextCover = 0;
   bool newCovers = false;
   unsigned long lastCoverMs = 0;
+  int workingCover = -1;
+  std::string coverBook, generatedTemplate;
+  BackgroundTask coverTask;
 
  public:
   explicit HomeActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,

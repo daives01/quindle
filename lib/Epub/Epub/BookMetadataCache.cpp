@@ -14,8 +14,8 @@
 #include "FsHelpers.h"
 
 namespace {
-constexpr uint8_t BOOK_CACHE_VERSION = 12;  // v12: link TOC entries within each spine
-constexpr uint8_t UNLINKED_TOC_VERSION = 11;
+constexpr uint8_t BOOK_CACHE_VERSION = 14;
+constexpr uint8_t FIRST_COMPATIBLE_SPINE_VERSION = 11;
 constexpr char bookBinFile[] = "/book.bin";
 constexpr char tmpSpineBinFile[] = "/spine.bin.tmp";
 constexpr char tmpTocBinFile[] = "/toc.bin.tmp";
@@ -24,6 +24,7 @@ constexpr char tmpTocBinFile[] = "/toc.bin.tmp";
 constexpr size_t BUILD_IO_BUFFER_SIZE = 4096;
 // The render task and the main loop both ask for sizes.
 std::mutex sizeWindowLock;
+std::mutex bookFileLock;
 
 void writeSpineEntryTo(serialization::BufferedFileWriter& file, const BookMetadataCache::SpineEntry& entry) {
   serialization::writeString(file, entry.href);
@@ -158,7 +159,7 @@ bool BookMetadataCache::endWrite() {
   return true;
 }
 
-bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMetadata& metadata) {
+bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMetadata& metadata, ZipFile* archive) {
   if (metadata.title.size() > UINT16_MAX || metadata.author.size() > UINT16_MAX ||
       metadata.language.size() > UINT16_MAX || metadata.coverItemHref.size() > UINT16_MAX ||
       metadata.textReferenceHref.size() > UINT16_MAX)
@@ -230,8 +231,10 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
     nextToc[i] = spine >= 0 && spine < spineCount ? std::exchange(spineToTocIndex[spine], i) : -1;
   }
 
-  const bool isZip = !FsHelpers::hasTxtExtension(epubPath) && !FsHelpers::hasMarkdownExtension(epubPath);
-  ZipFile zip(epubPath);
+  const bool isZip =
+      !FsHelpers::hasTxtExtension(std::string_view(epubPath)) && !FsHelpers::hasMarkdownExtension(epubPath);
+  ZipFile localZip(epubPath);
+  auto& zip = archive ? *archive : localZip;
   std::optional<std::deque<uint32_t>> spineSizes;
   size_t rawSize = 0;
   if (isZip) {
@@ -420,8 +423,9 @@ bool BookMetadataCache::readProgressSizes(const std::string& cachePath, uint16_t
   uint8_t version = 0;
   uint32_t lut = 0;
   uint16_t count = 0, toc = 0;
-  // Version 11 has identical spine records, so progress survives until the book is reopened.
-  if (!serialization::tryReadPod(file, version) || (version != UNLINKED_TOC_VERSION && version != BOOK_CACHE_VERSION) ||
+  // Versions 11 and 12 have identical spine records, so progress survives until the book is reopened.
+  if (!serialization::tryReadPod(file, version) ||
+      (version < FIRST_COMPATIBLE_SPINE_VERSION || version > BOOK_CACHE_VERSION) ||
       !serialization::tryReadPod(file, lut) || !serialization::tryReadPod(file, count) ||
       !serialization::tryReadPod(file, toc) || !count || spine > count || lut > size)
     return false;
@@ -463,6 +467,7 @@ bool BookMetadataCache::readProgressSizes(const std::string& cachePath, uint16_t
 }
 
 bool BookMetadataCache::load(bool* tocOnlyUpgrade) {
+  std::lock_guard<std::mutex> lock(bookFileLock);
   loaded = false;
   if (tocOnlyUpgrade) *tocOnlyUpgrade = false;
   if (!Storage.openFileForRead("BMC", cachePath + bookBinFile, bookFile)) {
@@ -478,7 +483,7 @@ bool BookMetadataCache::load(bool* tocOnlyUpgrade) {
   serialization::BufferedFileReader input(bookFile, std::min(fileSize, BUILD_IO_BUFFER_SIZE));
   uint8_t version;
   if (!serialization::readFields(input, version, lutOffset, spineCount, tocCount) || lutOffset > fileSize ||
-      (version != BOOK_CACHE_VERSION && version != UNLINKED_TOC_VERSION))
+      (version < FIRST_COMPATIBLE_SPINE_VERSION || version > BOOK_CACHE_VERSION))
     return rejectCache();
   const size_t limit = std::min<uint32_t>(lutOffset, UINT16_MAX);
   if (!serialization::tryReadString(input, coreMetadata.title, limit) ||
@@ -491,7 +496,7 @@ bool BookMetadataCache::load(bool* tocOnlyUpgrade) {
   // Spine entries follow the LUTs in index order; keep every SIZE_WINDOW-th cumulative size.
   const uint32_t lutSize = (static_cast<uint32_t>(spineCount) + tocCount) * sizeof(uint32_t);
   if (lutSize > fileSize - lutOffset || !input.seek(lutOffset + lutSize)) return rejectCache();
-  if (version == UNLINKED_TOC_VERSION) {
+  if (version != BOOK_CACHE_VERSION) {
     if (tocOnlyUpgrade) *tocOnlyUpgrade = true;
     return rejectCache();
   }
@@ -585,11 +590,13 @@ BookMetadataCache::TocEntry BookMetadataCache::getTocEntry(const int index) {
 
   auto entry = readEntry<TocEntry>(spineCount + index);
   if (entry.nextInSpine <= index || entry.nextInSpine >= tocCount) entry.nextInSpine = -1;
+  if (entry.spineIndex >= static_cast<int>(spineCount)) entry.spineIndex = -1;
   return entry;
 }
 
 template <typename Entry>
 Entry BookMetadataCache::readEntry(const uint32_t index) {
+  std::lock_guard<std::mutex> lock(bookFileLock);
   // Read adjacent offsets together, then fetch just this record in one read for typical titles.
   const uint32_t count = spineCount + tocCount;
   const size_t size = bookFile.size();
@@ -604,4 +611,38 @@ Entry BookMetadataCache::readEntry(const uint32_t index) {
   Entry entry;
   if (!readEntryFrom(input, entry) || input.position() != offsets[1]) return {};
   return entry;
+}
+
+std::vector<std::string> BookMetadataCache::getTocAnchors(const int spine) {
+  std::vector<std::string> anchors;
+  size_t remainingBytes = 64 * 1024;
+  for (int i = getSpineEntry(spine).tocIndex; i >= 0 && i < tocCount;) {
+    auto entry = getTocEntry(i);
+    if (entry.spineIndex != spine) break;
+    if (!entry.anchor.empty()) {
+      if (anchors.size() >= 1024 || entry.anchor.size() > remainingBytes) break;
+      remainingBytes -= entry.anchor.size();
+      anchors.push_back(std::move(entry.anchor));
+    }
+    if (entry.nextInSpine <= i) break;
+    i = entry.nextInSpine;
+  }
+  std::sort(anchors.begin(), anchors.end());
+  return anchors;
+}
+
+int BookMetadataCache::findSpinePath(const std::string& path) {
+  if (path.empty()) return -1;
+  const auto name = path.substr(path.rfind('/') + 1);
+  int match = -1;
+  bool ambiguous = false;
+  for (int i = 0; i < spineCount; ++i) {
+    const auto href = getSpineEntry(i).href;
+    if (href == path) return i;
+    if (href.compare(href.rfind('/') + 1, std::string::npos, name) == 0) {
+      if (match >= 0) ambiguous = true;
+      match = i;
+    }
+  }
+  return ambiguous ? -1 : match;
 }

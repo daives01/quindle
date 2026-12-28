@@ -53,6 +53,7 @@ class DictionaryDefinitionActivity final : public Activity {
   };
 
   BodyArea bodyArea() const;
+  int plainLineOffset(int fontId, const char* text, bool bold) const;
 
   struct Definition {
     std::string headword;

@@ -4,7 +4,7 @@
 #include <string>
 #include <string_view>
 
-#include "PuzzleVM.h"
+#include "PuzzleSource.h"
 #include "activities/Activity.h"
 #include "components/themes/BaseTheme.h"
 
@@ -15,6 +15,7 @@ class PuzzleActivity final : public Activity {
   PuzzleActivity(GfxRenderer& r, MappedInputManager& m, const char* file, bool resume = false);
   void onEnter() override;
   void onExit() override;
+  bool handleHomeGesture() override;
   void prepareForSleep() override;
   void loop() override;
   void render(RenderLock&&) override;
@@ -30,15 +31,17 @@ class PuzzleActivity final : public Activity {
   bool menu = false;  // choosing a level
   // Fast refreshes leave faint marks, so a new board and every CLEAN_EVERY-th draw get a slower, cleaner one.
   static constexpr int CLEAN_EVERY = 40;
-  int drawsUntilClean = 0;
+  int drawsUntilClean = CLEAN_EVERY;
   unsigned long lastStep = 0;
   // Playing seconds since the last call. Long breaks count as MAX_PAUSE.
   static constexpr unsigned long MAX_PAUSE = 300;
   int takeSeconds();
   void passTime();
+  bool saveBeforeLeaving();
   bool ready = false, dirty = false, saveFailed = false;
   // Records after the "-- data" line of the app, all the same length.
-  size_t dataStart = 0, recordStride = 0;
+  PuzzleSource app;
+  bool leaving = false;
   struct Board {
     int x, y, pitch;
     int messageY, toolsY;

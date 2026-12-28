@@ -1,7 +1,7 @@
 add_executable(LigatureGuardTest
   LigatureGuardTest.cpp
   ${REPO_ROOT}/lib/EpdFont/EpdFont.cpp
-  ${REPO_ROOT}/lib/Utf8/Utf8.cpp
+  $<TARGET_OBJECTS:test_utf8>
 )
 
 target_include_directories(LigatureGuardTest PRIVATE

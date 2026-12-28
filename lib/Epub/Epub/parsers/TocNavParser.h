@@ -19,7 +19,7 @@ class TocNavParser final : public Print {
     IN_ANCHOR,   // Inside <a>
   };
 
-  const std::string& baseContentPath;
+  const std::string& navPath;
   size_t remainingSize;
   XML_Parser parser = nullptr;
   ParserState state = START;
@@ -36,8 +36,8 @@ class TocNavParser final : public Print {
   static void endElement(void* userData, const XML_Char* name);
 
  public:
-  explicit TocNavParser(const std::string& baseContentPath, const size_t xmlSize, BookMetadataCache* cache)
-      : baseContentPath(baseContentPath), remainingSize(xmlSize), cache(cache) {}
+  explicit TocNavParser(const std::string& navPath, const size_t xmlSize, BookMetadataCache* cache)
+      : navPath(navPath), remainingSize(xmlSize), cache(cache) {}
   ~TocNavParser() override;
 
   bool setup();

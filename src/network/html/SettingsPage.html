@@ -370,6 +370,7 @@
     } catch (e) {
       console.error(e);
       showWebToast('Error: ' + e.message, true);
+      btn.disabled = false;
     }
 
     btn.textContent = 'Save Settings';
@@ -452,7 +453,7 @@
 
   async function saveWifiNetwork(idx) {
     const id = idx === -1 ? 'new' : idx;
-    const ssid = document.getElementById('wifi-ssid-' + id).value.trim();
+    const ssid = document.getElementById('wifi-ssid-' + id).value;
     if (!ssid) {
       showWebToast('SSID is required.', true);
       return;

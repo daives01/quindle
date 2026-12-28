@@ -4,12 +4,13 @@ Run: python3 test/test_touch_off_menu_tap.py (requires a C++20 compiler).
 """
 
 from pathlib import Path
+from cpp_block import block
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 reader = (ROOT / "src/activities/reader/ReaderUtils.h").read_text()
-menu = reader[reader.index("inline bool isTouchMenuTap("):reader.index("// One helper, blocking or deferred")]
+menu = "\n".join(block(reader, f"inline bool {name}(") for name in ("isTouchMenuTap", "isTouchMenuGesture"))
 
 harness = r"""
 #include <cassert>

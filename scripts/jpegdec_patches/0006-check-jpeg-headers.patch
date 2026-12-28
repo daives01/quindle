@@ -1,0 +1,274 @@
+Subject: [PATCH] fix: reject JPEGs that would break the decoder
+
+Check lengths, component counts, scan ranges, sampling and Huffman tables before
+using them. Drop the unchecked EXIF parser, which Quindle does not use.
+
+diff --git a/src/jpeg.inl b/src/jpeg.inl
+--- a/src/jpeg.inl
++++ b/src/jpeg.inl
+@@ -846,6 +846,8 @@
+         ucTable = pBuf[iOffset++]; // get table index
+         if (ucTable & 0x10) // convert AC offset of 0x10 into offset of 4
+             ucTable ^= 0x14;
++        if (ucTable > 7)
++            return -1;
+         pJPEG->ucHuffTableUsed |= (1 << ucTable); // mark this table as being defined
+         if (ucTable <= 7) // tables are 0-3, AC+DC
+         {
+@@ -1090,7 +1092,7 @@
+     // to handle any DC codes
+     iMaxLength = 12; // assume DC codes can be 12-bits
+     iMaxMask = 0x7f; // lower 7 bits after truncate 5 leading 1's
+-    for (iTable = 0; iTable < 4; iTable++)
++    for (iTable = 0; iTable < 2; iTable++)
+     {
+         if (pJPEG->ucHuffTableUsed & (1 << iTable))
+         {
+@@ -1126,6 +1128,8 @@
+                         codestart = cc << count;
+                         pucTable = &pucShort[codestart];
+                     }
++                    if (cc >> iBitNum) // more codes than this length can hold
++                        return 0;
+                     ucCode = *p++;  // get actual huffman code
+                     // does precalculating the DC value save time on ARM?
+ #ifndef USE_ARM_ASM
+@@ -1219,6 +1223,8 @@
+                         codestart = cc << count;
+                         pTable = &pShort[codestart]; // 10 bits or shorter
+                     }
++                    if (cc >> iBitNum) // more codes than this length can hold
++                        return 0;
+                     code = *p++;  // get actual huffman code
+                     if (bThumbnail && code != 0) // add "extra" bits to code length since we skip these codes
+                     {
+@@ -1273,107 +1279,6 @@
+     }
+     return 1;
+ } /* JPEGMakeHuffTables() */
+-
+-//
+-// TIFFSHORT
+-// read a 16-bit unsigned integer from the given pointer
+-// and interpret the data as big endian (Motorola) or little endian (Intel)
+-//
+-static uint16_t TIFFSHORT(unsigned char *p, int bMotorola)
+-{
+-    unsigned short s;
+-
+-    if (bMotorola)
+-        s = *p * 0x100 + *(p+1); // big endian (AKA Motorola byte order)
+-    else
+-        s = *p + *(p+1)*0x100; // little endian (AKA Intel byte order)
+-    return s;
+-} /* TIFFSHORT() */
+-//
+-// TIFFLONG
+-// read a 32-bit unsigned integer from the given pointer
+-// and interpret the data as big endian (Motorola) or little endian (Intel)
+-//
+-static uint32_t TIFFLONG(unsigned char *p, int bMotorola)
+-{
+-    uint32_t l;
+-
+-    if (bMotorola)
+-        l = *p * 0x1000000 + *(p+1) * 0x10000 + *(p+2) * 0x100 + *(p+3); // big endian
+-    else
+-        l = *p + *(p+1) * 0x100 + *(p+2) * 0x10000 + *(p+3) * 0x1000000; // little endian
+-    return l;
+-} /* TIFFLONG() */
+-//
+-// TIFFVALUE
+-// read an integer value encoded in a TIFF TAG (12-byte structure)
+-// and interpret the data as big endian (Motorola) or little endian (Intel)
+-//
+-static int TIFFVALUE(unsigned char *p, int bMotorola)
+-{
+-    int i, iType;
+-    
+-    iType = TIFFSHORT(p+2, bMotorola);
+-    /* If pointer to a list of items, must be a long */
+-    if (TIFFSHORT(p+4, bMotorola) > 1)
+-    {
+-        iType = 4;
+-    }
+-    switch (iType)
+-    {
+-        case 3: /* Short */
+-            i = TIFFSHORT(p+8, bMotorola);
+-            break;
+-        case 4: /* Long */
+-        case 7: // undefined (treat it as a long since it's usually a multibyte buffer)
+-            i = TIFFLONG(p+8, bMotorola);
+-            break;
+-        case 6: // signed byte
+-            i = (signed char)p[8];
+-            break;
+-        case 2: /* ASCII */
+-        case 5: /* Unsigned Rational */
+-        case 10: /* Signed Rational */
+-            i = TIFFLONG(p+8, bMotorola);
+-            break;
+-        default: /* to suppress compiler warning */
+-            i = 0;
+-            break;
+-    }
+-    return i;
+-    
+-} /* TIFFVALUE() */
+-static void GetTIFFInfo(JPEGIMAGE *pPage, int bMotorola, int iOffset)
+-{
+-    int iTag, iTagCount, i;
+-    uint8_t *cBuf = pPage->ucFileBuf;
+-    
+-    iTagCount = TIFFSHORT(&cBuf[iOffset], bMotorola);  /* Number of tags in this dir */
+-    if (iTagCount < 1 || iTagCount > 256) // invalid tag count
+-        return; /* Bad header info */
+-    /*--- Search the TIFF tags ---*/
+-    for (i=0; i<iTagCount; i++)
+-    {
+-        unsigned char *p = &cBuf[iOffset + (i*12) +2];
+-        iTag = TIFFSHORT(p, bMotorola);  /* current tag value */
+-        if (iTag == 274) // orientation tag
+-        {
+-            pPage->ucOrientation = TIFFVALUE(p, bMotorola);
+-        }
+-        else if (iTag == 256) // width of thumbnail
+-        {
+-            pPage->iThumbWidth = TIFFVALUE(p, bMotorola);
+-        }
+-        else if (iTag == 257) // height of thumbnail
+-        {
+-            pPage->iThumbHeight = TIFFVALUE(p, bMotorola);
+-        }
+-        else if (iTag == 513) // offset to JPEG data
+-        {
+-            pPage->iThumbData = TIFFVALUE(p, bMotorola);
+-        }
+-    }
+-} /* GetTIFFInfo() */
+ 
+ static int JPEGGetSOS(JPEGIMAGE *pJPEG, int *iOff)
+ {
+@@ -1407,7 +1312,7 @@
+         }
+         if (j == 4) // error, not found
+             return 1;
+-        if ((c & 0xf) > 3 || (c & 0xf0) > 0x30)
++        if ((c & 0xf) > 1 || (c & 0xf0) > 0x10) // there is room for two tables of each kind
+             return 1; // bogus table numbers
+         pJPEG->JPCI[j].dc_tbl_no = c >> 4;
+         pJPEG->JPCI[j].ac_tbl_no = c & 0xf;
+@@ -1415,6 +1320,8 @@
+     }
+     pJPEG->iScanStart = buf[iOffset++]; // Get the scan start (or lossless predictor) for this scan
+     pJPEG->iScanEnd = buf[iOffset++]; // Get the scan end for this scan
++    if (pJPEG->iScanStart > pJPEG->iScanEnd || pJPEG->iScanEnd >= DCTSIZE)
++        return 1;
+     c = buf[iOffset++]; // successive approximation bits
+     pJPEG->cApproxBitsLow = c & 0xf; // also point transform in lossless mode
+     pJPEG->cApproxBitsHigh = c >> 4;
+@@ -1643,6 +1550,13 @@
+         {
+             iOffset++;
+             continue; // skip 1 byte and try to resync
++        }
++        if ((usMarker == 0xffc0 || usMarker == 0xffc2 || usMarker == 0xffc4 || usMarker == 0xffda ||
++             usMarker == 0xffdb || usMarker == 0xffdd) &&
++            (usLen < 2 || iOffset + usLen > iBytesRead)) // the header must be whole
++        {
++            pPage->iError = JPEG_DECODE_ERROR;
++            return 0;
+         }
+         switch (usMarker)
+         {
+@@ -1651,31 +1565,6 @@
+                 pPage->iError = JPEG_UNSUPPORTED_FEATURE;
+                 return 0; // currently unsupported modes
+                 
+-            case 0xffe1: // App1 (EXIF?)
+-                if (s[iOffset+2] == 'E' && s[iOffset+3] == 'x' && (s[iOffset+8] == 'M' || s[iOffset+8] == 'I')) // the EXIF data we want
+-                {
+-                    int bMotorola, IFD, iTagCount;
+-                    pPage->iEXIF = iFilePos - iBytesRead + iOffset + 8; // start of TIFF file
+-                    // Get the orientation value (if present)
+-                    bMotorola = (s[iOffset+8] == 'M');
+-                    IFD = TIFFLONG(&s[iOffset+12], bMotorola);
+-                    iTagCount = TIFFSHORT(&s[iOffset+16], bMotorola);
+-                    GetTIFFInfo(pPage, bMotorola, IFD+iOffset+8);
+-                    // The second IFD defines the thumbnail (if present)
+-                    if (iTagCount >= 1 && iTagCount < 32) // valid number of tags for EXIF data 'page'
+-                    {
+-                       // point to next IFD
+-                        IFD += (12 * iTagCount) + 2;
+-                        IFD = TIFFLONG(&s[IFD + iOffset + 8], bMotorola);
+-                        if (IFD != 0 && IFD + iOffset + 8 < JPEG_FILE_BUF_SIZE) // Thumbnail present?
+-                        {
+-                            pPage->ucHasThumb = 1;
+-                            GetTIFFInfo(pPage, bMotorola, IFD+iOffset+8); // info for second 'page' of TIFF
+-                            pPage->iThumbData += iOffset + 8; // absolute offset in the file
+-                        }
+-                    }
+-                }
+-                break;
+             case 0xffc0: // SOFx - start of frame (baseline)
+             case 0xffc2: // (progressive)
+                 pPage->ucMode = (uint8_t)usMarker;
+@@ -1684,6 +1573,12 @@
+                 pPage->iCropCY = pPage->iHeight = MOTOSHORT(&s[iOffset+3]);
+                 pPage->iCropCX = pPage->iWidth = MOTOSHORT(&s[iOffset+5]);
+                 pPage->ucNumComponents = s[iOffset+7];
++                if (pPage->ucNumComponents < 1 || pPage->ucNumComponents > MAX_COMPS_IN_SCAN ||
++                    usLen < 8 + 3 * pPage->ucNumComponents)
++                {
++                    pPage->iError = JPEG_DECODE_ERROR;
++                    return 0;
++                }
+                 pPage->ucBpp = pPage->ucBpp * pPage->ucNumComponents; /* Bpp = number of components * bits per sample */
+                 {
+                     usLen -= 8;
+@@ -1733,7 +1628,7 @@
+                 while (usLen > 0)
+                 {
+                     ucTable = s[iOffset++]; // table number
+-                    if ((ucTable & 0xf) > 3) // invalid table number
++                    if ((ucTable & 0xf) > 3 || usLen < ((ucTable & 0xf0) ? DCTSIZE*2 : DCTSIZE) + 1) // invalid table
+                     {
+                         pPage->iError = JPEG_DECODE_ERROR;
+                         return 0;
+@@ -1766,7 +1661,11 @@
+ //        if (pPage->ucBpp != 8) // need to match up table IDs
+ //        {
+             iOffset -= usLen;
+-            JPEGGetSOS(pPage, &iOffset); // get Start-Of-Scan info for decoding
++            if (pPage->ucNumComponents == 0 || JPEGGetSOS(pPage, &iOffset) != 0) // get Start-Of-Scan info for decoding
++            {
++                pPage->iError = JPEG_DECODE_ERROR;
++                return 0;
++            }
+ //        }
+         if (!JPEGMakeHuffTables(pPage, 0)) //int bThumbnail) DEBUG
+         {
+@@ -1849,7 +1748,7 @@
+     {
+         if (pJPEG->cApproxBitsHigh) // successive approximation - simply encodes the specified bit
+         {
+-            ulCode = (ulBits >> (31-ulBitOff)) & 1; // just get 1 bit
++            ulCode = (ulBits >> (REGISTER_WIDTH-1-ulBitOff)) & 1; // just get 1 bit
+             ulBitOff += 1;
+             if (ulCode)
+             {
+@@ -5049,10 +4948,9 @@
+             iCb = MCU5;
+             mcuCX = mcuCY = 16;
+             break;
+-        default: // to suppress compiler warning
+-            cx = cy = 0;
+-            iCr = iCb = 0;
+-            break;
++        default:
++            pJPEG->iError = JPEG_UNSUPPORTED_FEATURE;
++            return 0;
+     }
+     // Scale down the MCUs by the requested amount
+     mcuCX >>= iScaleShift;

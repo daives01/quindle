@@ -71,7 +71,9 @@ void WeatherSettingsActivity::start(const Job next) {
   closeRouting();
   job = next;
   const bool started = worker.start([this] {
-    ok = job == Job::Find ? weather::find(town, results) : weather::refresh(readingSessionLog::clockNow());
+    const auto cancelled = [this] { return worker.cancelled(); };
+    ok = job == Job::Find ? weather::find(town, results, cancelled)
+                          : weather::refresh(readingSessionLog::clockNow(), cancelled);
   });
   if (!started) {
     job = Job::None;
@@ -81,13 +83,13 @@ void WeatherSettingsActivity::start(const Job next) {
 }
 
 void WeatherSettingsActivity::finished() {
+  RenderLock lock(*this);
   const Job done = std::exchange(job, Job::None);
   requestUpdate();
   // The place is kept; the forecast is fetched again on the next sleep.
   if (!ok) return message(StrId::STR_CONNECTION_FAILED);
   if (done == Job::Fetch) return;
   if (results.empty()) return message(StrId::STR_WEATHER_NOT_FOUND);
-  RenderLock lock(*this);
   closeRouting();
   found = std::move(results);
   nav.reset();
@@ -96,9 +98,10 @@ void WeatherSettingsActivity::finished() {
 void WeatherSettingsActivity::choose(const int index) {
   const weather::Place chosen = found[index];
   onBackButton();
-  if (!weather::setPlace(chosen)) return message(StrId::STR_CARD_WRITE_ERROR);
+  const bool saved = weather::setPlace(chosen);
   {
     RenderLock lock(*this);
+    if (!saved) return message(StrId::STR_CARD_WRITE_ERROR);
     place = chosen;
   }
   start(Job::Fetch);

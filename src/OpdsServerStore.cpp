@@ -67,8 +67,9 @@ bool OpdsServerStore::addServer(const OpdsServer& server) {
   }
 
   servers.push_back(server);
-  LOG_DBG("OPS", "Added server: %s", server.name.c_str());
-  return saveToFile();
+  if (saveToFile()) return true;
+  servers.pop_back();
+  return false;
 }
 
 bool OpdsServerStore::updateServer(size_t index, const OpdsServer& server) {
@@ -76,9 +77,11 @@ bool OpdsServerStore::updateServer(size_t index, const OpdsServer& server) {
     return false;
   }
 
+  auto previous = std::move(servers[index]);
   servers[index] = server;
-  LOG_DBG("OPS", "Updated server: %s", server.name.c_str());
-  return saveToFile();
+  if (saveToFile()) return true;
+  servers[index] = std::move(previous);
+  return false;
 }
 
 bool OpdsServerStore::removeServer(size_t index) {
@@ -86,9 +89,12 @@ bool OpdsServerStore::removeServer(size_t index) {
     return false;
   }
 
-  LOG_DBG("OPS", "Removed server: %s", servers[index].name.c_str());
-  servers.erase(servers.begin() + static_cast<ptrdiff_t>(index));
-  return saveToFile();
+  auto removed = std::move(servers[index]);
+  const auto next = servers.erase(servers.begin() + static_cast<ptrdiff_t>(index));
+  if (saveToFile()) return true;
+  // The settings screen retries the same index.
+  servers.insert(next, std::move(removed));
+  return false;
 }
 
 const OpdsServer* OpdsServerStore::getServer(size_t index) const {

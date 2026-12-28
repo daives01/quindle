@@ -404,19 +404,25 @@ TEST(StreamingJsonParser, ArrayOfStrings) {
   EXPECT_EQ(events[4].type, EventType::ARRAY_END);
 }
 
-TEST(StreamingJsonParser, TruncatedInputNoCrash) {
-  const char* truncated[] = {
-      R"({"key": "val)", R"({"key": )",  R"({"key)",     R"([1, 2, )",
-      R"({"a": tru)",    R"({"a": fal)", R"({"a": nul)", R"({"a": "hello\)",
-  };
-
-  for (auto* json : truncated) {
-    TestContext ctx;
-    StreamingJsonParser parser(makeCallbacks(&ctx));
-    parser.feed(json, strlen(json));
-    // Just verify no crash; partial results are acceptable
+TEST(StreamingJsonParser, EmitsOnlyCompleteTokensBetweenChunks) {
+  for (const char* json :
+       {R"({"key": "val)", R"({"key": )", R"({"a": tru)", R"({"a": fal)", R"({"a": nul)", R"({"a": "hello\)"}) {
+    SCOPED_TRACE(json);
+    const auto events = parse(json);
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events[0].type, EventType::OBJECT_START);
+    EXPECT_EQ(events[1].type, EventType::KEY);
   }
-  SUCCEED();
+
+  const auto key = parse(R"({"key)");
+  ASSERT_EQ(key.size(), 1u);
+  EXPECT_EQ(key[0].type, EventType::OBJECT_START);
+
+  const auto array = parse("[1, 2, ");
+  ASSERT_EQ(array.size(), 3u);
+  EXPECT_EQ(array[0].type, EventType::ARRAY_START);
+  EXPECT_EQ(array[1].value, "1");
+  EXPECT_EQ(array[2].value, "2");
 }
 
 TEST(StreamingJsonParser, AllEscapeSequences) {

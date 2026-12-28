@@ -5,7 +5,21 @@ These formats describe the SD-card cache files under
 All POD fields are written in the ESP32 little-endian representation used by
 `Serialization.h`; strings are length-prefixed UTF-8.
 
+XTC covers, thumbnails and progress live in
+`/.crosspoint/xtc_<hash>_<size>_<mtime>/`. The first access moves the
+old `xtc_<hash>` directory to preserve reading progress.
+
 ## `book.bin`
+
+### Version 14
+
+EPUB 3 TOC links resolve from the navigation document, including fragments
+within that document. Versions 11–13 still supply progress during the rebuild.
+
+### Version 13
+
+NCX links resolve from the NCX file's directory. The binary layout is unchanged.
+Versions 11 and 12 still supply progress until the TOC is rebuilt.
 
 ### Version 12
 
@@ -20,7 +34,7 @@ import std.mem;
 import std.string;
 import std.core;
 
-#define EXPECTED_VERSION 12
+#define EXPECTED_VERSION 14
 #define MAX_STRING_LENGTH 65535
 
 struct String {
@@ -91,7 +105,39 @@ if (parsedSize != fileSize) {
 }
 ```
 
+## `html/0.html`
+
+TXT and Markdown cache version 3 preserves standalone carriage returns as
+line breaks. A version mismatch invalidates both HTML and paginated sections.
+
 ## `section.bin`
+
+### Version 82
+
+Text block flag bit 2 marks ruby annotations. Only marked blocks store a
+length-prefixed annotation per word after the arena.
+
+Honor list start values and item numbers, index footnote targets on spans at
+the start of a block, break at zero-width spaces, and use the ordinary space
+width for missing U+2000–U+200A glyphs. Image paths use
+`img2_<spine>_<index>` in source order, including hidden images, so changing
+publisher styles cannot reuse another image's pixels.
+
+### Version 81
+
+Repaginate for TOC boundaries, anchor placement, semantic blocks, emphasis,
+nonbreaking text, CSS lengths, collapsing margins and image sizing. The section
+layout on disk is unchanged.
+
+CSS cache version 23 appends six bytes to each style for `!important`. A 32-bit
+mask follows the defined-property bit order, with borders tracked separately.
+The next byte holds border widths (low nibble) and styles (high nibble), then
+one byte marks `text-transform`. A negative image width or height means `auto`.
+
+### Version 80
+
+Small caps use a smaller font when available. CSS cache version 22 adds
+`::first-line` rules alongside `::first-letter`.
 
 ### Version 79
 
@@ -455,7 +501,7 @@ import std.mem;
 import std.string;
 import std.core;
 
-#define EXPECTED_VERSION 74
+#define EXPECTED_VERSION 82
 #define MAX_STRING_LENGTH 65535
 #define FOOTNOTE_NUMBER_LEN 32
 #define FOOTNOTE_HREF_LEN 256
@@ -521,7 +567,7 @@ struct BlockStyle {
 
 struct TextBlock {
     u16 wordCount;
-    u8 flags [[comment("Bit 0: focus split arrays present. Bit 1: display text present (v74)")]];
+    u8 flags [[comment("Bit 0: focus split arrays present. Bit 1: display text present (v76)")]];
     u16 textBytes [[comment("Total size of text[], including one NUL per word")]];
     u16 paragraphStartWord [[comment("Visual index of the paragraph's first logical word, 0xFFFF = continuation line")]];
     if ((flags & 2) != 0) {
@@ -670,6 +716,7 @@ struct SectionBin {
     bool focusReadingEnabled;
     s8 characterSpacing;
     u8 wordSpacingPercent;
+    u8 publisherFonts;
 
     u16 pageCount;
     u32 pageLutOffset;
@@ -753,8 +800,9 @@ offset table, and read a screenful in one 4 KB block. `static_assert` enforces i
 Each record carries `fold[96]`, the title normalised for search and sorting —
 accents stripped, case dropped, leading articles preserved — and `authorKey[12]`,
 the author's words folded and sorted so that "Victor Hugo" and "Hugo Victor" group as
-one person. `authorKey` is a GROUPING key, not an ordering one: the shelf orders by
-surname, derived separately from the display name.
+one person. Fold version 8 checks the full normalized name within each prefix
+before voting on spellings. The shelf orders by surname and keeps each
+canonical group together.
 
 The byte before the folded title records metadata extraction status: not
 attempted, extracted, or failed. The final four bytes contain the packed FAT
@@ -773,7 +821,7 @@ Per record, at `nameStart + nameOff`:
 ```text
 [u64 pathHash]    FNV-1a fingerprint of the complete path
 [nameLen bytes]  filename, without the directory
-[u8][author]     display author, one spelling chosen per authorKey across the library
+[u8][author]     display author, one spelling chosen per normalized author
 [u8][title]      the book's own title, or length 0 if it never gave one
 [u8][source]     cleaned author spelling before the library-wide spelling vote
 [u8][series]     series name, or length 0 for a book in no series
@@ -795,12 +843,13 @@ book identity. Metadata is reused only when the fingerprint, size, nonzero FAT
 timestamp, fold version, metadata mode, and expected extraction status agree.
 EPUBs with a zero timestamp or a previous extraction failure are parsed again.
 
-If every current record reuses metadata, the old and new counts agree, and no
-unreadable entry was seen, the staging files are discarded and the live index is
-left byte-for-byte unchanged. A normal rebuild action is therefore a freshness
-check, not a forced metadata reread.
+A dirty marker starts a single staging walk. Otherwise a manual refresh
+leaves the index untouched if all records are fresh, the counts and truncation
+flag agree, and the walk found no unreadable entries.
 
 ### Header flags
+
+`TRUNCATED` means the walk found another eligible book after the first 4,096.
 
 `RANKS_DEGRADED` says one or more orders fell back to walk order because a
 checked sort allocation failed. Title and author each use a phase-local
@@ -923,7 +972,6 @@ Clipping header strings are limited to 4 KiB on both reads and writes. A failed
 load leaves no usable index and disables writes until a successful load. The
 index is allocated with checked, bounded growth and released on unload.
 
-Book moves rename the store and its `.deleted` journal (plus recovery sidecars)
-together. The stored source path is informational and is refreshed on the next
-save; the current file path selects the store. Local book deletion cleans up all
-of these sidecars but preserves the independent `My Clippings.txt` export.
+Book moves update the source path in the store header so the Clippings list
+can open the moved book. The `.deleted` journal and recovery files move with it.
+Deleting the book removes these files and keeps the `My Clippings.txt` export.

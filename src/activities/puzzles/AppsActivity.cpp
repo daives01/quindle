@@ -10,7 +10,7 @@
 
 #include "CrossPointState.h"
 #include "PuzzleActivity.h"
-#include "StarterApps.generated.h"
+#include "StarterApps.h"
 #include "activities/ActivityManager.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "components/UITheme.h"
@@ -23,32 +23,9 @@ constexpr fui::ActionId TAB = 2;
 constexpr int16_t TAB_BAR_HEIGHT = 50;
 constexpr int16_t TILE_SIZE = 88;
 constexpr int16_t NAME_GAP = 6;
-
-void installStarterApps() {
-  if (!Storage.mkdir(AppsActivity::DIRECTORY)) {
-    LOG_ERR("Apps", "Cannot create %s", AppsActivity::DIRECTORY);
-    return;
-  }
-  for (const auto& app : STARTER_APPS) {
-    char path[sizeof("/Apps/.lua") + PuzzleActivity::MAX_STEM];
-    snprintf(path, sizeof(path), "%s/%s", AppsActivity::DIRECTORY, app.file);
-    HalFile file;
-    if (!Storage.openFileForWrite("Apps", path, file)) {
-      LOG_ERR("Apps", "Cannot create %s", path);
-      continue;
-    }
-    const bool written = file.write(app.source, app.size) == app.size;
-    if (!file.close() || !written) {
-      LOG_ERR("Apps", "Cannot write %s", path);
-      Storage.remove(path);
-    }
-  }
-}
 }  // namespace
 
-void AppsActivity::ensureFolder() {
-  if (!Storage.exists(DIRECTORY)) installStarterApps();
-}
+void AppsActivity::ensureFolder() { starter::install(false); }
 
 bool AppsActivity::isAppFile(const std::string_view name) {
   constexpr std::string_view EXTENSION = ".lua";
@@ -62,53 +39,59 @@ bool AppsActivity::isAppFile(const std::string_view name) {
 
 void AppsActivity::onEnter() {
   Activity::onEnter();
-  ensureFolder();
+  if (isAppFile(openFile) && Storage.exists((std::string(DIRECTORY) + "/" + openFile).c_str())) {
+    auto puzzle = makeUniqueNoThrow<PuzzleActivity>(renderer, mappedInput, openFile.c_str(), true);
+    if (puzzle) {
+      startActivityForResult(std::move(puzzle), [this](const ActivityResult&) { showLauncher(); });
+      return;
+    }
+  }
+  showLauncher();
+}
+
+void AppsActivity::showLauncher() {
+  starter::install(true);
+  RenderLock lock(*this);
+  openFile.clear();
   resetUi();
   grid = layout();
   filter = APP_STATE.appsFilter < FILTERS ? static_cast<Filter>(APP_STATE.appsFilter) : Filter::All;
   loadApps();
-  loadIcons();
   app.on(TAB, &AppsActivity::onTab, this);
   app.on(TILE, &AppsActivity::onTile, this);
   app.setScreen(&AppsActivity::screenFn, this);
-  // Without this first draw the app replaces the sleep screen directly.
-  if (std::find(files.begin(), files.end(), openFile) == files.end()) openFile.clear();
-  if (openFile.empty()) requestUpdate();
+  requestUpdate();
 }
 
 void AppsActivity::loadApps() {
   files.clear();
-  auto root = Storage.open(DIRECTORY);
-  if (root && root.isDirectory()) {
-    root.rewindDirectory();
-    size_t entryCount = 0;
-    for (auto file = root.openNextFile(); file; file = root.openNextFile()) ++entryCount;
-    root.rewindDirectory();
-    files.reserve(std::min(entryCount, MAX_APPS));
-    // Longer names are cut here and then fail isAppFile().
-    char name[PuzzleActivity::MAX_STEM + 16];
-    for (auto file = root.openNextFile(); file && files.size() < MAX_APPS; file = root.openNextFile()) {
-      file.getName(name, sizeof(name));
-      if (!file.isDirectory() && isAppFile(name)) files.emplace_back(name);
-    }
-    root.close();
-  }
-  std::sort(files.begin(), files.end(),
-            [](const std::string& a, const std::string& b) { return strcasecmp(a.c_str(), b.c_str()) < 0; });
   appFiles = 0;
-  auto source = makeUniqueNoThrow<char[]>(AppIcon::MAX_SOURCE);
-  if (!source) {
-    LOG_ERR("Apps", "OOM: app buffer (%u bytes)", static_cast<unsigned>(AppIcon::MAX_SOURCE));
-    return;
+  auto root = Storage.open(DIRECTORY);
+  if (!root || !root.isDirectory()) return;
+  files.reserve(MAX_APPS);
+  char name[PuzzleActivity::MAX_STEM + 16];
+  for (auto file = root.openNextFile(); file && files.size() < MAX_APPS; file = root.openNextFile()) {
+    file.getName(name, sizeof(name));
+    if (!file.isDirectory() && isAppFile(name)) files.push_back({name});
   }
-  const auto games = std::stable_partition(files.begin(), files.end(), [&source](const std::string& name) {
-    const std::string path = std::string(DIRECTORY) + "/" + name;
+  root.close();
+  icons = makeUniqueNoThrow<AppIcon[]>(files.size());
+  auto source = makeUniqueNoThrow<char[]>(AppIcon::MAX_SOURCE);
+  for (size_t i = 0; source && i < files.size(); ++i) {
+    auto& entry = files[i];
+    entry.slot = i;
     HalFile file;
-    if (!Storage.openFileForRead("Apps", path, file)) return false;
+    if (!Storage.openFileForRead("Apps", std::string(DIRECTORY) + "/" + entry.name, file)) continue;
     const int read = file.read(source.get(), AppIcon::MAX_SOURCE);
-    return read > 0 && isMarkedAsApp({source.get(), static_cast<size_t>(read)});
+    if (read <= 0) continue;
+    entry.isApp = isMarkedAsApp({source.get(), static_cast<size_t>(read)});
+    appFiles += entry.isApp;
+    if (icons) icons[i].parse(source.get(), read);
+  }
+  std::sort(files.begin(), files.end(), [](const Entry& a, const Entry& b) {
+    if (a.isApp != b.isApp) return a.isApp;
+    return strcasecmp(a.name.c_str(), b.name.c_str()) < 0;
   });
-  appFiles = static_cast<size_t>(games - files.begin());
 }
 
 AppsActivity::Layout AppsActivity::layout() const {
@@ -137,37 +120,10 @@ void AppsActivity::setFilter(const Filter next) {
     filter = next;
     page = 0;
     if (selected != TABS) selected = 0;
-    loadIcons();
   }
   APP_STATE.appsFilter = static_cast<uint8_t>(next);
   APP_STATE.saveToFile();
   requestUpdate();
-}
-
-void AppsActivity::loadIcons() {
-  icons.fill(AppIcon{});
-  const int first = page * pageSize();
-  const int end = std::min(first + pageSize(), shownCount() - 1);
-  // One buffer for the page; too large for the task stack.
-  auto source = makeUniqueNoThrow<char[]>(AppIcon::MAX_SOURCE);
-  if (!source) {
-    LOG_ERR("Apps", "OOM: icon buffer (%u bytes)", static_cast<unsigned>(AppIcon::MAX_SOURCE));
-    return;
-  }
-  for (int place = first; place < end; ++place) {
-    AppIcon& icon = icons[place - first];
-    const int i = indexAt(place);
-    if (isBuiltin(i)) {
-      icon.fromBitmap(builtinApps()[i].icon);
-      continue;
-    }
-    char path[sizeof("/Apps/.lua") + PuzzleActivity::MAX_STEM];
-    snprintf(path, sizeof(path), "%s/%s", DIRECTORY, fileAt(i).c_str());
-    HalFile file;
-    if (!Storage.openFileForRead("Apps", path, file)) continue;
-    const int read = file.read(source.get(), AppIcon::MAX_SOURCE);
-    if (read > 0) icon.parse(source.get(), static_cast<size_t>(read));
-  }
 }
 
 std::string AppsActivity::label(const int index) const {
@@ -183,10 +139,7 @@ void AppsActivity::select(const int place) {
   {
     RenderLock lock(*this);
     selected = std::clamp(place, TABS, shownCount() - 1);
-    if (const int target = std::max(selected, 0) / pageSize(); target != page) {
-      page = target;
-      loadIcons();
-    }
+    page = std::max(selected, 0) / pageSize();
   }
   requestUpdate();
 }
@@ -205,12 +158,6 @@ void AppsActivity::onTile(const fui::ActionEvent& event, void* user) {
 }
 
 void AppsActivity::loop() {
-  if (!openFile.empty()) {
-    const auto file = std::find(files.begin(), files.end(), openFile);
-    openFile.clear();
-    if (file != files.end()) open(fileIndex(static_cast<int>(file - files.begin())), /*resume=*/true);
-    return;
-  }
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     onGoHome(HomeMenuItem::APPS);
     return;
@@ -261,7 +208,7 @@ void AppsActivity::loop() {
   buttonNavigator.onPrevious([&] { step(ButtonNavigator::previousIndex(selected + 1, shownCount() + 1) - 1); });
 }
 
-void AppsActivity::open(const int index, const bool resume) {
+void AppsActivity::open(const int index) {
   if (isAddTile(index)) {
     activityManager.goToFileTransfer(/*addingApps=*/true);
     return;
@@ -270,7 +217,7 @@ void AppsActivity::open(const int index, const bool resume) {
   if (isBuiltin(index)) {
     opened = builtinApps()[index].create(renderer, mappedInput);
   } else {
-    opened = makeUniqueNoThrow<PuzzleActivity>(renderer, mappedInput, fileAt(index).c_str(), resume);
+    opened = makeUniqueNoThrow<PuzzleActivity>(renderer, mappedInput, fileAt(index).c_str());
   }
   if (!opened) {
     LOG_ERR("Apps", "OOM: %s", label(index).c_str());
@@ -295,11 +242,11 @@ void AppsActivity::confirmDelete(const int index) {
     loadApps();
     selected = std::min(selected, shownCount() - 1);
     page = std::min(page, pageCount() - 1);
-    loadIcons();
   });
 }
 
 void AppsActivity::render(RenderLock&&) {
+  if (!openFile.empty()) return;
   const auto& metrics = UITheme::getInstance().getMetrics();
   renderer.clearScreen();
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight}, tr(STR_APPS));
@@ -392,11 +339,15 @@ void AppsActivity::drawTile(UiScreen& screen, const fui::Rect cell, const int pl
   const std::string text = label(index);
   const int centerX = tile.x + TILE_SIZE / 2;
   const int centerY = tile.y + TILE_SIZE / 2;
+  AppIcon builtin;
+  if (isBuiltin(index)) builtin.fromBitmap(builtinApps()[index].icon);
   if (isAddTile(index)) {
     constexpr int ARM = 18;
     renderer.fillRect(centerX - ARM, centerY - 2, 2 * ARM, 4);
     renderer.fillRect(centerX - 2, centerY - ARM, 4, 2 * ARM);
-  } else if (const AppIcon& icon = icons[place % pageSize()]; icon.size > 0) {
+  } else if (const AppIcon& icon =
+                 isBuiltin(index) || !icons ? builtin : icons[files[index - builtinApps().size()].slot];
+             icon.size > 0) {
     const int scale = ICON_SIZE / icon.size;
     const int left = centerX - icon.size * scale / 2;
     const int top = centerY - icon.size * scale / 2;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <HalMemory.h>
+
 #include "CrossPointSettings.h"
 #include "activities/Activity.h"
 #include "components/UiAppHost.h"
@@ -33,6 +35,8 @@ class FrontlightPanelActivity final : public Activity, private UiAppHost {
   // rather than the Tap default. Seeded from the setting in onEnter().
   uint8_t touchModeRestore = CrossPointSettings::TOUCH_READER_ON;
   int panelBottom = 0;
+  bool saveBackdrop = !activityManager.isForegroundReader();
+  HalMemory::PsramBuffer backdrop;
 
   // Quick settings, left to right: night mode, refresh, orientation, touch, Bluetooth.
   static constexpr int kTileCount = 5;
@@ -64,10 +68,6 @@ class FrontlightPanelActivity final : public Activity, private UiAppHost {
   void persistLightSettings();
   void close();
 
-  // One-shot: a tile that rewrote the whole frame (night mode) re-drives it
-  // with the ghost-cleanup waveform on the next render. The "refresh" tile does
-  // not use this — it closes the panel and promotes the repaint underneath
-  // instead (GfxRenderer::promoteNextRefresh).
   bool cleanRefreshPending = false;
 
  public:

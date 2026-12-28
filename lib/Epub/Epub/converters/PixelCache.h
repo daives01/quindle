@@ -1,5 +1,6 @@
 #pragma once
 
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <stdint.h>
@@ -7,6 +8,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+
+#include "ImageToFramebufferDecoder.h"
 
 // Streaming cache writer for 2-bit pixels (4 levels). Packs 4 pixels per byte,
 // MSB first.
@@ -21,6 +24,8 @@
 // reset. Streaming keeps the working set to a single MCU-row band, so caching
 // succeeds and the image is decoded exactly once.
 //
+// With PSRAM the rows gather there instead and reach the card in one write.
+//
 // Correctness relies on JPEGDEC delivering blocks in raster MCU order (outer
 // loop over y, inner over x: see jpeg.inl DecodeJPEG). Consecutive MCU rows map
 // to contiguous, non-overlapping destination row ranges, so once a block whose
@@ -31,11 +36,12 @@ struct PixelCache {
   int width;
   int height;
   int bytesPerRow;
-  int originX;      // config.x - to convert screen coords to cache coords
-  int originY;      // config.y
-  int bandRows;     // rows held in the band buffer
-  int bandStart;    // image-local row index of band buffer row 0
-  int flushedRows;  // image-local rows already written to file
+  int originX;                      // config.x - to convert screen coords to cache coords
+  int originY;                      // config.y
+  int bandRows;                     // rows held in the band buffer
+  int bandStart;                    // image-local row index of band buffer row 0
+  int flushedRows;                  // image-local rows already written to file
+  HalMemory::PsramBuffer gathered;  // rows up to flushedRows, not yet on the card
   HalFile file;
   std::string cachePathStr;
   bool ok;
@@ -112,6 +118,8 @@ struct PixelCache {
       return false;
     }
 
+    gathered = HalMemory::allocatePsram((size_t)bytesPerRow * h);
+
     LOG_DBG("IMG", "Cache stream started: %s (%dx%d, band %d rows)", cachePath.c_str(), w, h, bandRows);
     ok = true;
     return true;
@@ -128,7 +136,7 @@ struct PixelCache {
     for (int r = bandStart; r < newTopRow; ++r) {
       const int idx = r - bandStart;
       const uint8_t* rowPtr = (idx < bandRows) ? (buffer + (size_t)idx * bytesPerRow) : zeroRow;
-      if (file.write(rowPtr, (size_t)bytesPerRow) != (size_t)bytesPerRow) {
+      if (!writeRow(r, rowPtr)) {
         LOG_ERR("IMG", "Cache write error at row %d", r);
         ok = false;
         return false;
@@ -142,6 +150,13 @@ struct PixelCache {
 
   // Flush the final band and zero-fill any rows never covered (image clipped by
   // the screen), then close the file.
+  bool finalize(const RenderConfig& config) {
+    if (!finalize()) return false;
+    if (config.replayPixels && width == config.maxWidth && height == config.maxHeight)
+      *config.replayPixels = std::move(gathered);
+    return true;
+  }
+
   bool finalize() {
     if (!ok) {
       abort();
@@ -150,11 +165,17 @@ struct PixelCache {
     for (int r = flushedRows; r < height; ++r) {
       const int idx = r - bandStart;
       const uint8_t* rowPtr = (idx >= 0 && idx < bandRows) ? (buffer + (size_t)idx * bytesPerRow) : zeroRow;
-      if (file.write(rowPtr, (size_t)bytesPerRow) != (size_t)bytesPerRow) {
+      if (!writeRow(r, rowPtr)) {
         LOG_ERR("IMG", "Cache write error at row %d", r);
         abort();
         return false;
       }
+    }
+    const size_t bytes = (size_t)bytesPerRow * height;
+    if (gathered && file.write(gathered.get(), bytes) != bytes) {
+      LOG_ERR("IMG", "Cache write error");
+      abort();
+      return false;
     }
     if (!file.close()) {
       LOG_ERR("IMG", "Failed to close cache: %s", cachePathStr.c_str());
@@ -164,6 +185,12 @@ struct PixelCache {
     LOG_DBG("IMG", "Cache written: %s (%dx%d, %d bytes)", cachePathStr.c_str(), width, height,
             4 + bytesPerRow * height);
     ok = false;  // file handed off; nothing left to clean up
+    return true;
+  }
+
+  bool writeRow(int row, const uint8_t* data) {
+    if (!gathered) return file.write(data, (size_t)bytesPerRow) == (size_t)bytesPerRow;
+    memcpy(gathered.get() + (size_t)row * bytesPerRow, data, bytesPerRow);
     return true;
   }
 

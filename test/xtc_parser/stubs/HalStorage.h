@@ -12,6 +12,8 @@ class HalFile {
 
  public:
   uint64_t fileSize64() const { return data ? data->size() : 0; }
+  uint32_t modificationTime() const { return modified; }
+  uint32_t modified = 0;
   bool seek(uint64_t offset) { return seek64(offset); }
   bool seek64(uint64_t offset) {
     if (!data || offset > data->size()) return false;
@@ -47,11 +49,21 @@ class HalStorage {
 
   bool openFileForRead(const char*, const std::string& path, HalFile& file) {
     if (path != filePath) return false;
+    file.modified = modified;
     file.data = &fileData;
     file.pos = 0;
     return true;
   }
 
+  std::string directory;
+  bool exists(const char* path) const { return directory == path; }
+  bool rename(const char* from, const char* to) {
+    if (!exists(from)) return false;
+    directory = to;
+    return true;
+  }
+
+  uint32_t modified = 0;
   void setFile(const std::string& path, std::vector<uint8_t> bytes) {
     filePath = path;
     fileData = std::move(bytes);

@@ -40,6 +40,17 @@ local function mark(level,n)
   local i,bit=DONE+63*level+(n+7)//8,1<<(n-1)%8
   if s[i]&bit==0 then s[i]=s[i]|bit; tally[level]=tally[level]+1 end
 end
+local function nextPuzzle(n)
+  local level=s[1]
+  local size=last(level)
+  if tally[level]<size then
+    for offset=1,size-1 do
+      local p=(n+offset-1)%size+1
+      if s[DONE+63*level+(p+7)//8]&(1<<(p-1)%8)==0 then return p end
+    end
+  end
+  return n%size+1
+end
 local function count()
   for level=0,#NAMES-1 do
     local total=0
@@ -116,7 +127,7 @@ return function(k,saved,read,passed)
   elseif k>120 then
     if k<125 and k-121~=s[1] then s[1]=k-121; open(read,0) end
   elseif done then
-    if k==101 then open(read,1) end
+    if k==101 then open(read,nextPuzzle(number())-number()) end
   elseif k==101 then s[2]=0
   elseif k==102 then s[2]=1
   elseif k==103 or k==105 then

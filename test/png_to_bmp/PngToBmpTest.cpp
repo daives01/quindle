@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "test/Mutations.h"
+
 namespace {
 using Bytes = std::vector<uint8_t>;
 constexpr int WIDTH = 129;
@@ -134,6 +136,19 @@ class PngToBmpTest : public ::testing::Test {
     EXPECT_EQ(actual.bytes, expected.bytes);
   }
 };
+
+TEST_F(PngToBmpTest, MutatedPng) {
+  const auto png = makePng(8, GRAY, scanlines(Bytes(WIDTH * HEIGHT, 128), 8));
+  checkMutations(png, [&](const Bytes& bytes) {
+    openPng(bytes);
+    Output output;
+    output.limit = 65536;
+    if (PngToBmpConverter::pngFileToBmpStream(file, output, false)) {
+      ASSERT_GE(output.bytes.size(), 54u);
+      EXPECT_EQ(le32(output.bytes, 2), output.bytes.size());
+    }
+  });
+}
 
 TEST_F(PngToBmpTest, TruecolorMatchesKnownGrayscaleLuminance) {
   constexpr uint8_t colors[][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {0, 0, 0}, {255, 255, 255}};

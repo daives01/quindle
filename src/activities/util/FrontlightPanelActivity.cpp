@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <iterator>
 
 #include "CrossPointSettings.h"
@@ -105,6 +106,7 @@ void FrontlightPanelActivity::persistLightSettings() {
 
 void FrontlightPanelActivity::onExit() {
   persistLightSettings();
+  if (backdrop) memcpy(renderer.getFrameBuffer(), backdrop.get(), renderer.getBufferSize());
   Activity::onExit();
 }
 
@@ -148,10 +150,9 @@ void FrontlightPanelActivity::runTile(const int idx) {
     case 0:  // Night mode (inverted output polarity, applied to the whole UI)
       SETTINGS.screenInverted = SETTINGS.screenInverted ? 0 : 1;
       SETTINGS.saveToFile();
-      // Inversion rewrites every pixel; take the clean waveform so the panel
-      // does not keep a ghost of the old polarity.
-      cleanRefreshPending = true;
-      requestUpdate();
+      // Close: covers around the panel hold the old polarity until the screen
+      // underneath redraws. The driver makes that refresh a clean one.
+      close();
       break;
     case 1:  // Ghost-cleanup refresh of the whole frame
       // Refreshing with the panel still up would clean a frame the user is
@@ -436,17 +437,21 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
 }
 
 void FrontlightPanelActivity::render(RenderLock&&) {
+  if (!panelBottom) renderer.waitRefreshComplete();  // A pending toolbar refresh still reads the frame.
+  // Dialogs repaint only their card when we close. The reader redraws its whole page.
+  if (saveBackdrop) {
+    saveBackdrop = false;
+    backdrop = HalMemory::allocatePsram(renderer.getBufferSize());
+    if (backdrop) memcpy(backdrop.get(), renderer.getFrameBuffer(), renderer.getBufferSize());
+  }
   panelBottom = computePanelBottom();
 
   // fui::sheet draws the card body, its bottom rule, and the grabber during
   // renderUi(); the battery band at the card's top is part of the screen build.
   renderUi();
 
-  // A tile that rewrote the whole frame (night mode) re-drives every pixel
-  // once; ordinary repaints stay on the fast path. HALF: strong enough to
-  // flip the whole frame's polarity without the FULL waveform's blackout
-  // flash. Any faint residue clears with the panel's dedicated refresh tile
-  // or the next scheduled clean refresh.
-  renderer.displayBuffer(cleanRefreshPending ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+  // Clean up slider trails on release unless that would flash white at night.
+  renderer.displayBuffer(cleanRefreshPending && !display.isInverted() ? HalDisplay::HALF_REFRESH
+                                                                      : HalDisplay::FAST_REFRESH);
   cleanRefreshPending = false;
 }

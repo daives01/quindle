@@ -1,7 +1,3 @@
-FetchContent_Declare(arduinojson GIT_REPOSITORY https://github.com/bblanchon/ArduinoJson.git GIT_TAG v7.4.2
-                     SOURCE_SUBDIR no-build)
-FetchContent_MakeAvailable(arduinojson)
-
 add_executable(NewsTest
   NewsTest.cpp
   NewsStoreTest.cpp
@@ -20,6 +16,7 @@ add_executable(NewsTest
 )
 
 target_include_directories(NewsTest PRIVATE
+  stubs
   ${REPO_ROOT}/test/sync_extensions/stubs
   ${REPO_ROOT}/lib/Memory
   ${REPO_ROOT}/test/library_builder/stubs
