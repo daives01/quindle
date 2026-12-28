@@ -1,11 +1,15 @@
 #include "Timezones.h"
 
 #include <HalClock.h>
+#include <Logging.h>
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "CrossPointSettings.h"
+#include "ZoneNames.h"
+#include "network/HttpDownloader.h"
 
 namespace timezones {
 namespace {
@@ -122,15 +126,64 @@ constexpr TimezoneInfo TABLE[] = {
 constexpr size_t TABLE_COUNT = sizeof(TABLE) / sizeof(TABLE[0]);
 constexpr uint8_t UTC_INDEX = 17;
 static_assert(TABLE[UTC_INDEX].stdOffsetQ == 0, "UTC_INDEX must point at the UTC entry");
-static_assert(TABLE_COUNT < 255, "255 is the 'never chosen' sentinel in clockTimezone");
+static_assert(TABLE_COUNT < 255, "255 is the 'automatic' sentinel in clockTimezone");
 
+bool isKnown() { return SETTINGS.clockTimezone < TABLE_COUNT || SETTINGS.clockDetectedTimezone < TABLE_COUNT; }
+
+// The first known zone also sets the clock format: 12-hour in the United States.
+void setFormatFor(const uint8_t index) {
+  constexpr const char* NAMES[] = {"Honolulu", "Anchorage",          "Los Angeles / Vancouver", "Denver / Edmonton",
+                                   "Phoenix",  "Chicago / Winnipeg", "New York / Toronto"};
+  for (const char* name : NAMES) {
+    if (strcmp(TABLE[index].name, name) == 0) SETTINGS.clockFormat = 1;
+  }
+}
 }  // namespace
+
+void choose(const uint8_t index) {
+  if (index < TABLE_COUNT && !isKnown()) setFormatFor(index);
+  SETTINGS.clockTimezone = index;
+  SETTINGS.saveToFile();
+  applyToClock();
+}
+
+void detected(const char* ianaName) {
+  char name[48];
+  const int length = snprintf(name, sizeof(name), "%s ", ianaName);
+  if (length < 2 || length >= static_cast<int>(sizeof(name))) return;
+  for (const ZoneNames& zone : ZONE_NAMES) {
+    const char* found = strstr(zone.names, name);
+    if (!found || (found != zone.names && found[-1] != ' ')) continue;
+    if (SETTINGS.clockDetectedTimezone == zone.index) return;
+    if (!isKnown()) setFormatFor(zone.index);
+    SETTINGS.clockDetectedTimezone = zone.index;
+    SETTINGS.saveToFile();
+    applyToClock();
+    return;
+  }
+}
+
+void lookUp(const std::function<bool()>& cancelled) {
+  std::string name;
+  const bool fetched = HttpDownloader::fetchUrl(
+      "https://ipinfo.io/timezone",
+      [&name](const uint8_t* data, const size_t length) {
+        if (name.size() + length > 64) return false;
+        name.append(reinterpret_cast<const char*>(data), length);
+        return true;
+      },
+      "", "", {}, cancelled);
+  if (!fetched) return LOG_ERR("CLK", "Time zone lookup failed, HTTP %d", HttpDownloader::lastStatus());
+  name.erase(name.find_last_not_of(" \r\n") + 1);
+  detected(name.c_str());
+}
 
 const TimezoneInfo* table() { return TABLE; }
 size_t count() { return TABLE_COUNT; }
 
 uint8_t activeIndex() {
   if (SETTINGS.clockTimezone < TABLE_COUNT) return SETTINGS.clockTimezone;
+  if (SETTINGS.clockDetectedTimezone < TABLE_COUNT) return SETTINGS.clockDetectedTimezone;
   // Legacy migration: the retired quarter-hour setting was a FIXED offset,
   // and users in DST regions set their current wall offset (the daylight one,
   // half the year), so it must map to a fixed "UTC±HH:MM" entry — matching a

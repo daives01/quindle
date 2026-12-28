@@ -24,14 +24,6 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
     values[CrossPointSettings::CLIPPING] = StrId::STR_CLIPPINGS;
     return values;
   }();
-  static constexpr auto STATUS_BAR_CLOCK_VALUES = [] {
-    std::array<StrId, CrossPointSettings::STATUS_BAR_CLOCK_MODE_COUNT> values{};
-    values[CrossPointSettings::STATUS_BAR_CLOCK_HIDE] = StrId::STR_HIDE;
-    values[CrossPointSettings::STATUS_BAR_CLOCK_RIGHT] = StrId::STR_DIR_RIGHT;
-    values[CrossPointSettings::STATUS_BAR_CLOCK_LEFT] = StrId::STR_DIR_LEFT;
-    return values;
-  }();
-
   const auto emit = [visit, context](auto&& info) { visit(context, info); };
   // --- Display ---
   emit(SettingInfo::StaticEnum(StrId::STR_SLEEP_SCREEN, &CrossPointSettings::sleepScreen, SLEEP_SCREEN_VALUES,
@@ -353,12 +345,12 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
       },
       "koSyncOnSleep", StrId::STR_KOREADER_SYNC));
   // --- Status Bar Settings (web-only, uses StatusBarSettingsActivity) ---
-  emit(SettingInfo::Toggle(StrId::STR_CHAPTER_PAGE_COUNT, &CrossPointSettings::statusBarChapterPageCount,
-                           "statusBarChapterPageCount", StrId::STR_CUSTOMISE_STATUS_BAR));
+  emit(SettingInfo::Enum(StrId::STR_READING_PROGRESS, &CrossPointSettings::statusBarInfo,
+                         {StrId::STR_CHAPTER_PAGE_COUNT, StrId::STR_CHAPTER_TIME_LEFT, StrId::STR_BOOK_TIME_LEFT,
+                          StrId::STR_CLOCK, StrId::STR_HIDE},
+                         "statusBarInfo", StrId::STR_CUSTOMISE_STATUS_BAR));
   emit(SettingInfo::Toggle(StrId::STR_BOOK_PROGRESS_PERCENTAGE, &CrossPointSettings::statusBarBookProgressPercentage,
                            "statusBarBookProgressPercentage", StrId::STR_CUSTOMISE_STATUS_BAR));
-  emit(SettingInfo::Toggle(StrId::STR_CHAPTER_TIME_LEFT, &CrossPointSettings::statusBarTimeLeft, "statusBarTimeLeft",
-                           StrId::STR_CUSTOMISE_STATUS_BAR));
   emit(SettingInfo::Enum(StrId::STR_PROGRESS_BAR, &CrossPointSettings::statusBarProgressBar,
                          {StrId::STR_BOOK, StrId::STR_CHAPTER, StrId::STR_HIDE}, "statusBarProgressBar",
                          StrId::STR_CUSTOMISE_STATUS_BAR));
@@ -375,8 +367,6 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                          StrId::STR_CUSTOMISE_STATUS_BAR));
   // Clock entries (persistence + web settings; the device UI is
   // ClockSettingsActivity under System settings).
-  emit(SettingInfo::StaticEnum(StrId::STR_CLOCK, &CrossPointSettings::statusBarClock, STATUS_BAR_CLOCK_VALUES,
-                               "statusBarClock", StrId::STR_CUSTOMISE_STATUS_BAR));
   // LEGACY: retired quarter-hour UTC offset (biased by 48). Persisted so
   // timezones::activeIndex() can migrate it into clockTimezone.
   emit(SettingInfo::Value(StrId::STR_CLOCK, &CrossPointSettings::clockUtcOffsetQ, {0, 104, 1}, "clockUtcOffsetQ",
@@ -389,6 +379,9 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   // Web-hidden: a raw index is unusable there; the device has a picker.
   emit(SettingInfo::Value(StrId::STR_TIMEZONE, &CrossPointSettings::clockTimezone, {0, 255, 1}, "clockTimezone",
                           StrId::STR_CUSTOMISE_STATUS_BAR)
+           .withWebHidden());
+  emit(SettingInfo::Value(StrId::STR_TIMEZONE, &CrossPointSettings::clockDetectedTimezone, {0, 255, 1},
+                          "clockDetectedTimezone", StrId::STR_CUSTOMISE_STATUS_BAR)
            .withWebHidden());
   emit(SettingInfo::Enum(StrId::STR_CLOCK_DST, &CrossPointSettings::clockDst,
                          {StrId::STR_CLOCK_DST_AUTO, StrId::STR_STATE_ON, StrId::STR_STATE_OFF}, "clockDst",

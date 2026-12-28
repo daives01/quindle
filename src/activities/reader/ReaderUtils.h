@@ -13,6 +13,7 @@
 #include "HapticFeedback.h"
 #include "MappedInputManager.h"
 #include "activities/ActivityManager.h"
+#include "components/UITheme.h"
 
 namespace ReaderUtils {
 
@@ -160,6 +161,19 @@ inline HalDisplay::RefreshMode nextRefresh(int& pagesUntilFullRefresh) {
   const bool flashes = pagesUntilFullRefresh < 1 && display.isInverted();
   pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
   return flashes ? HalDisplay::FAST_REFRESH : HalDisplay::HALF_REFRESH;
+}
+
+// Tap on the status bar's bottom-left text. The target is taller than the text, which sits at the edge.
+inline bool isStatusInfoTap(const GfxRenderer& renderer, const MappedInputManager& input) {
+  if (!SETTINGS.touchReaderControls || !input.hasTouch()) return false;
+  int x = 0;
+  int y = 0;
+  if (!input.wasScreenTapped(x, y)) return false;
+  int top, right, bottom, left;
+  renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
+  constexpr int REACH = 24;
+  return x < renderer.getScreenWidth() / 3 &&
+         y >= renderer.getScreenHeight() - bottom - UITheme::getReaderStatusBarHeight() - REACH;
 }
 
 // Tap in the center third of the screen: the tap path into the reader menu on

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 
 // Curated IANA-style timezone list for the clock. Each entry carries the POSIX
 // TZ rule newlib applies in localtime_r(), so zones with daylight saving get
@@ -22,10 +23,21 @@ namespace timezones {
 const TimezoneInfo* table();
 size_t count();
 
-// SETTINGS.clockTimezone when valid; otherwise the legacy clockUtcOffsetQ
+// SETTINGS.clockTimezone when valid; otherwise the detected zone, then the legacy clockUtcOffsetQ
 // mapped to the first entry with the same standard offset, falling back to
-// UTC. 255 in the setting means "never chosen".
+// UTC. 255 in the setting means automatic.
 uint8_t activeIndex();
+
+// Choose a zone by hand, or AUTOMATIC. Saves and applies it.
+constexpr uint8_t AUTOMATIC = 255;
+void choose(uint8_t index);
+
+// Remember the zone an online service gave for this place, as "America/New_York".
+void detected(const char* ianaName);
+
+// Ask ipinfo.io for the zone of this internet connection. It sees the IP address, nothing else.
+// Needs Wi-Fi and blocks.
+void lookUp(const std::function<bool()>& cancelled);
 
 // Format an entry's standard offset as "UTC+HH:MM" / "UTC-H:MM" / "UTC".
 void formatOffset(uint8_t index, char* buf, size_t bufSize);

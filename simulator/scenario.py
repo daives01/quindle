@@ -61,6 +61,9 @@ def capture(case, program, output):
         refreshFrequency=5,  # Never schedule periodic page cleans.
     )
 
+    if case.name == "grid":  # The clock may tick between its two shots.
+        settings.update(statusBarInfo=0, clockShowHeader=0)
+
     def wait(pattern):
         script.append("0:WAIT:" + pattern)
 
@@ -96,16 +99,25 @@ def capture(case, program, output):
             for page in range(1, 4):
                 if page > 1:
                     script.append("0:UP" if case.orientation == 2 else "0:DOWN")
-                screen(f"Chapter {page}")
+                screen(f"Chapter [|] {page}")
                 wait("Rendered page")
                 shot(f"page-{page}")
+            if case.orientation == 0:
+                for info in ("chapter-time", "book-time", "clock", "blank", "page-again"):
+                    script.append("600:TAP:0.12,0.97")
+                    script.append("700:WAIT:Rendered page")
+                    shot(info)
+                script.append("600:TAP:0.85,0.9")
+                script.append("700:WAIT:Progress saved: spine=3")
+                script.append("900:TAP:0.12,0.5")
+                script.append("1000:WAIT:Progress saved: spine=2")
             script.append("0:TAP:0.5,0.5")
             screen("Select Chapter")
             shot("menu")
         if name == "clip":
             hold = "SWIPE:0.2,0.37,0.2,0.37,900"
             tap("Fuzz")
-            screen("Chapter 1")
+            screen("Chapter [|] 1")
             wait("Rendered page")
             script.append("300:" + hold)
             screen("Clip [|] Bookmark")
@@ -159,6 +171,10 @@ def capture(case, program, output):
     for path in shots:
         if not path.is_file():
             failures.append(f"missing {path.name}")
+    if name == "reader" and case.orientation == 0 and not failures:
+        pages = {path.stem: path.read_bytes() for path in shots}
+        if pages["page-again"] != pages["page-3"] or len(set(pages.values())) != len(pages) - 2:
+            failures.append("bottom-left taps did not cycle")
     if name == "grid" and not failures and shots[0].read_bytes() != shots[1].read_bytes():
         failures.append("covers changed after switching views")
     return shots, failures

@@ -239,6 +239,16 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     }
   }
 
+  // Files from before 0.2.6 hold every old default. Move those to the new ones, once.
+  if (doc["statusBarInfo"].isNull()) {
+    if (pageTurnGesture == SWIPE_ONLY) pageTurnGesture = TAP_AND_SWIPE;
+    if (previousPageGesture == SWIPE_ONLY) previousPageGesture = TAP_AND_SWIPE;
+    if (statusBarTitle == CHAPTER_TITLE) statusBarTitle = HIDE_TITLE;
+    statusBarBattery = 0;
+    clockShowInHeader = 1;
+    needsResave = true;
+  }
+
   if (doc["sleepTimeoutMinutes"].isNull() && !doc["sleepTimeout"].isNull()) {
     const uint8_t legacyValue =
         clamp(doc["sleepTimeout"] | (uint8_t)SLEEP_10_MIN, SLEEP_TIMEOUT_COUNT, (uint8_t)SLEEP_10_MIN);
@@ -341,13 +351,11 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
 
 CrossPointSettings::StatusBarSpec CrossPointSettings::statusBarSpec() const {
   StatusBarSpec spec;
-  spec.showChapterPageCount = statusBarChapterPageCount != 0;
+  spec.info = statusBarInfo;
   spec.showBookProgressPercent = statusBarBookProgressPercentage != 0;
-  spec.showTimeLeft = statusBarTimeLeft != 0;
   spec.titleMode = statusBarTitle;
   spec.showBattery = statusBarBattery != 0;
   spec.showBatteryPercent = hideBatteryPercentage == HIDE_NEVER;
-  spec.clockMode = statusBarClock;
   spec.clock12h = clockFormat == 1;
   spec.progressBarMode = statusBarProgressBar;
   spec.progressBarHeightPx =

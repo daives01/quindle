@@ -889,49 +889,11 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
   int leftClusterWidth = 0;
   int rightClusterWidth = 0;
 
-  if (sb.showBookProgressPercent || sb.showChapterPageCount) {
-    // Right aligned text for progress counter
-    char progressStr[32];
-
-    // Draw the estimate marker separately so it can use the next UI font size.
-    const bool showEstimate = pageCountEstimated && sb.showChapterPageCount;
-
-    if (sb.showBookProgressPercent && sb.showChapterPageCount) {
-      snprintf(progressStr, sizeof(progressStr), "%d/%d  %.0f%%", currentPage, pageCount, bookProgress);
-    } else if (sb.showBookProgressPercent) {
-      snprintf(progressStr, sizeof(progressStr), "%.0f%%", bookProgress);
-    } else {
-      snprintf(progressStr, sizeof(progressStr), "%d/%d", currentPage, pageCount);
-    }
-
-    int progressTextWidth = renderer.getTextWidth(SMALL_FONT_ID, progressStr);
-    const int estimateWidth = showEstimate ? renderer.getTextWidth(UI_10_FONT_ID, "~") : 0;
-    constexpr int estimateGap = 2;
-    const int estimateSpacing = showEstimate ? estimateGap : 0;
-    const int progressX = rightClusterX - estimateWidth - estimateSpacing - progressTextWidth;
-    if (showEstimate) {
-      const int estimateY = textY + (renderer.getLineHeight(SMALL_FONT_ID) - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
-      renderer.drawText(UI_10_FONT_ID, progressX, estimateY, "~");
-    }
-    renderer.drawText(SMALL_FONT_ID, progressX + estimateWidth + estimateSpacing, textY, progressStr);
-
-    rightClusterWidth += estimateWidth + estimateSpacing + progressTextWidth;
-  }
-
-  if (sb.showTimeLeft && minutesLeft > 0) {
-    char time[24];
-    if (minutesLeft < 60) {
-      snprintf(time, sizeof(time), "%d%s", minutesLeft, tr(STR_STATS_MIN));
-    } else {
-      snprintf(time, sizeof(time), "%d%s %d%s", minutesLeft / 60, tr(STR_STATS_HOUR), minutesLeft % 60,
-               tr(STR_STATS_MIN));
-    }
-    char text[48];
-    snprintf(text, sizeof(text), tr(STR_TIME_LEFT), time);
-    const int gap = rightClusterWidth > 0 ? 10 : 0;
-    const int width = renderer.getTextWidth(SMALL_FONT_ID, text);
-    renderer.drawText(SMALL_FONT_ID, rightClusterX - rightClusterWidth - gap - width, textY, text);
-    rightClusterWidth += gap + width;
+  if (sb.showBookProgressPercent) {
+    char percent[8];
+    snprintf(percent, sizeof(percent), "%.0f%%", bookProgress);
+    rightClusterWidth = renderer.getTextWidth(SMALL_FONT_ID, percent);
+    renderer.drawText(SMALL_FONT_ID, rightClusterX - rightClusterWidth, textY, percent);
   }
 
   // Draw Progress Bar
@@ -989,22 +951,37 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
     leftClusterWidth += batteryWidth;
   }
 
-  // Draw Clock (any board whose RTC probe succeeded)
-  if (sb.showsClock() && halClock.isAvailable()) {
-    char timeBuf[9];
-    if (halClock.formatTime(timeBuf, sizeof(timeBuf), sb.clock12h)) {
-      int clockTextWidth = renderer.getTextWidth(SMALL_FONT_ID, timeBuf);
-      int clockX = 0;
-      // Position to the left or right of the progress text (with a small gap)
-      if (sb.clockMode == CrossPointSettings::STATUS_BAR_CLOCK_LEFT) {
-        clockX = leftClusterX + leftClusterWidth + (leftClusterWidth > 0 ? 10 : 0);
-        leftClusterWidth += clockTextWidth + 10;
-      } else if (sb.clockMode == CrossPointSettings::STATUS_BAR_CLOCK_RIGHT) {
-        clockX = rightClusterX - rightClusterWidth - (rightClusterWidth > 0 ? 10 : 0) - clockTextWidth;
-        rightClusterWidth += clockTextWidth + 10;
-      }
-      renderer.drawText(SMALL_FONT_ID, clockX, textY, timeBuf);
+  char info[64] = "";
+  bool estimated = false;
+  const bool isTime = sb.info == CrossPointSettings::INFO_CHAPTER_TIME || sb.info == CrossPointSettings::INFO_BOOK_TIME;
+  if (sb.info == CrossPointSettings::INFO_PAGE || (isTime && minutesLeft < 0)) {
+    estimated = pageCountEstimated;
+    snprintf(info, sizeof(info), tr(STR_PAGE_OF), currentPage, pageCount);
+  } else if (isTime && minutesLeft == 0) {
+    snprintf(info, sizeof(info), "%s", tr(STR_LEARNING_PACE));
+  } else if (isTime) {
+    char time[24];
+    if (minutesLeft < 60) {
+      snprintf(time, sizeof(time), "%d%s", minutesLeft, tr(STR_STATS_MIN));
+    } else {
+      snprintf(time, sizeof(time), "%d%s %d%s", minutesLeft / 60, tr(STR_STATS_HOUR), minutesLeft % 60,
+               tr(STR_STATS_MIN));
     }
+    snprintf(info, sizeof(info),
+             sb.info == CrossPointSettings::INFO_BOOK_TIME ? tr(STR_LEFT_IN_BOOK) : tr(STR_LEFT_IN_CHAPTER), time);
+  } else if (sb.info == CrossPointSettings::INFO_CLOCK) {
+    halClock.formatTime(info, sizeof(info), sb.clock12h);
+  }
+  if (info[0] != '\0') {
+    if (leftClusterWidth > 0) leftClusterWidth += 10;
+    if (estimated) {
+      // The next UI font size makes the mark legible.
+      const int estimateY = textY + (renderer.getLineHeight(SMALL_FONT_ID) - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+      renderer.drawText(UI_10_FONT_ID, leftClusterX + leftClusterWidth, estimateY, "~");
+      leftClusterWidth += renderer.getTextWidth(UI_10_FONT_ID, "~") + 2;
+    }
+    renderer.drawText(SMALL_FONT_ID, leftClusterX + leftClusterWidth, textY, info);
+    leftClusterWidth += renderer.getTextWidth(SMALL_FONT_ID, info);
   }
 
   // Draw Bookmark

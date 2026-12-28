@@ -8,6 +8,7 @@
 #include <TrustedTime.h>
 #include <WiFi.h>
 #include <esp_mac.h>
+#include <esp_sleep.h>
 
 #include <algorithm>
 
@@ -19,6 +20,9 @@
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
 #include "fontIds.h"
+#include "sync/ReadingSessionLog.h"
+#include "util/Timezones.h"
+#include "weather/Weather.h"
 
 namespace fui = freeink::ui;
 
@@ -560,13 +564,30 @@ void WifiSelectionActivity::checkConnectionStatus() {
     LOG_DBG("WIFI", "Connected on channel %d, RSSI %d dBm", hint.channel, WiFi.RSSI());
 #endif
 
-    // Sync RTC from NTP on the first successful WiFi connection only. The DS3231
-    // drifts ~2 ppm so one sync is enough; users can force a re-sync from
-    // Settings > System > Clock > Sync clock now.
-    if (halClock.isAvailable() && !SETTINGS.clockHasBeenSynced) {
-      if (halClock.syncFromNTP()) {
-        SETTINGS.clockHasBeenSynced = 1;
-        SETTINGS.saveToFile();
+    // Set the clock at most once a day. Until the first success, every connection tries.
+    if (halClock.isAvailable()) {
+      RTC_DATA_ATTR static time_t lastSync = 0;
+      time_t now = 0;
+      const bool known = halClock.utcNow(now);
+      const bool due = !SETTINGS.clockHasBeenSynced || !known || now < lastSync || now - lastSync >= 24 * 60 * 60;
+      if (due) {
+        const bool synced = halClock.syncFromNTP();
+        if (synced && !SETTINGS.clockHasBeenSynced) {
+          SETTINGS.clockHasBeenSynced = 1;
+          SETTINGS.saveToFile();
+        }
+        halClock.utcNow(lastSync);
+      }
+      // The weather town's forecast brings its zone. Without a town, the connection tells it.
+      const bool automatic = SETTINGS.clockTimezone >= timezones::count();
+      const bool unknown = SETTINGS.clockDetectedTimezone >= timezones::count();
+      if (automatic && (due || unknown)) {
+        const auto tooLong = [start = millis()] { return millis() - start > 8000; };
+        if (!weather::load().place.isSet()) {
+          timezones::lookUp(tooLong);
+        } else if (unknown) {
+          weather::refresh(readingSessionLog::clockNow(), tooLong);
+        }
       }
     }
 

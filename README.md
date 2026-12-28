@@ -19,7 +19,8 @@ Quindle is a personal fork of [CrossPoint Reader](https://github.com/crosspoint-
 
 - **Home:** shows the current book and recent books with their covers.
 - **Library:** can be shown as a list or a grid of covers, and sorted by series.
-- **Reading:** search inside a book, see the time left in the chapter, and go back after a jump.
+- **Reading:** search inside a book, tap the bottom left for the page, time left or clock, and go back after a jump.
+- **Clock:** sets its time and zone over Wi-Fi. The zone comes from the weather town or, without one, from [ipinfo.io](https://ipinfo.io), which sees your IP address.
 - **Libby:** borrowed ebooks download straight to the reader. You need a library card and a [ByteBooks ID](https://dtsbytebooks.com/register), which replaced the Adobe ID. Your holds are listed too.
 - **News:** saves articles from RSS and Atom feeds to read offline.
 - **Stats:** reading time, streak and time left in the current book.

@@ -91,7 +91,9 @@ void ClockSettingsActivity::buildScreen(UiScreen& screen) {
 
   // Every value is a flash/translation string or the member time buffer, so
   // the render pass allocates nothing.
-  rowItems_[ITEM_TIMEZONE].value = timezones::table()[timezones::activeIndex()].name;
+  rowItems_[ITEM_TIMEZONE].value = SETTINGS.clockTimezone < timezones::count()
+                                       ? timezones::table()[SETTINGS.clockTimezone].name
+                                       : tr(STR_CLOCK_DST_AUTO);
   const uint8_t dst = SETTINGS.clockDst < CrossPointSettings::CLOCK_DST_MODE_COUNT ? SETTINGS.clockDst : uint8_t{0};
   rowItems_[ITEM_DST].value = I18N.get(dstNames[dst]);
   rowItems_[ITEM_FORMAT].value = SETTINGS.clockFormat == 1 ? tr(STR_CLOCK_FORMAT_12H) : tr(STR_CLOCK_FORMAT_24H);

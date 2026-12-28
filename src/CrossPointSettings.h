@@ -62,11 +62,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     XTC_STATUS_BAR_MODE_COUNT
   };
 
-  enum STATUS_BAR_CLOCK_MODE {
-    STATUS_BAR_CLOCK_HIDE = 0,
-    STATUS_BAR_CLOCK_RIGHT = 1,
-    STATUS_BAR_CLOCK_LEFT = 2,
-    STATUS_BAR_CLOCK_MODE_COUNT
+  // What the bottom left of a page shows. A tap there moves to the next.
+  enum STATUS_BAR_INFO {
+    INFO_PAGE = 0,
+    INFO_CHAPTER_TIME = 1,
+    INFO_BOOK_TIME = 2,
+    INFO_CLOCK = 3,
+    INFO_NONE = 4,
+    STATUS_BAR_INFO_COUNT
   };
 
   // Auto follows the timezone's baked DST rule; On/Off override it — the
@@ -271,16 +274,13 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Fetch News and the Libby lists each morning while asleep.
   uint8_t overnightRefresh = 0;
   // Status bar settings
-  uint8_t statusBarChapterPageCount = 1;
+  uint8_t statusBarInfo = INFO_PAGE;
   uint8_t statusBarBookProgressPercentage = 1;
-  uint8_t statusBarTimeLeft = 1;  // in the chapter
   uint8_t statusBarProgressBar = HIDE_PROGRESS;
   uint8_t statusBarProgressBarThickness = PROGRESS_BAR_NORMAL;
-  uint8_t statusBarTitle = CHAPTER_TITLE;
-  uint8_t statusBarBattery = 1;
+  uint8_t statusBarTitle = HIDE_TITLE;
+  uint8_t statusBarBattery = 0;
   uint8_t xtcStatusBarMode = XTC_STATUS_BAR_HIDE;
-  // Clock display in status bar (any board whose RTC probe succeeds)
-  uint8_t statusBarClock = STATUS_BAR_CLOCK_HIDE;
   // LEGACY, kept for migration only: quarter-hour UTC offset biased by 48
   // (48 = UTC+0). Superseded by clockTimezone; read once by
   // timezones::activeIndex() when clockTimezone is unset.
@@ -288,13 +288,15 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Clock display format: 0 = 24-hour, 1 = 12-hour
   uint8_t clockFormat = 0;
   // Index into the timezone table (src/util/Timezones.cpp, append-only).
-  // 255 = never chosen; falls back to the legacy UTC offset, then UTC.
+  // 255 = automatic: the detected zone, then the legacy UTC offset, then UTC.
   uint8_t clockTimezone = 255;
+  // The zone of the weather town or the internet connection. 255 = not known.
+  uint8_t clockDetectedTimezone = 255;
   // CLOCK_DST_MODE: follow the zone's DST rule, or force it on/off.
   uint8_t clockDst = CLOCK_DST_AUTO;
   // Show the clock opposite the battery in every header band that draws one.
-  uint8_t clockShowInHeader = 0;
-  // Set once an NTP sync succeeds. Used to skip re-syncing on every WiFi connect.
+  uint8_t clockShowInHeader = 1;
+  // Set once an NTP sync succeeds. From then on the clock syncs at most once a day.
   // Resetting to 0 (e.g. via the web UI) forces a re-sync on next WiFi connect.
   uint8_t clockHasBeenSynced = 0;
   // Text rendering settings
@@ -425,8 +427,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Master reader-touch toggle on boards with a touch controller.
   uint8_t touchReaderControls = TOUCH_READER_ON;
   // Which gestures turn the page in each direction (PAGE_TURN_GESTURE).
-  uint8_t pageTurnGesture = SWIPE_ONLY;
-  uint8_t previousPageGesture = SWIPE_ONLY;
+  uint8_t pageTurnGesture = TAP_AND_SWIPE;
+  uint8_t previousPageGesture = TAP_AND_SWIPE;
   // Reader menu open gesture (SHOW_READER_MENU: off / center tap / bottom-edge
   // up-swipe). Only surfaced on home-key boards, where Home is the capacitive
   // key and the bottom edge is free; elsewhere it stays at the Tap default.
@@ -505,13 +507,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // refresh. Locking here would instead put a mutex on the render path and
   // stall it behind the SD write inside saveToFile(). Don't add one back.
   struct StatusBarSpec {
-    bool showChapterPageCount = false;
+    uint8_t info = INFO_PAGE;  // STATUS_BAR_INFO
     bool showBookProgressPercent = false;
-    bool showTimeLeft = false;
     uint8_t titleMode = HIDE_TITLE;  // STATUS_BAR_TITLE
     bool showBattery = false;
     bool showBatteryPercent = false;
-    uint8_t clockMode = STATUS_BAR_CLOCK_HIDE;  // STATUS_BAR_CLOCK_MODE
     bool clock12h = false;
     uint8_t progressBarMode = HIDE_PROGRESS;  // STATUS_BAR_PROGRESS_BAR
     uint8_t progressBarHeightPx = 0;          // (thickness+1)*2; 0 when the bar is hidden
@@ -519,13 +519,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
 
     bool showsProgressBar() const { return progressBarMode != HIDE_PROGRESS; }
     bool showsTitle() const { return titleMode != HIDE_TITLE; }
-    bool showsClock() const { return clockMode != STATUS_BAR_CLOCK_HIDE; }
-    // Visibility of the text lane. Clock hardware presence is the caller's
-    // concern: pass halClock.isAvailable(), or true for layout reservation.
-    bool textLaneVisible(bool clockAvailable) const {
-      return showChapterPageCount || showBookProgressPercent || showTimeLeft || showsTitle() || showBattery ||
-             (showsClock() && clockAvailable);
-    }
+    // Always kept, so that a tap to INFO_NONE and back does not lay the book out again.
+    bool textLaneVisible(bool) const { return true; }
   };
   StatusBarSpec statusBarSpec() const;
 

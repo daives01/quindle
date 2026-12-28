@@ -12,6 +12,7 @@
 
 #include "network/HttpDownloader.h"
 #include "news/FeedParser.h"
+#include "util/Timezones.h"
 
 namespace weather {
 namespace {
@@ -129,6 +130,7 @@ bool refresh(const int64_t now, const std::function<bool()>& cancelled) {
            forecast.place.latitude, forecast.place.longitude, forecast.place.fahrenheit ? "fahrenheit" : "celsius");
   JsonDocument doc;
   if (!fetchJson(url, doc, cancelled)) return false;
+  timezones::detected(doc["timezone"] | "");
   const JsonObjectConst daily = doc["daily"];
   const JsonArrayConst dates = daily["time"];
   forecast.days.clear();

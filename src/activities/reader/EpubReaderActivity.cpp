@@ -7,6 +7,7 @@
 #include <FontCacheManager.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalClock.h>
 #include <HalDisplay.h>
 #include <HalFrontlight.h>
 #include <HalGPIO.h>
@@ -1106,6 +1107,15 @@ void EpubReaderActivity::loop() {
         return;
       }
     }
+  }
+
+  if (!atEndOfBook && ReaderUtils::isStatusInfoTap(renderer, mappedInput)) {
+    SETTINGS.statusBarInfo = (SETTINGS.statusBarInfo + 1) % CrossPointSettings::STATUS_BAR_INFO_COUNT;
+    if (SETTINGS.statusBarInfo == CrossPointSettings::INFO_CLOCK && !halClock.isAvailable()) ++SETTINGS.statusBarInfo;
+    SETTINGS.saveToFile();
+    haptic_feedback::touchAction();
+    requestUpdate();
+    return;
   }
 
   const bool touchMenu = ReaderUtils::isTouchMenuGesture(renderer, mappedInput);
@@ -3079,7 +3089,7 @@ void EpubReaderActivity::renderStatusBar() const {
   int textYOffset = 0;
   const auto sb = SETTINGS.statusBarSpec();
 
-  const auto note = linkNoteTitle.draw(sb.showsTitle(), bleturner::linkNote());
+  const auto note = linkNoteTitle.draw(true, bleturner::linkNote());
   if (note == bleturner::LinkNote::Connected) {
     const auto peer = bleturner::linked();
     char connected[64];
@@ -3102,9 +3112,12 @@ void EpubReaderActivity::renderStatusBar() const {
   }
 
   int minutesLeft = 0;
-  if (sb.showTimeLeft && section) {
-    const int chapterEnd = static_cast<int>(epub->calculateProgress(currentSpineIndex, 1.0f) * 10000.0f);
-    minutesLeft = pace.minutesFor(chapterEnd - getProgressBasisPoints());
+  if (section) {
+    const int end = sb.info == CrossPointSettings::INFO_BOOK_TIME
+                        ? 10000
+                        : static_cast<int>(epub->calculateProgress(currentSpineIndex, 1.0f) * 10000.0f);
+    // At least 1, so that 0 minutes only ever means the pace is not known yet.
+    minutesLeft = pace.minutesFor(std::max(1, end - getProgressBasisPoints()));
   }
 
   GUI.drawStatusBar(renderer, bookProgress, currentPage, pageCount, title, 0, textYOffset, true, currentPageBookmarked,

@@ -92,7 +92,7 @@ def settings(rng, font):
         "pageTurnGesture": choice(0, 1, 2, 3),
         "previousPageGesture": choice(0, 1, 2, 3),
         "longPressButtonBehavior": rng.randrange(3),
-        "statusBarChapterPageCount": rng.randrange(2),
+        "statusBarInfo": rng.randrange(5),
         "statusBarBookProgressPercentage": rng.randrange(2),
         "statusBarProgressBar": rng.randrange(3),
         "statusBarTitle": rng.randrange(3),
