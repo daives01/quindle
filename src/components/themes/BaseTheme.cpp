@@ -18,6 +18,7 @@
 #include "RecentBooksStore.h"
 #include "clippings/SelectionGeometry.h"
 #include "components/HeaderBackTapTarget.h"
+#include "components/NavBar.h"
 #include "components/UIScale.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
@@ -400,6 +401,17 @@ void BaseTheme::applyHeaderStatus(const GfxRenderer& renderer, freeink::ui::Head
   if (SETTINGS.clockShowInHeader && halClock.isAvailable() &&
       halClock.formatTime(clockText, sizeof(clockText), SETTINGS.clockFormat == 1)) {
     status.clockText = clockText;
+  }
+
+  // The menu button has the right corner, so the clock and battery share the left one.
+  if (navbar::height() > 0) {
+    status.batteryLeft = true;
+    if (status.clockText) {
+      static char bothText[24];
+      snprintf(bothText, sizeof(bothText), "%s   %s", clockText, status.battery.label ? status.battery.label : "");
+      status.battery.label = bothText;
+      status.clockText = nullptr;
+    }
   }
 }
 

@@ -8,14 +8,12 @@
 #include <cstdio>
 #include <utility>
 
+#include "HomeMenuButton.h"
 #include "MappedInputManager.h"
 #include "NavBar.h"
 #include "UITheme.h"
 #include "activities/ActivityManager.h"
 #include "icons/book.h"
-#include "icons/folder.h"
-#include "icons/menu.h"
-#include "icons/settings2.h"
 #include "util/BookProgress.h"
 
 namespace fui = freeink::ui;
@@ -24,8 +22,6 @@ constexpr fui::ActionId SELECT = 1;
 constexpr int16_t COVER_CELL_INSET = 6;
 constexpr int16_t HEADER_HEIGHT = 64;
 constexpr int16_t ICON_SIZE = 32;
-constexpr int16_t MENU_WIDTH = 270;
-constexpr int16_t MENU_ROW_HEIGHT = 76;
 // Use the last slot heights until the first layout of this visit.
 std::array<int, 2> rememberedThumbHeights{};
 }  // namespace
@@ -33,9 +29,8 @@ std::array<int, 2> rememberedThumbHeights{};
 CoverGridHomeUi::CoverGridHomeUi(GfxRenderer& renderer)
     : UiAppHost(renderer), coverCache(renderer), renderer(renderer) {}
 
-void CoverGridHomeUi::begin(const std::vector<RecentBook>& recent, const bool opds, bool continuing) {
+void CoverGridHomeUi::begin(const std::vector<RecentBook>& recent, bool continuing) {
   books = &recent;
-  showOpds = opds;
   hasContinueReading = continuing;
   if (!recent.empty()) coverCache.begin();
   resetUi();
@@ -86,13 +81,10 @@ void CoverGridHomeUi::onAction(const fui::ActionEvent& event, void* user) {
 int CoverGridHomeUi::selectedAction(const MappedInputManager& input) {
   pending = NO_ACTION;
   const auto touch = routeTouch(input);
-  if (!touch.snap.touchReleased) return NO_ACTION;
-  return pending == NO_ACTION && menuRow >= 0 ? DISMISS_MENU : pending;
+  return touch.snap.touchReleased ? pending : NO_ACTION;
 }
 
 void CoverGridHomeUi::screenFn(UiScreen& screen, void* user) { static_cast<CoverGridHomeUi*>(user)->draw(screen); }
-
-fui::ActionId CoverGridHomeUi::selectAction() const { return menuRow >= 0 ? fui::NO_ACTION : SELECT; }
 
 void CoverGridHomeUi::draw(UiScreen& screen) {
   coverCache.prepare();
@@ -132,76 +124,21 @@ void CoverGridHomeUi::draw(UiScreen& screen) {
   }
   drawHeaderBand();
   drawMenuButton(screen);
-  if (menuRow >= 0) drawMenu(screen);
-}
-
-fui::Rect CoverGridHomeUi::menuButtonRect() const {
-  const Rect content = UITheme::getInstance().getContentArea(renderer);
-  return fui::Rect{static_cast<int16_t>(content.x + content.width - HEADER_HEIGHT), static_cast<int16_t>(content.y),
-                   HEADER_HEIGHT, HEADER_HEIGHT};
-}
-
-bool CoverGridHomeUi::isMenuButton(const int x, const int y) const {
-  const fui::Rect rect = menuButtonRect();
-  return x >= rect.x && y < rect.bottom();
 }
 
 void CoverGridHomeUi::drawHeaderBand() {
-  // The same corner as on every other screen; the menu icon sits below the battery.
+  // The same corner as on every other screen.
   const ThemeMetrics& metrics = UITheme::getInstance().getMetrics();
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.batteryBarHeight}, nullptr);
 }
 
 void CoverGridHomeUi::drawMenuButton(UiScreen& screen) {
-  const fui::Rect rect = menuButtonRect();
-  const auto value = static_cast<int16_t>(books->size() + TAB_COUNT);
-  if (menuRow < 0) screen.frame().hit(rect, SELECT, value, fui::InputTouch);
-  // Low in its touch area, with its right edge under the battery's.
-  const int16_t iconX = rect.right() - ICON_SIZE - 11;
-  renderer.drawIcon(MenuIcon, iconX, rect.bottom() - ICON_SIZE - 5, ICON_SIZE);
-  if (selected == value) {
-    screen.target().fill(fui::Rect{iconX, static_cast<int16_t>(rect.bottom() - 6), ICON_SIZE, 2},
+  homemenu::draw(renderer);
+  if (selected == static_cast<int>(books->size()) + TAB_COUNT) {
+    screen.target().fill(fui::Rect{static_cast<int16_t>(homemenu::centerX(renderer) - ICON_SIZE / 2),
+                                   static_cast<int16_t>(homemenu::centerY() + ICON_SIZE / 2), ICON_SIZE, 2},
                          fui::Paint::solid(fui::Color::Black));
   }
-}
-
-void CoverGridHomeUi::drawMenu(UiScreen& screen) {
-  struct Row {
-    const uint8_t* icon;
-    const char* label;
-  };
-  std::array<Row, MAX_MENU_ROWS> rows;
-  int count = 0;
-  // Same order as HomeActivity::menuRowItem().
-  rows[count++] = {FolderIcon, tr(STR_BROWSE_FILES)};
-  if (showOpds) rows[count++] = {BookIcon, tr(STR_OPDS_BROWSER)};
-  rows[count++] = {Settings2Icon, tr(STR_SETTINGS_TITLE)};
-
-  constexpr uint8_t RADIUS = 12;
-  constexpr int16_t PADDING = 18;
-  auto& target = screen.target();
-  const auto ink = fui::Paint::solid(fui::Color::Black);
-  const fui::Rect button = menuButtonRect();
-  const fui::Rect panel{static_cast<int16_t>(button.right() - MENU_WIDTH - 15), button.bottom(), MENU_WIDTH,
-                        static_cast<int16_t>(count * MENU_ROW_HEIGHT)};
-  target.fill(panel.inset(fui::Insets{-4, -4, -4, -4}), fui::Paint::solid(fui::Color::White), RADIUS + 4);
-  auto text = screen.theme().bodyText;
-  text.maxLines = 1;
-  const int16_t lineHeight = target.lineHeight(text.font);
-  for (int i = 0; i < count; ++i) {
-    const fui::Rect row{panel.x, static_cast<int16_t>(panel.y + i * MENU_ROW_HEIGHT), panel.width, MENU_ROW_HEIGHT};
-    if (i == menuRow && menuCursor) {
-      target.fill(row.inset(fui::Insets{4, 4, 4, 4}), fui::Paint::dither(fui::Color::LightGray), RADIUS - 4);
-    }
-    if (i > 0) target.fill(fui::Rect{row.x, row.y, row.width, 1}, ink);
-    renderer.drawIcon(rows[i].icon, row.x + PADDING, row.y + (row.height - ICON_SIZE) / 2, ICON_SIZE);
-    const auto textX = static_cast<int16_t>(row.x + PADDING + ICON_SIZE + screen.theme().spaceLg);
-    target.text(fui::Rect{textX, static_cast<int16_t>(row.y + (row.height - lineHeight) / 2),
-                          static_cast<int16_t>(row.right() - PADDING - textX), lineHeight},
-                rows[i].label, text);
-    screen.frame().hit(row, SELECT, static_cast<int16_t>(MENU_ROW_BASE + i), fui::InputTouch);
-  }
-  target.stroke(panel, ink, 2, RADIUS);
 }
 
 void CoverGridHomeUi::drawEmpty(UiScreen& screen) {
@@ -223,9 +160,9 @@ void CoverGridHomeUi::drawCurrent(UiScreen& screen, fui::Rect rect) {
   auto& target = screen.target();
   const auto& book = books->front();
   const auto ink = fui::Paint::solid(fui::Color::Black);
-  screen.frame().hit(rect, selectAction(), 0, fui::InputTouch);
   const fui::Rect cover{rect.x, rect.y, static_cast<int16_t>(rect.height * 2 / 3), rect.height};
   paintFramedCover(target, cover, 0);
+  screen.frame().hit(cover, SELECT, 0, fui::InputTouch);
 
   auto title = theme.titleText;
   title.bold = true;
@@ -258,6 +195,8 @@ void CoverGridHomeUi::drawCurrent(UiScreen& screen, fui::Rect rect) {
       static_cast<int16_t>(fui::measureWrappedText(target, book.title.c_str(), title, width).height);
   const int blockHeight = titleHeight + theme.spaceMd + authorHeight + theme.spaceLg + progressHeight + buttonHeight;
   auto y = static_cast<int16_t>(rect.y + std::max(0, (rect.height - blockHeight) / 2));
+  // Not the empty space above and below: a tap that misses the menu button lands there.
+  screen.frame().hit(fui::Rect{x, y, width, static_cast<int16_t>(blockHeight)}, SELECT, 0, fui::InputTouch);
   target.text(fui::Rect{x, y, width, titleHeight}, book.title.c_str(), title);
   y += titleHeight + theme.spaceMd;
   if (authorHeight > 0) target.text(fui::Rect{x, y, width, authorHeight}, book.author.c_str(), author);
@@ -294,7 +233,7 @@ void CoverGridHomeUi::drawRecents(UiScreen& screen, fui::Rect rect, const int co
   grid.count = static_cast<uint16_t>(books->size() - 1);
   grid.columns = GRID_COLUMNS;
   grid.columnLayout = fui::CoverGridColumnLayout::SpaceBetween;
-  grid.action = selectAction();
+  grid.action = SELECT;
   grid.inputMask = fui::InputTouch;
   grid.selectedIndex = selected > 0 && selected < static_cast<int>(books->size()) ? selected - 1 : -1;
   grid.selectionIndicator = fui::CoverGridSelectionIndicator::CoverFrame;

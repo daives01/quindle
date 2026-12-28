@@ -15,26 +15,17 @@ class CoverGridHomeUi final : public UiAppHost {
   static constexpr int THUMB_HEIGHT = 400;
   static constexpr int GRID_COLUMNS = 3;
   static constexpr int MAX_BOOKS = 1 + GRID_COLUMNS;
-  static constexpr int MAX_MENU_ROWS = 3;
   // The tabs the button cursor visits: all but Home.
   static constexpr int TAB_COUNT = HAS_APPS ? 3 : 2;
   static_assert(MAX_BOOKS <= HomeCoverCache::MAX_COVERS);
-  // selectedAction() results from this value up are menu rows. Below it they are books, tabs, then the menu button.
-  static constexpr int MENU_ROW_BASE = 100;
   static constexpr int NO_ACTION = -1;
-  static constexpr int DISMISS_MENU = -2;
 
   explicit CoverGridHomeUi(GfxRenderer& renderer);
-  void begin(const std::vector<RecentBook>& books, bool showOpds, bool hasContinueReading);
+  void begin(const std::vector<RecentBook>& books, bool hasContinueReading);
   void refreshCoverPaths();
   void refreshCoverPath(size_t index);
   void setSelection(int selection) { selected = selection; }
-  // The highlighted menu row, or -1 while the menu is closed.
-  void setMenuRow(int row, bool showCursor) {
-    menuRow = row;
-    menuCursor = showCursor;
-  }
-  bool isMenuButton(int x, int y) const;
+  // The tapped book, or NO_ACTION.
   int selectedAction(const MappedInputManager& input);
   // Exact generation height of a book's slot, recorded during draw.
   // Thumbs must be generated at the drawn size: rescaling a dithered 1-bit
@@ -53,10 +44,6 @@ class CoverGridHomeUi final : public UiAppHost {
   void drawRecents(UiScreen& screen, freeink::ui::Rect rect, int coverHeight);
   void drawTabs(int top);
   void drawMenuButton(UiScreen& screen);
-  void drawMenu(UiScreen& screen);
-  freeink::ui::Rect menuButtonRect() const;
-  // Nothing under the open menu takes taps.
-  freeink::ui::ActionId selectAction() const;
   bool paintFramedCover(freeink::ui::DrawTarget& target, freeink::ui::Rect rect, size_t index);
   void noteThumbHeights(int currentHeight, int recentHeight);
 
@@ -70,9 +57,6 @@ class CoverGridHomeUi final : public UiAppHost {
   int selected = 0;
   int pending = -1;
   int progress = -1;
-  int menuRow = -1;
-  bool menuCursor = false;
-  bool showOpds = false;  // the menu row between Browse Files and Settings
   bool hasContinueReading = false;
   char progressText[12]{};
   // Component styles and interaction tables stay off the render task's stack.

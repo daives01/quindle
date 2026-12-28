@@ -21,7 +21,7 @@ else:
 
 
 GAMES = {"Chess": "Mate in 1", "Minesweeper": "Easy", "Nonograms": "Pictures", "Sudoku": "Easy"}
-NAMES = ("home", "list", "grid", "apps", *map(str.lower, GAMES), "settings", "reader", "clip", "sleep", "resume")
+NAMES = ("home", "list", "grid", "apps", *map(str.lower, GAMES), "settings", "menu", "reader", "clip", "sleep", "resume")
 ORIENTATIONS = ("portrait", "cw", "inverted", "ccw")
 
 
@@ -87,9 +87,9 @@ def capture(case, program, output):
         if name == "grid":
             screen("Author [|] Home")  # Covers replace the titles.
             shot("grid")
-            script.append("0:TAP:0.83,0.077")  # Unlabelled view switch.
+            script.append("0:TAP:0.66,0.054")  # Unlabelled view switch.
             screen("Recent.*Fuzz.*Nobody")
-            script.append("0:TAP:0.83,0.077")
+            script.append("0:TAP:0.66,0.054")
             screen("Author [|] Home")
             shot("grid-again")
         else:
@@ -145,6 +145,22 @@ def capture(case, program, output):
         screen("Settings")
         tap("Settings")
         screen("Display")
+    elif name == "menu":
+        script.append("0:TAP:0.8,0.14")  # Above the book's title: does nothing.
+        for tab, text in (("Home", "Open"), ("Library", "Author"), ("Apps", "Games"), ("Transfer", "Hotspot")):
+            if tab != "Home":
+                tap(tab)
+                script.append(f"100:WAIT:SCREEN:.*{text}")
+            script.append("500:TAP:0.86,0.105")  # The far corner of the touch target.
+            script.append("600:WAIT:SCREEN:.*Files.*Settings")
+            shot(tab.lower())
+            if tab != "Transfer":
+                script.append("300:TAP:0.3,0.7")  # Outside the menu: closes it.
+                script.append(f"400:WAIT:SCREEN:.*{text}")
+                script.append("300:WAIT:.")
+        tap("Settings")
+        script.append("100:WAIT:SCREEN:.*Display")
+        shot("settings")
     if name in ("sleep", "resume"):
         script.append("0:SLEEP")
         screen("Going to sleep")

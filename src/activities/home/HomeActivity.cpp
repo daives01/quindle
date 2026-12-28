@@ -17,6 +17,7 @@
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "HapticFeedback.h"
+#include "HomeMenuActivity.h"
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
@@ -98,7 +99,7 @@ void HomeActivity::fillCoverGridFromLibrary() {
 
 void HomeActivity::makeNextCover() {
   constexpr unsigned long REFRESH_GAP_MS = 50, SPARE_GAP_MS = 1500;
-  if (menuRow >= 0 || coverTask.running()) return;
+  if (coverTask.running()) return;
   RenderLock lock(*this);
   if (!firstRenderDone) return;
   const int count = static_cast<int>(recentBooks.size());
@@ -159,14 +160,13 @@ void HomeActivity::onEnter() {
   hasContinueReading = !recentBooks.empty();
   if (coverGridUi) {
     fillCoverGridFromLibrary();
-    coverGridUi->begin(recentBooks, slotItem() == HomeMenuItem::OPDS_BROWSER, hasContinueReading);
+    coverGridUi->begin(recentBooks, hasContinueReading);
   } else if (hasContinueReading &&
              (SETTINGS.uiTheme == CrossPointSettings::LYRA || SETTINGS.uiTheme == CrossPointSettings::COVER_GRID)) {
     continueReadingProgress = loadBookProgress(recentBooks.front().path);
   }
 
   const auto base = static_cast<int>(recentBooks.size());
-  menuRow = -1;
   if (initialMenuItem == HomeMenuItem::NONE) {
     selectorIndex = 0;
   } else if (coverGridUi) {
@@ -236,13 +236,10 @@ int HomeActivity::coverSelectionFor(const HomeMenuItem item) const {
   return base + COVER_TAB_COUNT;
 }
 
-void HomeActivity::setMenuRow(const int row, const bool fromButton) {
-  {
-    RenderLock lock(*this);
-    menuRow = row;
-    menuCursor = fromButton;
-  }
-  requestUpdate();
+void HomeActivity::openMenu() {
+  auto menu = makeUniqueNoThrow<HomeMenuActivity>(renderer, mappedInput, /*showCursor=*/true);
+  if (!menu) return LOG_ERR("HOME", "OOM: menu");
+  activityManager.pushActivity(std::move(menu));
 }
 
 void HomeActivity::openItem(const HomeMenuItem item) {
@@ -273,48 +270,28 @@ void HomeActivity::openItem(const HomeMenuItem item) {
 void HomeActivity::loopCoverHome() {
   const int bookCount = static_cast<int>(recentBooks.size());
   const int menuButton = bookCount + COVER_TAB_COUNT;
-  const auto activate = [this, bookCount, menuButton](const int index, const bool fromButton) {
+  const auto activate = [this, bookCount, menuButton](const int index) {
     if (index < bookCount) {
       onRecentBookSelected(recentBooks[index].path);
     } else if (index < menuButton) {
       openItem(coverTabItem(index - bookCount));
     } else {
-      setMenuRow(0, fromButton);
+      openMenu();
     }
   };
 
   const int touched = coverGridUi->selectedAction(mappedInput);
-  if (menuRow >= 0) {
-    if (touched >= CoverGridHomeUi::MENU_ROW_BASE) {
-      const int row = touched - CoverGridHomeUi::MENU_ROW_BASE;
-      if (row < menuRowCount()) openItem(menuRowItem(row));
-      return;
-    }
-    if (touched == CoverGridHomeUi::DISMISS_MENU || mappedInput.wasReleased(MappedInputManager::Button::Back) ||
-        mappedInput.wasSwipe() != MappedInputManager::SwipeDir::None) {
-      setMenuRow(-1);
-      return;
-    }
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      openItem(menuRowItem(menuRow));
-      return;
-    }
-    buttonNavigator.onNext([this] { setMenuRow(ButtonNavigator::nextIndex(menuRow, menuRowCount()), true); });
-    buttonNavigator.onPrevious([this] { setMenuRow(ButtonNavigator::previousIndex(menuRow, menuRowCount()), true); });
-    return;
-  }
-
   // Back is otherwise unused here: reopen the most recently read book.
   if (mappedInput.wasReleased(MappedInputManager::Button::Back) && hasContinueReading && !recentBooks.empty()) {
     onRecentBookSelected(recentBooks[0].path);
     return;
   }
-  if (touched >= 0 && touched <= menuButton) {
-    activate(touched, /*fromButton=*/false);
+  if (touched >= 0 && touched < bookCount) {
+    activate(touched);
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    activate(selectorIndex, /*fromButton=*/true);
+    activate(selectorIndex);
     return;
   }
   // Side page buttons walk the covers, front Left/Right walk the tabs and the
@@ -454,7 +431,6 @@ void HomeActivity::render(RenderLock&&) {
   renderer.clearScreen();
   if (coverGridUi) {
     coverGridUi->setSelection(selectorIndex);
-    coverGridUi->setMenuRow(menuRow, menuCursor);
     UITheme::getInstance().drawCoverGridHome(*coverGridUi);
     // Front Left/Right walk the tabs, so their hints read Left/Right; the
     // side page buttons (unhinted) walk the covers.

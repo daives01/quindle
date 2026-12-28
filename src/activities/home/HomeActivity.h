@@ -77,15 +77,7 @@ class HomeActivity final : public Activity {
     if (tab == 0) return HomeMenuItem::LIBRARY;
     return HAS_APPS && tab == 1 ? HomeMenuItem::APPS : HomeMenuItem::FILE_TRANSFER;
   }
-  int menuRowCount() const { return slotItem() == HomeMenuItem::NONE ? 2 : 3; }
-  HomeMenuItem menuRowItem(const int row) const {
-    if (row == 0) return HomeMenuItem::FILE_BROWSER;
-    return row == menuRowCount() - 1 ? HomeMenuItem::SETTINGS_MENU : slotItem();
-  }
-  // Highlighted menu row, or -1 while the menu is closed.
-  int menuRow = -1;
-  bool menuCursor = false;  // the menu is being used with buttons
-  void setMenuRow(int row, bool fromButton = false);
+  void openMenu();
   void openItem(HomeMenuItem item);
   void loopCoverHome();
   int coverSelectionFor(HomeMenuItem item) const;
@@ -124,8 +116,4 @@ class HomeActivity final : public Activity {
   void render(RenderLock&&) override;
   bool isHomeActivity() const override { return true; }
   NavTab navTab() const override { return coverGridUi ? NavTab::Home : NavTab::None; }
-  bool popupOpen() const override { return menuRow >= 0; }
-  bool ownsStatusTap(int x, int y) const override {
-    return coverGridUi && (menuRow >= 0 || coverGridUi->isMenuButton(x, y));
-  }
 };

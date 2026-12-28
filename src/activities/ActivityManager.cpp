@@ -21,10 +21,12 @@
 #include "boot_sleep/SleepActivity.h"
 #include "browser/OpdsBookBrowserActivity.h"
 #include "components/HeaderBackTapTarget.h"
+#include "components/HomeMenuButton.h"
 #include "components/UiAppHelpers.h"
 #include "home/CrashActivity.h"
 #include "home/FileBrowserActivity.h"
 #include "home/HomeActivity.h"
+#include "home/HomeMenuActivity.h"
 #include "library/LibraryListActivity.h"
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
@@ -155,6 +157,18 @@ void ActivityManager::loop() {
       return;
     }
 
+    if (navbar::height() > 0 && homemenu::shownOn(currentActivity->navTab()) && !currentActivity->popupOpen()) {
+      int x = 0;
+      int y = 0;
+      if (mappedInput.wasScreenTapped(x, y) && homemenu::contains(renderer, x, y)) {
+        auto menu = makeUniqueNoThrow<HomeMenuActivity>(renderer, mappedInput, /*showCursor=*/false);
+        if (!menu) return LOG_ERR("ACT", "OOM: menu");
+        haptic_feedback::touchAction();
+        pushActivity(std::move(menu));
+        return;
+      }
+    }
+
     // Tap-first control-center entry: a tap on the status-bar band of the
     // top-level tab screens opens it, mirroring the top-edge swipe (which some
     // panels' etched glass makes unreliable). The reader keeps its clean page
@@ -166,8 +180,7 @@ void ActivityManager::loop() {
       int tx = 0;
       int ty = 0;
       // The header back button shares this band; its taps stay Back.
-      statusBarTap = mappedInput.wasScreenTapped(tx, ty) && ty < 44 && !HeaderBackTapTarget::contains(tx, ty) &&
-                     !currentActivity->ownsStatusTap(tx, ty);
+      statusBarTap = mappedInput.wasScreenTapped(tx, ty) && ty < 44 && !HeaderBackTapTarget::contains(tx, ty);
     }
     if (mappedInput.hasTouch() && currentActivity->name != "FrontlightPanel" &&
         (statusBarTap || mappedInput.wasLightPanelGesture())) {

@@ -8,6 +8,7 @@
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
+#include "components/HomeMenuButton.h"
 #include "components/UITheme.h"
 #if FREEINK_CAP_TOUCH
 #include "components/UiAppHelpers.h"
@@ -288,6 +289,9 @@ void UiListActivity::render(RenderLock&&) {
     renderUi();
   }
   drawFooter();
-  if (navTab() != NavTab::None && navbar::height() > 0) navbar::draw(renderer, navbar::top(renderer), navTab());
+  if (navTab() != NavTab::None && navbar::height() > 0) {
+    navbar::draw(renderer, navbar::top(renderer), navTab());
+    if (homemenu::shownOn(navTab())) homemenu::draw(renderer);
+  }
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }

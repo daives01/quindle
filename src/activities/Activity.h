@@ -62,8 +62,6 @@ class Activity {
   virtual NavTab navTab() const { return NavTab::None; }
   // Whether a popup covers the bar, so taps belong to the popup.
   virtual bool popupOpen() const { return false; }
-  // Whether a tap in the status band belongs to this screen instead of opening the control center.
-  virtual bool ownsStatusTap(int x, int y) const { return false; }
   virtual ScreenshotInfo getScreenshotInfo() const { return {}; }
 
   // Start a new activity without destroying the current one

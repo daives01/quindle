@@ -19,6 +19,7 @@
 #include "RecentBooksStore.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
+#include "components/HomeMenuButton.h"
 #include "components/UIScale.h"
 #include "components/UITheme.h"
 #include "components/icons/headerIcons.h"
@@ -1243,9 +1244,14 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
                                                          frameRect.width, static_cast<int16_t>(metrics.headerHeight)},
                                                header);
   const int16_t button = header.trailingSize > 0 ? header.trailingSize : static_cast<int16_t>(band.height - 8);
-  // Search and, on touch boards, the view switch. The icons end at the same edge as the battery.
+  // Search and, on touch boards, the view switch, left of the menu button.
+  const bool menuButton = navbar::height() > 0;
+  const int pitch = menuButton ? homemenu::PITCH : button + 4;
+  const int lastX = menuButton ? homemenu::centerX(renderer) - pitch : band.right() - 3 - button / 2;
+  const int iconY = menuButton ? homemenu::centerY() : band.y + 4 + header.actionOffsetY + button / 2;
   const bool showViewSwitch = !degraded && mappedInput.hasTouch();
-  if (!degraded) header.rightReserve = static_cast<int16_t>((showViewSwitch ? 2 : 1) * (button + 4));
+  const int icons = degraded ? 0 : showViewSwitch ? 2 : 1;
+  header.rightReserve = static_cast<int16_t>(band.right() - lastX - pitch / 2 + icons * pitch);
   fui::header(screen.frame(), band, header);
   const auto action = [&](const fui::BitmapRef icon, const fui::ActionId id, const int fromRight) {
     fui::ButtonProps props;
@@ -1254,8 +1260,8 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
     props.styles = header.trailingStyles;
     props.minTouchSize = header.minTouchSize;
     fui::button(screen.frame(),
-                fui::Rect{static_cast<int16_t>(band.right() - 3 - button - fromRight * (button + 4)),
-                          static_cast<int16_t>(band.y + 4 + header.actionOffsetY), button, button},
+                fui::Rect{static_cast<int16_t>(lastX - button / 2 - fromRight * pitch),
+                          static_cast<int16_t>(iconY - button / 2), button, button},
                 props);
   };
   if (!degraded) action(fui::bitmapFromIcon(icon_search_32), ACTION_SEARCH, 0);

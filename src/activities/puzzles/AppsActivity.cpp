@@ -13,6 +13,7 @@
 #include "StarterApps.h"
 #include "activities/ActivityManager.h"
 #include "activities/util/ConfirmationActivity.h"
+#include "components/HomeMenuButton.h"
 #include "components/UITheme.h"
 
 namespace fui = freeink::ui;
@@ -254,7 +255,10 @@ void AppsActivity::render(RenderLock&&) {
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), selected == TABS ? tr(STR_TOGGLE) : tr(STR_SELECT),
                                             tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  if (navbar::height() > 0) navbar::draw(renderer, navbar::top(renderer), navTab());
+  if (navbar::height() > 0) {
+    navbar::draw(renderer, navbar::top(renderer), navTab());
+    homemenu::draw(renderer);
+  }
   renderer.displayBuffer();
 }
 
