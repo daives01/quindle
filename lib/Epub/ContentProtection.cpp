@@ -10,6 +10,7 @@
 #include <Arduino.h>
 #include <ByteSource.h>
 #include <ContentProtection.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -23,6 +24,7 @@
 
 #include "BookKey.h"
 #include "Epub/ProtectedArchive.h"
+#include "Epub/ReadAheadSource.h"
 #include "Epub/parsers/EncryptionManifestProbe.h"
 
 namespace freeink {
@@ -72,7 +74,10 @@ class SdByteSource : public ByteSource {
 class ProtectedBookDecryptor : public ContentDecryptor {
  public:
   ProtectedBookDecryptor(std::string epubPath, std::unique_ptr<ProtectedBook> book)
-      : source_(std::move(epubPath)), book_(std::move(book)) {}
+      : source_(std::move(epubPath)),
+        buffer_(HalMemory::allocatePsram(ReadAheadSource::CAPACITY)),
+        ahead_(source_, buffer_.get()),
+        book_(std::move(book)) {}
 
   bool isEncrypted(const std::string& itemPath) const override { return book_->isEncrypted(itemPath); }
 
@@ -83,7 +88,7 @@ class ProtectedBookDecryptor : public ContentDecryptor {
     // reconstructing and reopening it per encrypted entry.
     if (!source_.ensureOpen()) return false;
     reclaimContentCaches();
-    if (!book_->decryptEntryToSink(source_, crypto(), itemPath, sink, context)) {
+    if (!book_->decryptEntryToSink(ahead_, crypto(), itemPath, sink, context)) {
       LOG_ERR("CPRO", "Decrypt failed: %s (%s), free=%u max_block=%u", itemPath.c_str(), book_->lastError().c_str(),
               static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
       return false;
@@ -93,6 +98,8 @@ class ProtectedBookDecryptor : public ContentDecryptor {
 
  private:
   SdByteSource source_;
+  HalMemory::PsramBuffer buffer_;
+  ReadAheadSource ahead_;
   std::unique_ptr<ProtectedBook> book_;
 };
 

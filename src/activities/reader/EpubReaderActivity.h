@@ -18,6 +18,7 @@
 #include "DrawnPages.h"
 #include "EpubReaderMenuActivity.h"
 #include "LinkNoteTitle.h"
+#include "PictureLoader.h"
 #include "ProgressMapper.h"
 #include "ReaderActivity.h"
 #include "ReaderToolbarUi.h"
@@ -166,6 +167,10 @@ class EpubReaderActivity final : public ReaderActivity {
   bool nearsNextChapter() const;
   void idleRender() override;
   DrawnPages drawnPages;
+  PictureLoader pictures;
+  bool awaitingPictures = false;  // the shown page has frames in place of some
+  bool nextChapterAwaitsPictures = false;
+  void showArrivedPictures();
   int shownSpine = -1;
   int shownPage = -1;
   bool readingBackward = false;
@@ -175,11 +180,11 @@ class EpubReaderActivity final : public ReaderActivity {
   bool showsPicturesDirectly() const;
   bool dithersPictures() const;
   void updatePageLook(bool gray, int marginTop, int marginLeft);
-  DrawnPage* drawPage(const Page& page, int number, bool ahead, bool decode = true);
-  void drawNeighbor(bool backward, bool decode);
+  DrawnPage* drawPage(const Page& page, int number, bool ahead, bool decode);
+  void drawNeighbor(bool backward, bool loadPictures);
   int preparedSpine = -1;  // the chapter prepareNextChapter() last tried
   void prepareNextChapter();
-  void showWithoutPictures(const Page& page);
+  void showWithoutPictures(const Page& page, int marginTop, int marginLeft);
   void showDrawnPage(const DrawnPage& page, bool withClippingMessage);
   void showDrawnPicture(const DrawnPage& page);
 #ifdef QUINDLE_CHECK_PAGES
@@ -274,7 +279,7 @@ class EpubReaderActivity final : public ReaderActivity {
   std::string returnLabel() const;
 
   void renderContents(std::unique_ptr<Page> page, int orientedMarginTop, int orientedMarginRight,
-                      int orientedMarginBottom, int orientedMarginLeft);
+                      int orientedMarginBottom, int orientedMarginLeft, bool decode);
   bool drawClippingHighlights(const Page& page, int pageNumber, int fontId, int orientedMarginTop,
                               int orientedMarginLeft) const;
   void renderStatusBar() const;

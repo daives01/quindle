@@ -1,6 +1,8 @@
 #pragma once
 #include <BufferedFile.h>
+#include <HalMemory.h>
 
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -37,6 +39,26 @@ class ImageBlock final : public Block {
   using LoadFn = uint8_t* (*)(void* ctx, const char* srcPath, size_t* size);
   static void setExtractor(void* ctx, ExtractFn fn, LoadFn load = nullptr);
 
+  // What decoding needs, so that it can happen away from the page.
+  struct Picture {
+    std::string imagePath;
+    std::string srcPath;
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+  };
+  struct Source {
+    void* ctx = nullptr;
+    ExtractFn extract = nullptr;
+    LoadFn load = nullptr;
+  };
+  Picture picture(int x, int y) const { return {imagePath, srcPath, x, y, width, height}; }
+  // Decodes for a later render(), which may happen meanwhile on another task and finds the picture whole or
+  // not at all. Also draws on the canvas.
+  static bool savePicture(GfxRenderer& canvas, const Picture& picture, const Source& source,
+                          const std::atomic<bool>& cancelled);
+
   BlockType getType() override { return IMAGE_BLOCK; }
   bool isEmpty() override { return false; }
 
@@ -50,7 +72,8 @@ class ImageBlock final : public Block {
   int16_t width;
   int16_t height;
 
-  static void* extractCtx;
-  static ExtractFn extractFn;
-  static LoadFn loadFn;
+  static bool decode(GfxRenderer& renderer, const Picture& picture, const Source& source, const std::string& cachePath,
+                     HalMemory::PsramBuffer* replay, const std::atomic<bool>* cancelled);
+
+  static Source bookSource;
 };

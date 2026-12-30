@@ -20,4 +20,13 @@ class JpegToBmpConverter {
   // The same from a JPEG in memory.
   static bool jpegDataTo1BitBmpStreamWithSize(uint8_t* jpegData, size_t size, Print& bmpOut, int targetMaxWidth,
                                               int targetMaxHeight);
+
+  // A small cover is a quarter-size gray copy of a JPEG, from which thumbnails come out the same as from the JPEG:
+  // "QGC1", the JPEG's width and height as uint16_t, then the gray rows.
+  // Whether a thumbnail this large can be made from one.
+  static bool smallCoverFits(uint8_t* jpegData, size_t size, int targetMaxWidth, int targetMaxHeight);
+  static bool smallCoverFits(HalFile& smallCover, int targetMaxWidth, int targetMaxHeight);
+  static bool jpegDataToSmallCover(uint8_t* jpegData, size_t size, Print& out);
+  static bool smallCoverTo1BitBmpStreamWithSize(HalFile& smallCover, Print& bmpOut, int targetMaxWidth,
+                                                int targetMaxHeight);
 };

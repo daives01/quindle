@@ -2,6 +2,7 @@
 #include <HalMemory.h>
 #include <HalStorage.h>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -27,6 +28,9 @@ struct RenderConfig {
   size_t dataSize = 0;
   HalMemory::PsramBuffer* replayPixels = nullptr;  // Receives successfully cached pixels at exact dimensions.
   std::string cachePath;                           // If non-empty, decoder will write pixel cache to this path
+  const std::atomic<bool>* cancelled = nullptr;    // Ends a JPEG or PNG early, as a failure
+
+  bool isCancelled() const { return cancelled && *cancelled; }
 };
 
 class ImageToFramebufferDecoder {

@@ -100,7 +100,7 @@ def capture(case, program, output):
                 if page > 1:
                     script.append("0:UP" if case.orientation == 2 else "0:DOWN")
                 screen(f"Chapter [|] {page}")
-                wait("Rendered page")
+                wait("(Page|Picture) shown")  # Not its frame, shown while the picture is decoded.
                 shot(f"page-{page}")
             if case.orientation == 0:
                 for info in ("chapter-time", "book-time", "clock", "blank", "page-again"):

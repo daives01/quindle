@@ -4,10 +4,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <fstream>
 #include <vector>
 
 #include "HalfBlackJpeg.h"
 #include "test/Mutations.h"
+#include "test/ScopedTempDir.h"
 
 namespace {
 class Output final : public Print {
@@ -82,4 +84,53 @@ TEST(JpegToBmpTest, DamagedJpegGivesAWholeThumbnailOrNone) {
       EXPECT_EQ(output.bytes.size(), 62 + (width + 31) / 32 * 4 * std::abs(height));
     }
   });
+}
+
+class SmallCoverTest : public ::testing::Test {
+ protected:
+  ScopedTempDir tempDir;
+  const std::filesystem::path path = tempDir.path() / "cover.gray";
+  std::vector<uint8_t> jpeg{std::begin(HALF_BLACK_JPEG), std::end(HALF_BLACK_JPEG)};
+
+  std::vector<uint8_t> smallCover() {
+    Output output;
+    EXPECT_TRUE(JpegToBmpConverter::jpegDataToSmallCover(jpeg.data(), jpeg.size(), output));
+    return output.bytes;
+  }
+
+  void open(HalFile& file, const std::vector<uint8_t>& bytes) {
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+  }
+};
+
+TEST_F(SmallCoverTest, GivesTheSameThumbnailsAsTheJpeg) {
+  HalFile file;
+  open(file, smallCover());
+  for (const int height : {30, 90, 140}) {
+    const int width = height * 0.6;
+    ASSERT_TRUE(JpegToBmpConverter::smallCoverFits(jpeg.data(), jpeg.size(), width, height));
+    ASSERT_TRUE(JpegToBmpConverter::smallCoverFits(file, width, height));
+    Output output;
+    ASSERT_TRUE(JpegToBmpConverter::smallCoverTo1BitBmpStreamWithSize(file, output, width, height));
+    EXPECT_EQ(output.bytes, convert(width, height)) << height;
+  }
+}
+
+TEST_F(SmallCoverTest, LeavesLargeThumbnailsToTheJpeg) {
+  HalFile file;
+  open(file, smallCover());
+  EXPECT_FALSE(JpegToBmpConverter::smallCoverFits(jpeg.data(), jpeg.size(), 200, 297));
+  EXPECT_FALSE(JpegToBmpConverter::smallCoverFits(file, 200, 297));
+}
+
+TEST_F(SmallCoverTest, RefusesAnUnfinishedFile) {
+  auto bytes = smallCover();
+  bytes.pop_back();
+  HalFile file;
+  open(file, bytes);
+  EXPECT_FALSE(JpegToBmpConverter::smallCoverFits(file, 54, 90));
+  HalFile empty;
+  open(empty, {});
+  EXPECT_FALSE(JpegToBmpConverter::smallCoverFits(empty, 54, 90));
 }

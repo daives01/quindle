@@ -76,6 +76,13 @@ struct TestStorage {
     file.writable = false;
     return true;
   }
+  bool rename(const char* from, const char* to) {
+    auto entry = FileTest::files.extract(from);
+    if (!entry || FileTest::files.count(to)) return false;
+    entry.key() = to;
+    FileTest::files.insert(std::move(entry));
+    return true;
+  }
   bool openFileForWrite(const char*, const std::string& path, HalFile& file) {
     file.close();
     file.bytes = &FileTest::files[path];

@@ -8,7 +8,8 @@
 // with lend()/reclaim(); a memory-hungry consumer (e.g. InflateStream's ~43KB
 // tinfl state + window) may claim() it instead of allocating from the heap.
 //
-// Exactly one claimant at a time; claim() returns nullptr when the block is
+// Only the lending task may claim: another could still hold the block when the
+// screen needs it back. Exactly one claimant at a time; claim() returns nullptr when the block is
 // absent or already claimed, and consumers must fall back to the heap. The
 // underlying storage is the framebuffer allocation itself, which is never
 // freed -- so even the pathological case (reclaim() while still claimed, which

@@ -4,6 +4,7 @@
 #include <Print.h>
 #include <ZipFile.h>
 
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -52,7 +53,6 @@ class Epub {
                        bool metadataOnly = false, ZipFile* sharedZip = nullptr, bool normalizeLookup = false,
                        bool* noCoverPathFound = nullptr, SyncMetadata* syncMetadata = nullptr);
   bool generateThumbBmpForCover(int height, const std::string& coverImageHref) const;
-  bool openProtection();
   bool parseTocNcxFile(ZipFile* sharedZip) const;
   bool parseTocNavFile(ZipFile* sharedZip) const;
   void discoverCssFilesFromZip(ZipFile* sharedZip = nullptr);
@@ -72,6 +72,8 @@ class Epub {
   ~Epub() = default;
   std::string& getBasePath() { return contentBasePath; }
   bool load(bool buildIfMissing = true, bool skipLoadingCss = false);
+  // Enough to read items by name. load() includes it.
+  bool openProtection();
   bool loadMetadata(std::string& title, std::string& author, std::string& series, std::optional<float>& seriesIndex);
   bool loadSyncMetadata(SyncMetadata& metadata);
   bool clearCache() const;
@@ -90,8 +92,8 @@ class Epub {
   bool generateThumbBmp(int height) const;
   // Locate the cover without building spine, TOC, or reading caches.
   bool generateThumbBmpFromSource(int height);
-  uint8_t* readItemContentsToBytes(const std::string& itemHref, size_t* size = nullptr,
-                                   bool trailingNullByte = false) const;
+  uint8_t* readItemContentsToBytes(const std::string& itemHref, size_t* size = nullptr, bool trailingNullByte = false,
+                                   const std::atomic<bool>* cancelled = nullptr) const;
   bool readItemContentsToStream(const std::string& itemHref, Print& out, size_t chunkSize,
                                 bool allowEarlyStop = false) const;
   // Extract an item to a file on SD. On failure the partial file is removed.

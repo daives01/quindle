@@ -5,9 +5,11 @@
 #include <JPEGDEC.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <Print.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -76,6 +78,7 @@ struct BmpConvertCtx {
   uint32_t smoothScaleY_fp;
   BmpStreamWriter output;
   GrayRowScaler scaler;
+  Print* gray;  // takes the decoded rows as they are
 
   // Accumulates one MCU row (up to MAX_MCU_HEIGHT source rows × srcWidth pixels)
   // Filled column-by-column as JPEGDEC callbacks arrive for the same MCU row
@@ -224,7 +227,12 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
   for (int y = blockY; y < endRow && y < ctx->srcHeight; y++) {
     const uint8_t* srcRow = ctx->mcuBuf.get() + (y - blockY) * ctx->srcWidth;
 
-    if (ctx->smoothUpscale) {
+    if (ctx->gray) {
+      if (ctx->gray->write(srcRow, ctx->srcWidth) != static_cast<size_t>(ctx->srcWidth)) {
+        ctx->error = true;
+        return 0;
+      }
+    } else if (ctx->smoothUpscale) {
       processSmoothSourceRow(ctx, srcRow, y);
     } else if (!ctx->scaler.writeRow(srcRow, y)) {
       ctx->error = true;
@@ -235,7 +243,136 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
   return ctx->error ? 0 : 1;
 }
 
+constexpr int MAX_IMAGE_WIDTH = 2048;
+constexpr int MAX_IMAGE_HEIGHT = 3072;
+
+bool allocateMcuRows(BmpConvertCtx& ctx) {
+  // MCU row buffer: MAX_MCU_HEIGHT rows × decoded srcWidth columns of grayscale
+  ctx.mcuBuf = makeUniqueNoThrow<uint8_t[]>(MAX_MCU_HEIGHT * ctx.srcWidth);
+  if (!ctx.mcuBuf) {
+    LOG_ERR("JPG", "OOM: MCU buffer (%d bytes)", MAX_MCU_HEIGHT * ctx.srcWidth);
+    return false;
+  }
+  memset(ctx.mcuBuf.get(), 0, MAX_MCU_HEIGHT * ctx.srcWidth);
+  return true;
+}
+
+int quarter(const int size) { return (size + 3) / 4; }
+
+bool quarterIsEnough(const int srcWidth, const int srcHeight, const int outWidth, const int outHeight) {
+  return outWidth * 4 <= srcWidth && outHeight * 4 <= srcHeight;
+}
+
+bool fitsQuarter(const int srcWidth, const int srcHeight, const int targetWidth, const int targetHeight) {
+  int outWidth = 0;
+  int outHeight = 0;
+  return srcWidth <= MAX_IMAGE_WIDTH && srcHeight <= MAX_IMAGE_HEIGHT && targetWidth > 0 && targetHeight > 0 &&
+         calculateBmpOutputSize(srcWidth, srcHeight, targetWidth, targetHeight, /*crop=*/true, outWidth, outHeight) &&
+         quarterIsEnough(srcWidth, srcHeight, outWidth, outHeight);
+}
+
+constexpr uint8_t SMALL_COVER_MAGIC[4] = {'Q', 'G', 'C', '1'};
+constexpr size_t SMALL_COVER_HEADER = 8;
+
+// Leaves the file at the first row.
+bool readSmallCoverHeader(HalFile& file, int& srcWidth, int& srcHeight) {
+  uint8_t header[SMALL_COVER_HEADER];
+  if (!file.seek(0) || file.read(header, sizeof(header)) != static_cast<int>(sizeof(header)) ||
+      memcmp(header, SMALL_COVER_MAGIC, sizeof(SMALL_COVER_MAGIC)) != 0) {
+    return false;
+  }
+  srcWidth = header[4] | header[5] << 8;
+  srcHeight = header[6] | header[7] << 8;
+  return srcWidth > 0 && srcHeight > 0 && srcWidth <= MAX_IMAGE_WIDTH && srcHeight <= MAX_IMAGE_HEIGHT &&
+         file.size() == SMALL_COVER_HEADER + static_cast<size_t>(quarter(srcWidth)) * quarter(srcHeight);
+}
+
 }  // namespace
+
+bool JpegToBmpConverter::smallCoverFits(uint8_t* jpegData, const size_t size, const int targetMaxWidth,
+                                        const int targetMaxHeight) {
+  const auto jpeg = makeUniqueNoThrow<JPEGDEC>();
+  if (!jpeg || jpeg->openRAM(jpegData, static_cast<int>(size), bmpDrawCallback) != 1) return false;
+  const ScopedCleanup cleanup{[&jpeg]() { jpeg->close(); }};
+  return jpeg->getJPEGType() != JPEG_MODE_PROGRESSIVE &&
+         fitsQuarter(jpeg->getWidth(), jpeg->getHeight(), targetMaxWidth, targetMaxHeight);
+}
+
+bool JpegToBmpConverter::smallCoverFits(HalFile& smallCover, const int targetMaxWidth, const int targetMaxHeight) {
+  int srcWidth = 0;
+  int srcHeight = 0;
+  return readSmallCoverHeader(smallCover, srcWidth, srcHeight) &&
+         fitsQuarter(srcWidth, srcHeight, targetMaxWidth, targetMaxHeight);
+}
+
+bool JpegToBmpConverter::jpegDataToSmallCover(uint8_t* jpegData, const size_t size, Print& out) {
+  const auto jpeg = makeUniqueNoThrow<JPEGDEC>();
+  if (!jpeg) {
+    LOG_ERR("JPG", "OOM: JPEG decoder");
+    return false;
+  }
+  if (jpeg->openRAM(jpegData, static_cast<int>(size), bmpDrawCallback) != 1) return false;
+  const ScopedCleanup cleanup{[&jpeg]() { jpeg->close(); }};
+  const int srcWidth = jpeg->getWidth();
+  const int srcHeight = jpeg->getHeight();
+  if (srcWidth <= 0 || srcHeight <= 0 || srcWidth > MAX_IMAGE_WIDTH || srcHeight > MAX_IMAGE_HEIGHT ||
+      jpeg->getJPEGType() == JPEG_MODE_PROGRESSIVE) {
+    return false;
+  }
+
+  BmpConvertCtx ctx = {};
+  ctx.srcWidth = quarter(srcWidth);
+  ctx.srcHeight = quarter(srcHeight);
+  ctx.gray = &out;
+  if (!allocateMcuRows(ctx)) return false;
+
+  uint8_t header[SMALL_COVER_HEADER] = {0,
+                                        0,
+                                        0,
+                                        0,
+                                        static_cast<uint8_t>(srcWidth),
+                                        static_cast<uint8_t>(srcWidth >> 8),
+                                        static_cast<uint8_t>(srcHeight),
+                                        static_cast<uint8_t>(srcHeight >> 8)};
+  memcpy(header, SMALL_COVER_MAGIC, sizeof(SMALL_COVER_MAGIC));
+  if (out.write(header, sizeof(header)) != sizeof(header)) return false;
+
+  jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
+  jpeg->setUserPointer(&ctx);
+  return jpeg->decode(0, 0, JPEG_SCALE_QUARTER) == 1 && !ctx.error;
+}
+
+bool JpegToBmpConverter::smallCoverTo1BitBmpStreamWithSize(HalFile& smallCover, Print& bmpOut, const int targetMaxWidth,
+                                                           const int targetMaxHeight) {
+  int srcWidth = 0;
+  int srcHeight = 0;
+  int outWidth = 0;
+  int outHeight = 0;
+  if (!readSmallCoverHeader(smallCover, srcWidth, srcHeight) ||
+      !calculateBmpOutputSize(srcWidth, srcHeight, targetMaxWidth, targetMaxHeight, /*crop=*/true, outWidth,
+                              outHeight)) {
+    return false;
+  }
+  const int width = quarter(srcWidth);
+  const int height = quarter(srcHeight);
+  const int rowsPerRead = std::min(height, 32);
+  BmpStreamWriter output;
+  GrayRowScaler scaler;
+  const auto rows = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(width) * rowsPerRead);
+  if (!rows) {
+    LOG_ERR("JPG", "OOM: small cover rows");
+    return false;
+  }
+  if (!output.begin(bmpOut, outWidth, outHeight, /*oneBit=*/true) || !scaler.begin(width, height, output)) return false;
+  for (int y = 0; y < height; y += rowsPerRead) {
+    const int count = std::min(rowsPerRead, height - y);
+    if (smallCover.read(rows.get(), static_cast<size_t>(width) * count) != width * count) return false;
+    for (int row = 0; row < count; ++row) {
+      if (!scaler.writeRow(rows.get() + static_cast<size_t>(row) * width, y + row)) return false;
+    }
+  }
+  return true;
+}
 
 bool JpegToBmpConverter::jpegDataTo1BitBmpStreamWithSize(uint8_t* jpegData, const size_t size, Print& bmpOut,
                                                          const int targetMaxWidth, const int targetMaxHeight) {
@@ -288,9 +425,6 @@ bool JpegToBmpConverter::convert(JPEGDEC& jpeg, Print& bmpOut, const int targetW
   const bool progressiveDecode = (jpeg.getJPEGType() == JPEG_MODE_PROGRESSIVE);
   LOG_DBG("JPG", "JPEG dimensions: %dx%d", srcWidth, srcHeight);
 
-  constexpr int MAX_IMAGE_WIDTH = 2048;
-  constexpr int MAX_IMAGE_HEIGHT = 3072;
-
   if (srcWidth <= 0 || srcHeight <= 0 || srcWidth > MAX_IMAGE_WIDTH || srcHeight > MAX_IMAGE_HEIGHT) {
     LOG_DBG("JPG", "Image too large or invalid (%dx%d), max supported: %dx%d", srcWidth, srcHeight, MAX_IMAGE_WIDTH,
             MAX_IMAGE_HEIGHT);
@@ -305,7 +439,7 @@ bool JpegToBmpConverter::convert(JPEGDEC& jpeg, Print& bmpOut, const int targetW
   }
   // A small thumbnail loses nothing from a quarter-size decode, which skips most of the work.
   const bool quarterDecode =
-      oneBit && !keepSize && !progressiveDecode && outWidth * 4 <= srcWidth && outHeight * 4 <= srcHeight;
+      oneBit && !keepSize && !progressiveDecode && quarterIsEnough(srcWidth, srcHeight, outWidth, outHeight);
   // JPEGDEC forces progressive streams to JPEG_SCALE_EIGHTH in DecodeJPEG,
   // so callback coordinates and MCU buffering must use the reduced decode grid.
   const int decodeShift = progressiveDecode ? 3 : quarterDecode ? 2 : 0;
@@ -344,13 +478,7 @@ bool JpegToBmpConverter::convert(JPEGDEC& jpeg, Print& bmpOut, const int targetW
   if (!ctx.output.begin(bmpOut, outWidth, outHeight, oneBit, originalThresholds)) return false;
   if (!smoothUpscale && !ctx.scaler.begin(scaleSrcWidth, scaleSrcHeight, ctx.output)) return false;
 
-  // MCU row buffer: MAX_MCU_HEIGHT rows × decoded srcWidth columns of grayscale
-  ctx.mcuBuf = makeUniqueNoThrow<uint8_t[]>(MAX_MCU_HEIGHT * ctx.srcWidth);
-  if (!ctx.mcuBuf) {
-    LOG_ERR("JPG", "OOM: MCU buffer (%d bytes)", MAX_MCU_HEIGHT * ctx.srcWidth);
-    return false;
-  }
-  memset(ctx.mcuBuf.get(), 0, MAX_MCU_HEIGHT * ctx.srcWidth);
+  if (!allocateMcuRows(ctx)) return false;
 
   if (smoothUpscale) {
     // One contiguous allocation avoids three heap blocks while keeping smoothing line-buffered.

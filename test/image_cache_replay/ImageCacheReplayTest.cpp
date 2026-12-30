@@ -168,6 +168,39 @@ std::vector<uint8_t> grayJpeg() {
   return jpegBytes;
 }
 
+TEST_F(ImageCacheReplayTest, SavesTheSamePictureAwayFromThePage) {
+  const std::atomic<bool> cancelled{false};
+  for (const std::string name : {"image.png", "image.jpg"}) {
+    FileTest::files.clear();
+    FileTest::files[name] = name == "image.png" ? Bytes(std::begin(INDEXED_PNG), std::end(INDEXED_PNG)) : grayJpeg();
+    ImageBlock block(name, "", WIDTH, HEIGHT);
+    block.render(renderer, config.x, config.y);
+    ImageBlock::releaseRenderCache();
+    const auto rendered = FileTest::files.at(config.cachePath);
+    FileTest::files[config.cachePath] = {1, 0, 1, 0, 0};  // from another layout
+    ASSERT_TRUE(ImageBlock::savePicture(renderer, block.picture(config.x, config.y), {}, cancelled));
+    EXPECT_EQ(FileTest::files.at(config.cachePath), rendered);
+    EXPECT_EQ(FileTest::files.size(), 2u);
+  }
+}
+
+TEST_F(ImageCacheReplayTest, UnfinishedPictureLeavesNothingBehind) {
+  for (const std::string name : {"image.png", "image.jpg"}) {
+    FileTest::files.clear();
+    FileTest::files[name] = name == "image.png" ? Bytes(std::begin(INDEXED_PNG), std::end(INDEXED_PNG)) : grayJpeg();
+    const ImageBlock block(name, "", WIDTH, HEIGHT);
+    std::atomic<bool> cancelled{true};
+    EXPECT_FALSE(ImageBlock::savePicture(renderer, block.picture(config.x, config.y), {}, cancelled));
+    EXPECT_EQ(FileTest::files.size(), 1u);
+    cancelled = false;
+    FileTest::writesUntilFailure = 1;
+    EXPECT_FALSE(ImageBlock::savePicture(renderer, block.picture(config.x, config.y), {}, cancelled));
+    FileTest::writesUntilFailure = -1;
+    EXPECT_EQ(FileTest::files.size(), 1u);
+    EXPECT_FALSE(ImageBlock::savePicture(renderer, block.picture(1000, 0), {}, cancelled));
+  }
+}
+
 TEST_F(ImageCacheReplayTest, UpscalesSingleColumnWithoutSamplingPadding) {
   auto jpegBytes = grayJpeg();
   // Restrict the SOF0 dimensions to the first black MCU, one visible column.

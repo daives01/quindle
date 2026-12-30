@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace {
 size_t allocationAttempts = 0;
@@ -170,3 +171,15 @@ TEST_F(InflateStreamTest, SkippingZlibChecksumStillRequiresHeaderAndTrailer) {
   EXPECT_EQ(stream.readAtMost(output.data(), output.size(), &produced), InflateStream::Status::Error);
 }
 }  // namespace
+
+TEST(BuildScratchTest, OnlyTheLendingTaskMayClaim) {
+  std::vector<uint8_t> screen(100);
+  buildscratch::lend(screen.data(), screen.size());
+  uint8_t* other = screen.data();
+  std::thread([&] { other = buildscratch::claim(10); }).join();
+  EXPECT_EQ(other, nullptr);
+  EXPECT_EQ(buildscratch::claim(10), screen.data());
+  buildscratch::release(screen.data());
+  buildscratch::reclaim();
+  EXPECT_EQ(buildscratch::claim(10), nullptr);
+}

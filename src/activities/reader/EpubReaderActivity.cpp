@@ -187,6 +187,7 @@ struct DitherScope {
 }  // namespace
 
 EpubReaderActivity::~EpubReaderActivity() {
+  pictures.stop();
   ImageBlock::setExtractor(nullptr, nullptr);
   // ActivityManager destroys activities with its RenderLock already held;
   // taking another here self-deadlocks (renderingMutex is non-recursive).
@@ -251,18 +252,7 @@ bool EpubReaderActivity::loadBook() {
         return static_cast<Epub*>(ctx)->extractItemToFile(src, dest);
       },
       [](void* ctx, const char* src, size_t* size) -> uint8_t* {
-        const auto* book = static_cast<Epub*>(ctx);
-        // Leaves room for the decoder and the pages drawn ahead.
-        if (!book->getItemSize(src, size) || *size == 0 || *size > HalMemory::getPsramHeap().largestBlockBytes / 3) {
-          return nullptr;
-        }
-        auto* data = book->readItemContentsToBytes(src, size);
-        // Small mallocs can consume internal RAM needed by the PNG or JPEG decoder.
-        if (data && ESP.getFreeHeap() < (FsHelpers::hasPngExtension(std::string_view(src)) ? 60 : 36) * 1024) {
-          free(data);
-          return nullptr;
-        }
-        return data;
+        return PictureLoader::load(*static_cast<Epub*>(ctx), src, size);
       });
 
   epub->setupCacheDir();
@@ -472,6 +462,20 @@ bool EpubReaderActivity::backgroundBuildTick() {
   return false;
 }
 
+void EpubReaderActivity::showArrivedPictures() {
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock() || overlay != Overlay::None || !section || !pictures.takeFinished()) return;
+  idleDrawings = 0;  // it may have been a neighbor's
+  if (nextChapterAwaitsPictures) preparedSpine = -1;
+  if (!awaitingPictures) return;
+  // Once for all of a page's pictures, so that it does not flash for each.
+  const auto page = section->loadPage(section->currentPage);
+  if (!page || pictures.prepare(*page, epub->getPath(), renderer, currentPageLinkMarginLeft,
+                                currentPageLinkMarginTop) != PictureLoader::State::Coming) {
+    requestUpdate();
+  }
+}
+
 void EpubReaderActivity::idlePrewarmTick() {
   RenderLock lock(RenderLock::Mode::Try);
   if (!lock.ownsLock()) return;
@@ -556,7 +560,7 @@ void EpubReaderActivity::idleRender() {
   const auto loans = renderer.frameBufferLoanCount();
   bool gray = false;
   if (idleDrawings < 2 && drawsPagesAhead(gray) && gray == drawnPages.currentLook().gray) {
-    drawNeighbor((idleDrawings++ == 0) == readingBackward, /*decode=*/true);
+    drawNeighbor((idleDrawings++ == 0) == readingBackward, /*loadPictures=*/true);
     if (inputPending()) idleDrawings--;  // a touch cut it short: try again
     // One page of glyphs is all these fonts keep, and the drawing has used it.
     const int lookahead = renderer.getFontCacheManager()->getIdleLookaheadPages(SETTINGS.getReaderFontId());
@@ -1207,6 +1211,7 @@ void EpubReaderActivity::loop() {
   nextTriggered = nextTriggered || touch.next;
   if (!prevTriggered && !nextTriggered) {
     // Nothing to act on in this frame: build more of the chapter or prewarm ahead.
+    showArrivedPictures();
     if (!backgroundBuildTick()) {
       idlePrewarmTick();
     }
@@ -1472,6 +1477,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       {
         RenderLock lock;
         if (epub && section) {
+          pictures.stop();
           section.reset();
           if (!epub->clearCache()) LOG_ERR("ERS", "Could not clear book cache");
         }
@@ -1567,6 +1573,7 @@ bool EpubReaderActivity::launchKOReaderSync() {
       nextPageNumber = section->currentPage;
     }
     discardOverlayPage();
+    pictures.stop();
     ImageBlock::releaseRenderCache();
     ImageBlock::setExtractor(nullptr, nullptr);
     section.reset();
@@ -2165,6 +2172,7 @@ void EpubReaderActivity::renderBook() {
       readingBackward = currentSpineIndex == shownSpine ? number < shownPage : currentSpineIndex < shownSpine;
       shownSpine = currentSpineIndex;
       shownPage = number;
+      pictures.retryFailed();
     }
     idleDrawings = 0;
     bool gray = false;
@@ -2196,8 +2204,14 @@ void EpubReaderActivity::renderBook() {
     pageLoadRetryCount = 0;
 
     const auto start = millis();
-    if (!drawn && drawsAhead && !menuRequested() && (!p->hasImages() || drawnPages.currentLook().pictures)) {
-      drawn = drawPage(*p, number, false);
+    const auto arrival = p && p->hasImages()
+                             ? pictures.prepare(*p, epub->getPath(), renderer, orientedMarginLeft, orientedMarginTop)
+                             : PictureLoader::State::Ready;
+    awaitingPictures = arrival == PictureLoader::State::Coming;
+    const bool decode = arrival == PictureLoader::State::Unavailable;
+    if (!awaitingPictures && !drawn && drawsAhead && !menuRequested() &&
+        (!p->hasImages() || drawnPages.currentLook().pictures)) {
+      drawn = drawPage(*p, number, false, decode);
     }
     currentPageVisibleOffset = drawn ? drawn->visibleTextOffset : p->visibleTextOffset;
     currentPageFootnotes = drawn ? drawn->footnotes : std::move(p->footnotes);
@@ -2210,9 +2224,12 @@ void EpubReaderActivity::renderBook() {
                              !pendingSyncSaveError && !showBookmarkMessage && !showDictionaryMessage &&
                              !showFontDamagedMessage;
       showDrawnPage(*drawn, clippingMessageDrawn);
+    } else if (awaitingPictures) {
+      showWithoutPictures(*p, orientedMarginTop, orientedMarginLeft);
     } else {
       renderer.clearScreen();
-      renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
+      renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft,
+                     decode);
     }
     LOG_DBG("ERS", "Rendered page in %dms", millis() - start);
   }
@@ -2402,8 +2419,8 @@ DrawnPage* EpubReaderActivity::drawPage(const Page& page, const int number, cons
   const auto& look = drawnPages.currentLook();
   const bool picture = page.hasImages() && look.direct;
   const DitherScope ditherScope(renderer, !look.direct);
-  const bool preview = !ahead && page.hasImages() && page.hasImagesNeedingDecode();
-  if (preview) showWithoutPictures(page);
+  const bool preview = decode && page.hasImages() && page.hasImagesNeedingDecode();
+  if (preview) showWithoutPictures(page, look.marginTop, look.marginLeft);
   const int fontId = SETTINGS.getReaderFontId();
   auto scope = renderer.getFontCacheManager()->createPrewarmScope();
   page.render(renderer, fontId, look.marginLeft, look.marginTop);
@@ -2471,7 +2488,7 @@ DrawnPage* EpubReaderActivity::drawPage(const Page& page, const int number, cons
 }
 
 // The caller holds the render lock and has set the look.
-void EpubReaderActivity::drawNeighbor(const bool backward, const bool decode) {
+void EpubReaderActivity::drawNeighbor(const bool backward, const bool loadPictures) {
   const int number = section->currentPage + (backward ? -1 : 1);
   if (section->isBuilding() || number < 0 || number >= section->pageCount || drawnPages.has(number) ||
       ESP.getFreeHeap() <= RENDER_MIN_FREE_HEAP || ESP.getMaxAllocHeap() <= BACKGROUND_BUILD_MIN_MAX_ALLOC) {
@@ -2480,18 +2497,24 @@ void EpubReaderActivity::drawNeighbor(const bool backward, const bool decode) {
   const auto start = millis();
   const auto page = section->loadPage(number);
   if (!page || inputPending() || menuRequested()) return;
-  if (page->hasImages() && (!drawnPages.currentLook().pictures || (!decode && page->hasImagesNeedingDecode()))) {
-    return;
+  if (page->hasImages()) {
+    const auto& look = drawnPages.currentLook();
+    if (page->hasImagesNeedingDecode()) {
+      if (loadPictures) pictures.prepare(*page, epub->getPath(), renderer, look.marginLeft, look.marginTop);
+      return;
+    }
+    if (!look.pictures) return;
   }
-  if (!drawPage(*page, number, true, decode)) return;
+  if (!drawPage(*page, number, true, /*decode=*/false)) return;
   LOG_DBG("ERS", "Drew page %d ahead in %lums", number, millis() - start);
 }
 
-// Covers, title pages and plates are often chapters of their own. Lays one out and decodes its first
-// pictures while the page before it is read.
+// Covers, title pages and plates are often chapters of their own. Lays one out and has its first
+// pictures decoded while the page before it is read.
 void EpubReaderActivity::prepareNextChapter() {
   constexpr size_t MAX_BYTES = 32 * 1024;  // more would hold up a page turn
   const int spine = preparedSpine = currentSpineIndex + 1;
+  nextChapterAwaitsPictures = false;
   if (spine >= epub->getSpineItemsCount() ||
       epub->getCumulativeSpineItemSize(spine) - epub->getCumulativeSpineItemSize(spine - 1) > MAX_BYTES) {
     return;
@@ -2507,32 +2530,27 @@ void EpubReaderActivity::prepareNextChapter() {
   }
   if (inputPending() || menuRequested()) return;
   const auto page = next->pageCount > 0 ? next->loadPage(0) : nullptr;
-  if (page && page->hasImages() && page->hasImagesNeedingDecode() && !inputPending() && !menuRequested()) {
-    const int rows = renderer.getDisplayHeight();
-    const auto scratch = HalMemory::allocatePsram(static_cast<size_t>(renderer.getDisplayWidthBytes()) * rows);
-    if (!scratch) return;
+  if (page && page->hasImages()) {
     const auto& look = drawnPages.currentLook();
-    ImageBlock::clearRenderFailures();
-    renderer.beginStripTarget(scratch.get(), 0, rows);
-    page->renderImages(renderer, SETTINGS.getReaderFontId(), look.marginLeft, look.marginTop);
-    renderer.endStripTarget();
-    ImageBlock::releaseRenderCache();
+    nextChapterAwaitsPictures = pictures.prepare(*page, epub->getPath(), renderer, look.marginLeft, look.marginTop) ==
+                                PictureLoader::State::Coming;
   }
   LOG_DBG("ERS", "Prepared chapter %d in %lums", spine, millis() - start);
 }
 
-// Something to read while a picture is decoded, which takes no time from the refresh.
-void EpubReaderActivity::showWithoutPictures(const Page& page) {
+// Something to read while a picture is decoded.
+void EpubReaderActivity::showWithoutPictures(const Page& page, const int marginTop, const int marginLeft) {
   const ReaderUtils::ReaderRefreshScope readerRefresh;
-  const auto& look = drawnPages.currentLook();
   const int fontId = SETTINGS.getReaderFontId();
   auto scope = renderer.getFontCacheManager()->createPrewarmScope();
-  page.render(renderer, fontId, look.marginLeft, look.marginTop);
+  page.render(renderer, fontId, marginLeft, marginTop);
   renderStatusBar();
   scope.endScanAndPrewarm();
   renderer.clearScreen();
-  page.renderWithImagePlaceholders(renderer, fontId, look.marginLeft, look.marginTop);
+  drawClippingHighlights(page, section->currentPage, fontId, marginTop, marginLeft);
+  page.renderWithImagePlaceholders(renderer, fontId, marginLeft, marginTop);
   renderStatusBar();
+  if (menuRequested()) return;  // renderBook presents the page and menu together
   renderer.displayBufferAsync(HalDisplay::FAST_REFRESH);
 }
 
@@ -2582,7 +2600,7 @@ void EpubReaderActivity::showDrawnPage(const DrawnPage& page, const bool withCli
 #ifdef QUINDLE_CHECK_PAGES
   const std::vector<uint8_t> before(renderer.getFrameBuffer(), renderer.getFrameBuffer() + planeBytes);
 #endif
-  if (!menuRequested()) drawNeighbor(readingBackward, /*decode=*/false);
+  if (!menuRequested()) drawNeighbor(readingBackward, /*loadPictures=*/false);
 #ifdef QUINDLE_CHECK_PAGES
   if (memcmp(before.data(), renderer.getFrameBuffer(), planeBytes)) LOG_ERR("CHECK", "Drawing ahead changed the page");
 #endif
@@ -2676,12 +2694,12 @@ void EpubReaderActivity::checkDrawnPage(const DrawnPage& page, const uint8_t* gr
 
 void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int orientedMarginTop,
                                         const int orientedMarginRight, const int orientedMarginBottom,
-                                        const int orientedMarginLeft) {
+                                        const int orientedMarginLeft, const bool decode) {
   if (listMenuPending) return;  // the full-screen list needs the page metadata only
   const ReaderUtils::ReaderRefreshScope readerRefresh;
   const auto t0 = millis();
   const int fontId = SETTINGS.getReaderFontId();
-  ImageBlock::clearRenderFailures();
+  ImageBlock::clearRenderFailures(!decode);
 
   struct PxcSlotGuard {
     ~PxcSlotGuard() { ImageBlock::releaseRenderCache(); }
@@ -2707,7 +2725,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     ~FullToneScope() { display.setOverlayFullTone(false); }
   } fullToneScope;
   display.setOverlayFullTone(pageHasImages);
-  const bool pageHasImagesNeedingDecode = !menuRequested() && pageHasImages && page->hasImagesNeedingDecode();
+  const bool pageHasImagesNeedingDecode = decode && !menuRequested() && pageHasImages && page->hasImagesNeedingDecode();
   const bool manualRefreshPending = forcedRefreshPending;
   forcedRefreshPending = false;
   const bool cleanImageBasePending = manualRefreshPending || pagesUntilFullRefresh <= 1;

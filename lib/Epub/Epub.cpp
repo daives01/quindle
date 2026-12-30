@@ -26,6 +26,7 @@
 #include "Epub/Href.h"
 #include "Epub/LayoutMemory.h"
 #include "Epub/ProtectedArchive.h"
+#include "Epub/ProtectedItem.h"
 #include "Epub/parsers/ContainerParser.h"
 #include "Epub/parsers/ContentOpfParser.h"
 #include "Epub/parsers/CoverImageParser.h"
@@ -1090,7 +1091,33 @@ bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHre
   }
 
   if (FsHelpers::hasJpgExtension(coverImageHref)) {
-    LOG_DBG("EBP", "Generating thumb BMP from JPG cover image");
+    // Use smaller target size for Continue Reading card (half of screen: 240x400)
+    // Generate 1-bit BMP for fast home screen rendering (no gray passes needed)
+    const int width = height * 0.6;
+    const auto start = millis();
+    const auto writeThumb = [&](const auto& convert) {
+      HalFile thumbBmp;
+      if (!Storage.openFileForWrite("EBP", getThumbBmpPath(height), thumbBmp)) return false;
+      const bool success = convert(thumbBmp);
+      // Explicitly close() files before calling Storage.remove()
+      thumbBmp.close();
+      if (!success) Storage.remove(getThumbBmpPath(height).c_str());
+      return success;
+    };
+    // Unpacking a large cover takes seconds, so the first thumbnail leaves a small copy for the others.
+    const auto smallPath = getCachePath() + "/cover.gray";
+    const auto fromSmallCover = [&] {
+      HalFile small;
+      return Storage.exists(smallPath.c_str()) && Storage.openFileForRead("EBP", smallPath, small) &&
+             JpegToBmpConverter::smallCoverFits(small, width, height) && writeThumb([&](HalFile& bmp) {
+               return JpegToBmpConverter::smallCoverTo1BitBmpStreamWithSize(small, bmp, width, height);
+             });
+    };
+    if (fromSmallCover()) {
+      LOG_INF("EBP", "Cover %d from the small copy in %lums", height, millis() - start);
+      return true;
+    }
+
     // Unpacking in PSRAM saves writing the image to the card and reading it back.
     // The room is for the packed image, the image and what others use meanwhile.
     std::unique_ptr<uint8_t, decltype(&free)> jpeg(nullptr, &free);
@@ -1098,37 +1125,39 @@ bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHre
     if (getItemSize(coverImageHref, &jpegSize) && HalMemory::getPsramHeap().largestBlockBytes / 3 > jpegSize) {
       jpeg.reset(readItemContentsToBytes(coverImageHref, &jpegSize));
     }
-    const auto coverJpgTempPath = getCachePath() + "/.cover.jpg";
-    HalFile coverJpg;
-    if (!jpeg && (!extractItemToFile(coverImageHref, coverJpgTempPath) ||
-                  !Storage.openFileForRead("EBP", coverJpgTempPath, coverJpg))) {
-      return false;
-    }
-
-    HalFile thumbBmp;
-    if (!Storage.openFileForWrite("EBP", getThumbBmpPath(height), thumbBmp)) {
-      return false;
-    }
-    // Use smaller target size for Continue Reading card (half of screen: 240x400)
-    // Generate 1-bit BMP for fast home screen rendering (no gray passes needed)
-    int THUMB_TARGET_WIDTH = height * 0.6;
-    int THUMB_TARGET_HEIGHT = height;
-    const bool success = jpeg ? JpegToBmpConverter::jpegDataTo1BitBmpStreamWithSize(
-                                    jpeg.get(), jpegSize, thumbBmp, THUMB_TARGET_WIDTH, THUMB_TARGET_HEIGHT)
-                              : JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(
-                                    coverJpg, thumbBmp, THUMB_TARGET_WIDTH, THUMB_TARGET_HEIGHT);
-    // Explicitly close() files before calling Storage.remove()
-    thumbBmp.close();
-    if (!jpeg) {
+    const auto loaded = millis();
+    bool success = false;
+    if (jpeg) {
+      if (JpegToBmpConverter::smallCoverFits(jpeg.get(), jpegSize, width, height)) {
+        HalFile small;
+        const bool saved = Storage.openFileForWrite("EBP", smallPath, small) &&
+                           JpegToBmpConverter::jpegDataToSmallCover(jpeg.get(), jpegSize, small);
+        small.close();
+        if (saved)
+          success = fromSmallCover();
+        else
+          Storage.remove(smallPath.c_str());
+      }
+      success = success || writeThumb([&](HalFile& bmp) {
+                  return JpegToBmpConverter::jpegDataTo1BitBmpStreamWithSize(jpeg.get(), jpegSize, bmp, width, height);
+                });
+    } else {
+      const auto coverJpgTempPath = getCachePath() + "/.cover.jpg";
+      HalFile coverJpg;
+      if (!extractItemToFile(coverImageHref, coverJpgTempPath) ||
+          !Storage.openFileForRead("EBP", coverJpgTempPath, coverJpg)) {
+        return false;
+      }
+      success = writeThumb([&](HalFile& bmp) {
+        return JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(coverJpg, bmp, width, height);
+      });
       coverJpg.close();
       Storage.remove(coverJpgTempPath.c_str());
     }
 
-    if (!success) {
-      LOG_ERR("EBP", "Failed to generate thumb BMP from JPG cover image");
-      Storage.remove(getThumbBmpPath(height).c_str());
-    }
-    LOG_DBG("EBP", "Generated thumb BMP from JPG cover image, success: %s", success ? "yes" : "no");
+    if (!success) LOG_ERR("EBP", "Failed to generate thumb BMP from JPG cover image");
+    LOG_INF("EBP", "Cover %d: %s in %lums, drawn in %lums", height, jpeg ? "loaded" : "not loaded", loaded - start,
+            millis() - loaded);
     return success;
   } else if (FsHelpers::hasPngExtension(coverImageHref)) {
     LOG_DBG("EBP", "Generating thumb BMP from PNG cover image");
@@ -1173,7 +1202,8 @@ bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHre
   return false;
 }
 
-uint8_t* Epub::readItemContentsToBytes(const std::string& itemHref, size_t* size, const bool trailingNullByte) const {
+uint8_t* Epub::readItemContentsToBytes(const std::string& itemHref, size_t* size, const bool trailingNullByte,
+                                       const std::atomic<bool>* cancelled) const {
   if (itemHref.empty()) {
     LOG_DBG("EBP", "Failed to read item, empty href");
     return nullptr;
@@ -1183,33 +1213,8 @@ uint8_t* Epub::readItemContentsToBytes(const std::string& itemHref, size_t* size
 
   // Decode encrypted entries on demand in memory.
   if (decryptor && decryptor->isEncrypted(path)) {
-    const size_t plainSize = decryptor->decryptedSize(path);
-    if (plainSize > SIZE_MAX - (trailingNullByte ? 1 : 0)) return nullptr;
-    const size_t total = plainSize + (trailingNullByte ? 1 : 0);
-    uint8_t* content = static_cast<uint8_t*>(malloc(total > 0 ? total : 1));
-    if (!content) {
-      LOG_ERR("EBP", "insufficient memory for %s (%u bytes)", path.c_str(), static_cast<unsigned>(total));
-      return nullptr;
-    }
-    struct BufferSink {
-      uint8_t* data;
-      size_t capacity;
-      size_t written;
-    } state{content, plainSize, 0};
-    auto append = [](void* context, const uint8_t* data, size_t size) {
-      auto* target = static_cast<BufferSink*>(context);
-      if (size > target->capacity - target->written) return false;
-      memcpy(target->data + target->written, data, size);
-      target->written += size;
-      return true;
-    };
-    if (!decryptor->decryptToSink(path, append, &state) || state.written != plainSize) {
-      free(content);
-      LOG_ERR("EBP", "content read failed for %s", path.c_str());
-      return nullptr;
-    }
-    if (trailingNullByte) content[plainSize] = 0;
-    if (size) *size = plainSize;
+    auto* const content = readProtectedItem(*decryptor, path, size, cancelled);
+    if (!content) LOG_ERR("EBP", "content read failed for %s", path.c_str());
     return content;
   }
 

@@ -32,15 +32,9 @@
 ImageBlock::ImageBlock(const std::string& imagePath, const std::string& srcPath, int16_t width, int16_t height)
     : imagePath(imagePath), srcPath(srcPath), width(width), height(height) {}
 
-void* ImageBlock::extractCtx = nullptr;
-ImageBlock::ExtractFn ImageBlock::extractFn = nullptr;
-ImageBlock::LoadFn ImageBlock::loadFn = nullptr;
+ImageBlock::Source ImageBlock::bookSource;
 
-void ImageBlock::setExtractor(void* ctx, ExtractFn fn, LoadFn load) {
-  extractCtx = ctx;
-  extractFn = fn;
-  loadFn = load;
-}
+void ImageBlock::setExtractor(void* ctx, ExtractFn fn, LoadFn load) { bookSource = {ctx, fn, load}; }
 
 namespace {
 
@@ -458,78 +452,14 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
   // A cache read can still fail after the idle preflight check.
   if (cacheOnly) {
     rememberImageFailure(imagePath);
-    return;
-  }
-
-  // The build only header-probed the image for dimensions; pull the actual
-  // file out of the book now, on first visit to the page. In memory that saves
-  // writing it to the card and reading it back.
-  std::unique_ptr<uint8_t, decltype(&free)> data(nullptr, &free);
-  size_t fileSize = 0;
-  const bool inBook = !srcPath.empty() && extractFn && !Storage.exists(imagePath.c_str());
-  if (inBook && loadFn && (FsHelpers::hasJpgExtension(imagePath) || FsHelpers::hasPngExtension(imagePath))) {
-    data.reset(loadFn(extractCtx, srcPath.c_str(), &fileSize));
-  }
-  if (inBook && !data) {
-    LOG_DBG("IMG", "Lazy-extracting %s -> %s", srcPath.c_str(), imagePath.c_str());
-    if (!extractFn(extractCtx, srcPath.c_str(), imagePath.c_str())) {
-      LOG_ERR("IMG", "Lazy extraction failed: %s", srcPath.c_str());
-    }
-  }
-
-  // No cache - need to decode the image
-  // Check if image file exists
-  if (!data) {
-    HalFile file;
-    if (!Storage.openFileForRead("IMG", imagePath, file)) {
-      LOG_ERR("IMG", "Image file not found: %s", imagePath.c_str());
-      rememberImageFailure(imagePath);
-      renderPlaceholder(renderer, x, y);
-      return;
-    }
-    fileSize = file.size();
-    file.close();
-  }
-
-  if (fileSize == 0) {
-    LOG_ERR("IMG", "Image file is empty: %s", imagePath.c_str());
-    rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
     return;
   }
-
-  LOG_DBG("IMG", "Decoding and caching: %s", imagePath.c_str());
 
   HalMemory::PsramBuffer replay;
-  RenderConfig config;
-  if (!pxcSlotWidth && (width + 3) / 4 <= PXC_MAX_BYTES_PER_ROW &&
-      static_cast<size_t>((width + 3) / 4) * height <= PXC_MAX_CHUNKS * PXC_CHUNK_SIZE)
-    config.replayPixels = &replay;
-  config.x = x;
-  config.y = y;
-  config.maxWidth = width;
-  config.maxHeight = height;
-  config.useGrayscale = true;
-  config.useDithering = true;
-  config.performanceMode = false;
-  config.useExactDimensions = true;  // Use pre-calculated dimensions to avoid rounding mismatches
-  config.data = data.get();
-  config.dataSize = fileSize;
-  config.cachePath = cachePath;  // Enable caching during decode
-
-  ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(imagePath);
-  if (!decoder) {
-    LOG_ERR("IMG", "No decoder found for image: %s", imagePath.c_str());
-    rememberImageFailure(imagePath);
-    renderPlaceholder(renderer, x, y);
-    return;
-  }
-
-  LOG_DBG("IMG", "Using %s decoder", decoder->getFormatName());
-
-  bool success = decoder->decodeToFramebuffer(imagePath, renderer, config);
-  if (!success) {
-    LOG_ERR("IMG", "Failed to decode image: %s", imagePath.c_str());
+  const bool keeps = !pxcSlotWidth && (width + 3) / 4 <= PXC_MAX_BYTES_PER_ROW &&
+                     static_cast<size_t>((width + 3) / 4) * height <= PXC_MAX_CHUNKS * PXC_CHUNK_SIZE;
+  if (!decode(renderer, picture(x, y), bookSource, cachePath, keeps ? &replay : nullptr, nullptr)) {
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
     return;
@@ -542,7 +472,97 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
     pxcSlotWidth = width;
     pxcSlotHeight = height;
   }
-  LOG_DBG("IMG", "Decode successful");
+}
+
+bool ImageBlock::savePicture(GfxRenderer& canvas, const Picture& picture, const Source& source,
+                             const std::atomic<bool>& cancelled) {
+  if (picture.x < 0 || picture.y < 0 || picture.x + picture.width > canvas.getScreenWidth() ||
+      picture.y + picture.height > canvas.getScreenHeight()) {
+    return false;
+  }
+  const auto cachePath = getCachePath(picture.imagePath);
+  const auto partPath = cachePath + ".part";
+  if (decode(canvas, picture, source, partPath, nullptr, &cancelled) && Storage.exists(partPath.c_str())) {
+    // The old one has another size.
+    if (Storage.exists(cachePath.c_str())) Storage.remove(cachePath.c_str());
+    if (Storage.rename(partPath.c_str(), cachePath.c_str())) return true;
+    LOG_ERR("IMG", "Could not save picture: %s", cachePath.c_str());
+  }
+  if (Storage.exists(partPath.c_str())) Storage.remove(partPath.c_str());
+  return false;
+}
+
+bool ImageBlock::decode(GfxRenderer& renderer, const Picture& picture, const Source& source,
+                        const std::string& cachePath, HalMemory::PsramBuffer* replay,
+                        const std::atomic<bool>* cancelled) {
+  const auto& imagePath = picture.imagePath;
+  // The build only header-probed the image for dimensions; pull the actual
+  // file out of the book now, on first visit to the page. In memory that saves
+  // writing it to the card and reading it back.
+  const auto start = millis();
+  std::unique_ptr<uint8_t, decltype(&free)> data(nullptr, &free);
+  size_t fileSize = 0;
+  const bool inBook = !picture.srcPath.empty() && source.extract && !Storage.exists(imagePath.c_str());
+  if (inBook && source.load && (FsHelpers::hasJpgExtension(imagePath) || FsHelpers::hasPngExtension(imagePath))) {
+    data.reset(source.load(source.ctx, picture.srcPath.c_str(), &fileSize));
+  }
+  if (inBook && !data) {
+    LOG_DBG("IMG", "Lazy-extracting %s -> %s", picture.srcPath.c_str(), imagePath.c_str());
+    if (!source.extract(source.ctx, picture.srcPath.c_str(), imagePath.c_str())) {
+      LOG_ERR("IMG", "Lazy extraction failed: %s", picture.srcPath.c_str());
+    }
+  }
+
+  // No cache - need to decode the image
+  // Check if image file exists
+  if (!data) {
+    HalFile file;
+    if (!Storage.openFileForRead("IMG", imagePath, file)) {
+      LOG_ERR("IMG", "Image file not found: %s", imagePath.c_str());
+      return false;
+    }
+    fileSize = file.size();
+    file.close();
+  }
+
+  if (fileSize == 0) {
+    LOG_ERR("IMG", "Image file is empty: %s", imagePath.c_str());
+    return false;
+  }
+
+  const auto loaded = millis();
+
+  RenderConfig config;
+  config.replayPixels = replay;
+  config.x = picture.x;
+  config.y = picture.y;
+  config.maxWidth = picture.width;
+  config.maxHeight = picture.height;
+  config.useGrayscale = true;
+  config.useDithering = true;
+  config.performanceMode = false;
+  config.useExactDimensions = true;  // Use pre-calculated dimensions to avoid rounding mismatches
+  config.data = data.get();
+  config.dataSize = fileSize;
+  config.cachePath = cachePath;  // Enable caching during decode
+  config.cancelled = cancelled;
+
+  ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(imagePath);
+  if (!decoder) {
+    LOG_ERR("IMG", "No decoder found for image: %s", imagePath.c_str());
+    return false;
+  }
+
+  LOG_DBG("IMG", "Using %s decoder", decoder->getFormatName());
+
+  if (!decoder->decodeToFramebuffer(imagePath, renderer, config)) {
+    LOG_ERR("IMG", "Failed to decode image: %s", imagePath.c_str());
+    return false;
+  }
+
+  LOG_INF("IMG", "Picture of %u bytes from %s in %lums, drawn in %lums", static_cast<unsigned>(fileSize),
+          data ? "memory" : "the card", loaded - start, millis() - loaded);
+  return true;
 }
 
 bool ImageBlock::serialize(serialization::BufferedFileWriter& file) {

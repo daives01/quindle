@@ -9,6 +9,13 @@ XTC covers, thumbnails and progress live in
 `/.crosspoint/xtc_<hash>_<size>_<mtime>/`. The first access moves the
 old `xtc_<hash>` directory to preserve reading progress.
 
+## `cover.gray`
+
+A quarter-size gray copy of a large JPEG cover, from which thumbnails are made:
+`QGC1`, the JPEG's width and height as `u16`, then one byte per pixel in rows.
+Both sides are divided by four and rounded up. A file of any other length is
+made again.
+
 ## `book.bin`
 
 ### Version 14

@@ -145,6 +145,7 @@ add_subdirectory(font_manifest_reader)
 add_subdirectory(plugin_manifest_classification)
 add_subdirectory(plugin_picker_layout)
 add_subdirectory(protected_paths)
+add_subdirectory(protected_reads)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 include(host.cmake)
