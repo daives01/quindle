@@ -33,6 +33,9 @@
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/timers.h>
+#if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR)
+#include <wolfssl/ssl.h>
+#endif
 #include <time.h>
 
 #include <algorithm>
@@ -788,6 +791,19 @@ static void morningUpdateAndSleep() {
 // A boot that cannot mount the card must not confirm a new firmware image.
 static bool storageMounted = false;
 
+#if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR)
+// A TLS connection takes over 30 KB in blocks that malloc would place in internal
+// RAM. Beside Wi-Fi that leaves too little for incoming packets.
+void useTlsPsram() {
+  wolfSSL_SetAllocators(
+      [](size_t size) { return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT); },
+      [](void* block) { heap_caps_free(block); },
+      [](void* block, size_t size) {
+        return heap_caps_realloc_prefer(block, size, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
+      });
+}
+#endif
+
 void setup() {
   BoardConfig::holdPowerRails();
 
@@ -804,6 +820,9 @@ void setup() {
 #endif
 
   HalSystem::begin();
+#if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR)
+  useTlsPsram();
+#endif
   // checkPanic() clears the watchdog capture marker after a successful SD
   // dump, so retain the boot classification for the later activity route.
   const bool rebootedFromPanic = HalSystem::isRebootFromPanic();

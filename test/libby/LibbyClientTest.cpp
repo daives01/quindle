@@ -164,6 +164,46 @@ TEST_F(LibbyTest, RenewsALapsedTokenOnce) {
   EXPECT_EQ(http.count("/chip/sync"), 2u);
 }
 
+TEST_F(LibbyTest, RefusedRenewalNeedsLinking) {
+  link();
+  http.on("/chip/sync", 403, R"({"result":"missing_chip"})");
+  http.on("/chip?", 403, R"({"result":"missing_chip"})");
+  std::vector<Loan> loans;
+  EXPECT_EQ(client.sync(loans).error, Error::NotLinked);
+  EXPECT_EQ(http.count("/chip/sync"), 1u);
+}
+
+TEST_F(LibbyTest, RenewsBeforeTheTokenLapses) {
+  const int64_t now = world.platform.nowMs() / 1000;
+  ASSERT_GT(now, 0);
+  const auto linkUntil = [&](const int64_t expires) {
+    const std::string claims = R"({"chip":{"id":"abc-def"},"exp":)" + std::to_string(expires) + "}";
+    const std::string token = "h." + base64(reinterpret_cast<const uint8_t*>(claims.data()), claims.size()) + ".s";
+    world.files.files[LIBBY_SESSION_PATH] =
+        R"({"identity":")" + token + R"(","chipId":"chip","cards":[{"name":"city","library":"City"}]})";
+    http.routes.clear();
+    http.requests.clear();
+    http.on("/chip/sync", 200, SYNC);
+    return client.load().ok();
+  };
+  std::vector<Loan> loans;
+  ASSERT_TRUE(linkUntil(now + 6 * 86400));
+  ASSERT_TRUE(client.sync(loans).ok());
+  EXPECT_EQ(http.count("/chip?"), 0u);
+
+  ASSERT_TRUE(linkUntil(now + 2 * 86400));
+  http.on("/chip?", 200, R"({"identity":"new","chip":"c"})");
+  ASSERT_TRUE(client.sync(loans).ok());
+  EXPECT_EQ(*header(http.requests.back(), "Authorization"), "Bearer new");
+  EXPECT_NE(world.files.files[LIBBY_SESSION_PATH].find("\"new\""), std::string::npos);
+
+  // A failed early renewal does not stop the sync.
+  ASSERT_TRUE(linkUntil(now + 2 * 86400));
+  http.on("/chip?", 500, "{}");
+  EXPECT_TRUE(client.sync(loans).ok());
+  EXPECT_EQ(http.count("/chip?"), 1u);
+}
+
 TEST_F(LibbyTest, ErrorReplies) {
   link();
   std::vector<Loan> loans;

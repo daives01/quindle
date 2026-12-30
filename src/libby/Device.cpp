@@ -2,6 +2,8 @@
 
 #include <BookKey.h>
 #include <DeviceSecret.h>
+#include <FsHelpers.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <ResumableFetch.h>
@@ -43,6 +45,13 @@ bool append(std::string& body, const uint8_t* data, const size_t size, const siz
   return true;
 }
 
+// Only the server's name: addresses carry tokens.
+void logRequest(const char* what, const std::string& url, const int status, const unsigned long start) {
+  const auto heap = HalMemory::getInternalHeap();
+  LOG_INF("LIBBY", "%s %.60s: %d in %lu ms, internal RAM %zu, lowest %zu", what, freeink::fetchOrigin(url).c_str(),
+          status, millis() - start, heap.freeBytes, heap.minFreeBytes);
+}
+
 std::string testBase(const char* name, const char* production) {
 #ifdef SIMULATOR
   if (const char* base = getenv(name)) return base;
@@ -53,6 +62,13 @@ std::string testBase(const char* name, const char* production) {
 }  // namespace
 
 Reply DeviceHttp::send(const Request& request) {
+  const unsigned long start = millis();
+  const Reply reply = exchange(request);
+  logRequest(request.method, request.url, reply.status, start);
+  return reply;
+}
+
+Reply DeviceHttp::exchange(const Request& request) {
   Reply reply;
   const WifiPowerSaveGuard fullPower;
   const freeink::SecureHttpClient::AbortCallback abort = request.beforeSend ? nullptr : cancelled_;
@@ -111,6 +127,7 @@ Reply DeviceHttp::send(const Request& request) {
 Status DeviceHttp::download(const std::string& url, const std::string& path) {
   close();
   received = total = 0;
+  const unsigned long start = millis();
   const std::string folder = path.substr(0, path.rfind('/'));
   if (!folder.empty() && !Storage.ensureDirectoryExists(folder.c_str())) return Error::Card;
 
@@ -131,6 +148,8 @@ Status DeviceHttp::download(const std::string& url, const std::string& path) {
   };
   const freeink::FetchResult result = freeink::fetchResumable(
       url, {}, [](freeink::SecureHttpClient& http, bool) { configure(http); }, sink, cancelled_);
+  logRequest("Book", url, result.status, start);
+  LOG_INF("LIBBY", "Book: %zu of %zu bytes", result.bytes, result.total);
   if (!buffer.close(file)) return Error::Card;
   if (result.aborted || cancelled_()) return Error::Cancelled;
   if (result.stopped) return Error::Card;
@@ -183,6 +202,19 @@ bool DeviceFiles::remove(const std::string& path) {
 
 bool DeviceFiles::replace(const std::string& from, const std::string& to) {
   return Storage.replaceFile(from.c_str(), to.c_str());
+}
+
+std::vector<std::string> DeviceFiles::list(const std::string& folder, const char* extension) {
+  std::vector<std::string> paths;
+  HalFile dir = Storage.open(folder.c_str());
+  if (!dir || !dir.isDirectory()) return paths;
+  char name[256];
+  for (HalFile entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+    if (entry.isDirectory() || entry.getName(name, sizeof(name)) == 0 || name[0] == '.') continue;
+    if (!FsHelpers::checkFileExtension(std::string_view(name), extension)) continue;
+    paths.push_back((folder == "/" ? "" : folder) + "/" + name);
+  }
+  return paths;
 }
 
 // Local file header at the start, end record near the end.

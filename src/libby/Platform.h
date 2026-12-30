@@ -85,6 +85,8 @@ class Files {
   virtual bool exists(const std::string& path) = 0;
   virtual bool remove(const std::string& path) = 0;
   virtual bool replace(const std::string& from, const std::string& to) = 0;
+  // Full paths of the folder's files with this extension, without hidden ones.
+  virtual std::vector<std::string> list(const std::string& folder, const char* extension) = 0;
   virtual bool isEpub(const std::string& path) = 0;
   // The device-wrapped content key next to a book. See lib/Epub/BookKey.h.
   virtual bool writeKey(const std::string& book, const uint8_t (&key)[16], int64_t expires) = 0;

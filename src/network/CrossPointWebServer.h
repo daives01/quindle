@@ -59,7 +59,8 @@ class CrossPointWebServer {
   ~CrossPointWebServer();
 
   // Start the web server (call after WiFi is connected)
-  void begin(GfxRenderer& renderer);
+  // `pagesOnly` leaves out bulk uploads and discovery, which need internal RAM.
+  void begin(GfxRenderer& renderer, bool pagesOnly = false);
 
   // Stop the web server
   void stop();
@@ -75,6 +76,8 @@ class CrossPointWebServer {
   // Whether the reader can open library books, and whether it is signing in.
   bool libbyReady();
   bool libbyBusy() const;
+  // The ACSM file added on the /libby page, or empty.
+  std::string libbyFile() const;
 
   // An HTTP upload holds handleClient() until its body is read, so this is polled on each chunk.
   // Returning true drops the client: the upload aborts and its partial file is removed.
@@ -131,6 +134,8 @@ class CrossPointWebServer {
   std::unique_ptr<news::Setup> newsSetup_;  // created on first use
   void handleLibbyStatus();                 // GET /api/libby
   void handleLibbyActivate();               // POST /api/libby/activate
+  void handleLibbyAcsm();                   // POST /api/libby/acsm
+  bool rejectOtherOrigin() const;
   libby::Setup* libbySetup();
   std::unique_ptr<libby::Setup> libbySetup_;  // created on first use
   void handleGetSettings() const;

@@ -4,6 +4,9 @@
 #include <Memory.h>
 
 #include "Codec.h"
+#include "Shelf.h"
+#include "util/BooksFolder.h"
+#include "util/StringUtils.h"
 
 namespace libby {
 
@@ -55,6 +58,16 @@ bool Setup::activate(std::string user, std::string password, const bool retry) {
     wipe(password.data(), password.size());
     if (!result_.ok()) LOG_ERR("LIBBY", "Activation: %d %s", static_cast<int>(result_.error), result_.code.c_str());
   });
+}
+
+Status Setup::saveAcsm(const std::string& acsm) {
+  const std::string title = Shelf::acsmTitle(acsm);
+  if (title.empty()) return Error::Reply;
+  const std::string folder = booksfolder::forNewBooks();
+  const std::string path = folder + "/" + StringUtils::sanitizeFilename(title, Shelf::MAX_NAME_BYTES) + ".acsm";
+  if (!device_ || folder.empty() || !device_->files.write(path, acsm)) return Error::Card;
+  acsmPath_ = path;
+  return {};
 }
 
 void Setup::describe(JsonDocument& out) {

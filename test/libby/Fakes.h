@@ -39,6 +39,15 @@ struct FakeFiles : Files {
     files.erase(from);
     return true;
   }
+  std::vector<std::string> list(const std::string& folder, const char* extension) override {
+    std::vector<std::string> paths;
+    for (const auto& [path, data] : files) {
+      const size_t slash = path.rfind('/'), dot = path.rfind('.');
+      if (path.substr(0, slash ? slash : 1) == folder && dot != std::string::npos && path.substr(dot) == extension)
+        paths.push_back(path);
+    }
+    return paths;
+  }
   bool isEpub(const std::string& path) override { return files[path].rfind("PK", 0) == 0; }
   bool writeKey(const std::string& book, const uint8_t (&key)[16], int64_t expires) override {
     if (unwritable.count(book + ".key")) return false;

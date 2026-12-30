@@ -18,6 +18,8 @@ constexpr size_t MAX_SYNC_BYTES = 2 * 1024 * 1024;
 constexpr size_t MAX_LOANS = 200;
 constexpr size_t MAX_CARDS = 50;
 constexpr size_t MAX_FIELD = 300;
+// A token lasts a week.
+constexpr int64_t RENEW_BEFORE_S = 4 * 24 * 3600;
 
 // Reader formats, best first. Open books need no licence.
 constexpr const char* FORMATS[] = {"ebook-epub-open", "ebook-epub-adobe"};
@@ -49,8 +51,12 @@ std::string resultCode(const std::string& body) {
   return plain ? code : std::string();
 }
 
-// The first part of the chip id named in the identity token.
-std::string shortChipId(const std::string& identity) {
+struct Token {
+  std::string chip;     // the first part of the chip id
+  int64_t expires = 0;  // epoch seconds, 0 when unknown
+};
+
+Token readToken(const std::string& identity) {
   const size_t first = identity.find('.');
   if (first == std::string::npos) return {};
   const size_t second = identity.find('.', first + 1);
@@ -60,10 +66,11 @@ std::string shortChipId(const std::string& identity) {
   const Bytes json = unbase64(payload);
   JsonDocument filter;
   filter["chip"]["id"] = true;
+  filter["exp"] = true;
   JsonDocument doc;
   if (json.empty() || deserializeJson(doc, json.data(), json.size(), DeserializationOption::Filter(filter))) return {};
   const std::string id = text(doc["chip"]["id"]);
-  return id.substr(0, id.find('-'));
+  return {id.substr(0, id.find('-')), doc["exp"] | int64_t{0}};
 }
 
 std::string pickFormat(const JsonArrayConst formats) {
@@ -161,7 +168,7 @@ Status LibbyClient::rechip(const bool authenticated) {
   request.method = "POST";
   request.url = base_ + "/chip?c=" + percentEncode(CLIENT_VERSION) + "&s=0";
   if (authenticated) {
-    const std::string chip = shortChipId(identity_);
+    const std::string chip = readToken(identity_).chip;
     if (!chip.empty()) request.url += "&v=" + percentEncode(chip);
   }
   request.headers = {{"Accept", "application/json"},
@@ -178,6 +185,8 @@ Status LibbyClient::rechip(const bool authenticated) {
   if (reply.status < 0) return Error::Network;
   if (!reply.ok()) {
     const std::string code = resultCode(reply.body);
+    // Libby no longer knows this token. Only linking again helps.
+    if (authenticated && code == "missing_chip") return {Error::NotLinked, code};
     return {code == "client_upgrade_required" ? Error::Outdated : Error::Server, code};
   }
   JsonDocument doc;
@@ -207,7 +216,7 @@ Status LibbyClient::call(const char* method, const std::string& url, const std::
     if (reply.status < 0) return Error::Network;
     if (reply.ok()) return {};
     const std::string code = resultCode(reply.body);
-    // The token lasts about a week. The old one can be traded for a new one.
+    // The old token can be traded for a new one.
     if (attempt == 0 && reply.status == 403 && code == "missing_chip") {
       if (const Status renewed = rechip(true); !renewed.ok()) return renewed;
       if (!save()) return Error::Card;
@@ -335,6 +344,13 @@ Status LibbyClient::parseSync(const std::string& json, std::vector<Loan>& loans,
 }
 
 Status LibbyClient::sync(std::vector<Loan>& loans) {
+  const int64_t now = platform_.nowMs() / 1000;
+  const int64_t expires = readToken(identity_).expires;
+  if (now > 0 && expires > now && expires - now < RENEW_BEFORE_S) {
+    // The current token still works if this fails.
+    if (rechip(true).ok() && !save()) return Error::Card;
+    if (platform_.cancelled()) return Error::Cancelled;
+  }
   Reply reply;
   if (const Status status = call("GET", base_ + "/chip/sync", "", "application/json", reply, true); !status.ok()) {
     return status;

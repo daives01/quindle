@@ -67,6 +67,7 @@
 #include "html/js/jszip_minJs.generated.h"
 #include "html/js/plugin_hostJs.generated.h"
 #include "libby/Setup.h"
+#include "libby/Shelf.h"
 #include "news/NewsSetup.h"
 #include "util/BookCacheUtils.h"
 #include "util/BooksFolder.h"
@@ -366,6 +367,7 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
          nullptr},
         {"/api/libby", HTTP_GET, [](S& s) { s.handleLibbyStatus(); }, nullptr},
         {"/api/libby/activate", HTTP_POST, [](S& s) { s.handleLibbyActivate(); }, nullptr},
+        {"/api/libby/acsm", HTTP_POST, [](S& s) { s.handleLibbyAcsm(); }, nullptr},
 
         {"/fonts", HTTP_GET, [](S& s) { s.handleFontsPage(); }, nullptr},
         {"/api/fonts", HTTP_GET, [](S& s) { s.handleFontList(); }, nullptr},
@@ -404,7 +406,7 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
   CrossPointWebServer& owner_;
 };
 
-void CrossPointWebServer::begin(GfxRenderer& renderer) {
+void CrossPointWebServer::begin(GfxRenderer& renderer, const bool pagesOnly) {
   if (running) {
     LOG_DBG("WEB", "Web server already running");
     return;
@@ -436,8 +438,8 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   server = makeUniqueNoThrow<CrossPointHttpServer>(port);
   auto routes = makeUniqueNoThrow<RouteHandler>(*this);
   auto dav = makeUniqueNoThrow<WebDAVHandler>();
-  wsServer = makeUniqueNoThrow<WebSocketsServer>(wsPort);
-  if (!server || !routes || !dav || !wsServer) {
+  if (!pagesOnly) wsServer = makeUniqueNoThrow<WebSocketsServer>(wsPort);
+  if (!server || !routes || !dav || (!pagesOnly && !wsServer)) {
     LOG_ERR("WEB", "OOM: transfer servers");
     server.reset();
     wsServer.reset();
@@ -501,11 +503,13 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   LOG_DBG("WEB", "Starting WebSocket server on port %d...", wsPort);
   std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
   wsInstance = const_cast<CrossPointWebServer*>(this);
-  wsServer->begin();
-  wsServer->onEvent(wsEventCallback);
-  LOG_DBG("WEB", "WebSocket server started");
+  if (wsServer) {
+    wsServer->begin();
+    wsServer->onEvent(wsEventCallback);
+    LOG_DBG("WEB", "WebSocket server started");
+    openDiscoverySocket();
+  }
 
-  openDiscoverySocket();
   LOG_DBG("WEB", "Discovery UDP %s on port %d", discoverySocket >= 0 ? "enabled" : "failed", LOCAL_UDP_PORT);
 
   // Do not subscribe the serving task to the task watchdog. Arduino WebServer
@@ -1590,6 +1594,8 @@ bool CrossPointWebServer::libbyReady() { return libbySetup() && libbySetup()->re
 
 bool CrossPointWebServer::libbyBusy() const { return libbySetup_ && libbySetup_->busy(); }
 
+std::string CrossPointWebServer::libbyFile() const { return libbySetup_ ? libbySetup_->acsmPath() : std::string(); }
+
 void CrossPointWebServer::handleLibbyStatus() {
   if (!libbySetup()) {
     server->send(503, "application/json", "{\"error\":\"out of memory\"}");
@@ -1600,13 +1606,37 @@ void CrossPointWebServer::handleLibbyStatus() {
   sendJson(doc);
 }
 
-void CrossPointWebServer::handleLibbyActivate() {
-  // CORS is open for the file API. An account may only be added from this page.
+// CORS is open for the file API. The account may only be used from this page.
+bool CrossPointWebServer::rejectOtherOrigin() const {
   const String origin = server->header("Origin");
-  if (!origin.isEmpty() && origin != "http://" + server->header("Host")) {
-    server->send(403, "application/json", "{\"error\":\"wrong origin\"}");
+  if (origin.isEmpty() || origin == "http://" + server->header("Host")) return false;
+  server->send(403, "application/json", "{\"error\":\"wrong origin\"}");
+  return true;
+}
+
+void CrossPointWebServer::handleLibbyAcsm() {
+  if (rejectOtherOrigin()) return;
+  const String& acsm = server->arg("plain");
+  if (acsm.isEmpty() || acsm.length() > libby::Shelf::MAX_ACSM_BYTES) {
+    server->send(400, "application/json", "{\"error\":\"not an ACSM file\"}");
     return;
   }
+  if (!libbySetup()) {
+    server->send(503, "application/json", "{\"error\":\"out of memory\"}");
+    return;
+  }
+  const libby::Status status = libbySetup()->saveAcsm(std::string(acsm.c_str(), acsm.length()));
+  if (status.error == libby::Error::Reply) {
+    server->send(400, "application/json", "{\"error\":\"not an ACSM file\"}");
+  } else if (!status.ok()) {
+    server->send(500, "application/json", "{\"error\":\"card\"}");
+  } else {
+    server->send(200, "application/json", "{}");
+  }
+}
+
+void CrossPointWebServer::handleLibbyActivate() {
+  if (rejectOtherOrigin()) return;
   JsonDocument doc;
   if (!readJsonBody(doc)) return;
   std::string user = doc["user"] | "";

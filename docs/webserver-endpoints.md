@@ -21,7 +21,7 @@ the IP address shown on the device screen.
 | `GET` | `/fonts` | SD-card font manager page |
 | `GET` | `/plugins` | Plugins page (web settings of SD-card plugins) |
 | `GET` | `/news` | News feed management |
-| `GET` | `/libby` | ByteBooks ID sign-in for the Libby app |
+| `GET` | `/libby` | ByteBooks ID sign-in and `.acsm` files |
 | `GET` | `/js/jszip.min.js` | JavaScript asset used by the file manager |
 | `GET` | `/js/epub-optimizer.js` | File manager EPUB optimizer, loaded with JSZip only when needed |
 | `GET` | `/js/plugin-host.js` | Browser plugin host shared by the Plugins, File Manager, and `/plugins-run` pages |
@@ -510,6 +510,15 @@ activation again. If the lost one had worked, this uses a second activation.
 - **Success:** `202 {}`.
 - **Errors:** `400` for missing fields; `403 {"error":"wrong origin"}` for a request
   from another site; `409 {"error":"not possible now"}` while busy.
+
+### `POST /api/libby/acsm`
+
+Saves an `.acsm` file with the books. The Libby app downloads its book. The body is
+the file, sent as `text/plain`, at most 64 KB.
+
+- **Success:** `200 {}`.
+- **Errors:** `400` for any other file; `403` as above; `500` when the card cannot be
+  written; `503` when out of memory.
 
 ## WebSocket Upload
 

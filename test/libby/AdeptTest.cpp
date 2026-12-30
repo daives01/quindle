@@ -375,6 +375,60 @@ TEST_F(ShelfTest, SavesOnlyTheEncryptedBookItsLicenseAndWrappedKey) {
   EXPECT_TRUE(restarted.onReader(restarted.loans()[0]));
 }
 
+std::string acsmFor(const char* title) {
+  std::string acsm = ACSM;
+  return acsm.replace(acsm.find(">T<") + 1, 1, title);
+}
+
+TEST_F(ShelfTest, AddsAnAcsmFile) {
+  http.on("/Fulfill", 200, fulfillment());
+  files.files["/Books/x.acsm"] = ACSM;
+  ASSERT_TRUE(shelf.add("/Books/x.acsm", adept, account).ok());
+  EXPECT_EQ(files.keys["/Books/T.epub"], 1893553445);
+  EXPECT_TRUE(files.exists("/Books/T.epub.rights"));
+  EXPECT_FALSE(files.exists("/Books/x.acsm"));
+  EXPECT_TRUE(shelf.loans()[0].path.empty());
+}
+
+TEST_F(ShelfTest, DownloadPrefersAFileOnTheCard) {
+  http.on("/Fulfill", 200, fulfillment());
+  files.files["/Books/other.acsm"] = acsmFor("A: Bookshop");
+  files.files["/URLLink.acsm"] = acsmFor("a: book: A Novel");
+  ASSERT_TRUE(download().ok());
+  EXPECT_EQ(http.count("/fulfill/"), 0u);  // Libby is not asked
+  EXPECT_FALSE(files.exists("/URLLink.acsm"));
+  EXPECT_TRUE(files.exists("/Books/other.acsm"));
+  Shelf restarted(world.platform, "/Books");
+  ASSERT_TRUE(restarted.load());
+  EXPECT_EQ(restarted.loans()[0].path, "/Books/A_ Book.epub");
+  EXPECT_TRUE(restarted.onReader(restarted.loans()[0]));
+}
+
+TEST_F(ShelfTest, RefusedFilesStayAndANewerOneWorks) {
+  http.on("/Fulfill", 200, "<error data=\"E_ADEPT_REQUEST_EXPIRED\"/>");
+  http.on("/Fulfill", 200, "<error data=\"E_ADEPT_REQUEST_EXPIRED\"/>");
+  http.on("/Fulfill", 200, fulfillment());
+  files.files["/Books/1.acsm"] = acsmFor("A: Book");
+  EXPECT_EQ(download().code, "E_ADEPT_REQUEST_EXPIRED");
+  EXPECT_EQ(http.count("/fulfill/"), 0u);
+  EXPECT_TRUE(files.exists("/Books/1.acsm"));
+  files.files["/Books/2.acsm"] = acsmFor("A: Book");
+  EXPECT_TRUE(download().ok());
+  EXPECT_FALSE(files.exists("/Books/2.acsm"));
+}
+
+TEST_F(ShelfTest, RefusesUnusableFiles) {
+  http.on("/Fulfill", 200, fulfillment("2026-12-25T00:00:00Z"));
+  files.files["/a.acsm"] = "<html/>";
+  files.files["/b.acsm"] = ACSM;
+  const auto before = files.files;
+  EXPECT_EQ(shelf.add("/a.acsm", adept, account).error, Error::Reply);
+  EXPECT_TRUE(http.requests.empty());
+  EXPECT_EQ(shelf.add("/b.acsm", adept, account).error, Error::Expired);
+  EXPECT_TRUE(http.downloads.empty());
+  EXPECT_EQ(files.files, before);
+}
+
 TEST_F(ShelfTest, FulfillmentCacheSurvivesRestartAndFailedWritesKeepActivation) {
   files.files[CREDENTIAL] = AccountStore::formatCredential(account);
   AccountStore saved(files, "");

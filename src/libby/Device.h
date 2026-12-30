@@ -25,6 +25,8 @@ class DeviceHttp final : public Http {
   std::atomic<size_t> total{0};
 
  private:
+  Reply exchange(const Request& request);
+
   freeink::SecureHttpClient session;
   std::function<bool()> cancelled_;
 };
@@ -36,6 +38,7 @@ class DeviceFiles final : public Files {
   bool exists(const std::string& path) override;
   bool remove(const std::string& path) override;
   bool replace(const std::string& from, const std::string& to) override;
+  std::vector<std::string> list(const std::string& folder, const char* extension) override;
   bool isEpub(const std::string& path) override;
   bool writeKey(const std::string& book, const uint8_t (&key)[16], int64_t expires) override;
   bool readKeyExpiry(const std::string& book, int64_t& expires) override;

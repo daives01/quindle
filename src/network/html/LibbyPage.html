@@ -27,6 +27,12 @@
       <button class="btn btn-primary" type="submit">Activate this reader</button>
       <p>No ByteBooks ID yet? <a href="https://dtsbytebooks.com/register" target="_blank" rel="noopener">Create one</a>. If you have an Adobe ID, use the same email and tick the box to migrate it.</p>
     </form>
+    <form id="add" hidden>
+      <label for="acsm">Add a library book</label>
+      <input id="acsm" type="file" required />
+      <button class="btn btn-primary" type="submit">Add to reader</button>
+      <p>At <a href="https://libbyapp.com" target="_blank" rel="noopener">libbyapp.com</a>, open your loan and choose to read it with another app. Add the .acsm file here before opening it anywhere else.</p>
+    </form>
     <button class="btn btn-primary" id="retry" type="button" hidden>Try again</button>
   </div>
 </main>
@@ -37,6 +43,8 @@
   const user = document.getElementById('user');
   const password = document.getElementById('password');
   const retry = document.getElementById('retry');
+  const add = document.getElementById('add');
+  const acsm = document.getElementById('acsm');
   let account = '';
 
   const errors = {
@@ -54,11 +62,12 @@
     account = reply.account || '';
     form.hidden = reply.state !== 'missing';
     retry.hidden = reply.state !== 'pending';
+    add.hidden = reply.state !== 'ready';
     if (reply.state === 'busy') {
       message.textContent = 'Activating… Keep the reader on.';
       setTimeout(refresh, 1500);
     } else if (reply.state === 'ready') {
-      message.textContent = (account ? 'Signed in as ' + account + '. ' : '') + 'Continue on the reader.';
+      message.textContent = (account ? 'Signed in as ' + account + '.' : 'Signed in.');
     } else if (reply.state === 'pending') {
       message.textContent = 'The activation for ' + account + ' got no answer. It may have worked.' +
         (reply.code ? ' (' + reply.code + ')' : '');
@@ -106,6 +115,25 @@
   retry.addEventListener('click', async () => {
     if (await showWebConfirm('Try again for ' + account + '? If the last attempt worked, this uses a second activation.')) {
       activate({ user: account, retry: true });
+    }
+  });
+  add.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const file = await acsm.files[0].slice(0, 65536).text();
+    if (!file.includes('fulfillmentToken')) {
+      message.textContent = 'This is not an .acsm file.';
+      return;
+    }
+    try {
+      const response = await fetch('/api/libby/acsm', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: file });
+      if (response.ok) {
+        add.hidden = true;
+        message.textContent = 'Added. Continue in Libby on the reader.';
+      } else {
+        message.textContent = response.status === 400 ? 'This is not an .acsm file.' : errors.card;
+      }
+    } catch (e) {
+      message.textContent = 'Could not reach the reader. Open the book in Libby on it and try again.';
     }
   });
   refresh();

@@ -1,9 +1,9 @@
 #include "LibbyActivity.h"
 
 #include <Arduino.h>
-#include <ESPmDNS.h>
 #include <FontCacheManager.h>
 #include <FreeInkUIIcon.h>
+#include <HalMemory.h>
 #include <I18n.h>
 #include <LibraryBuilder.h>
 #include <Logging.h>
@@ -13,7 +13,6 @@
 #include <cinttypes>
 #include <ctime>
 
-#include "Branding.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/CatalogScreens.h"
@@ -32,13 +31,20 @@ using libby::Error;
 using libby::Status;
 
 namespace {
+constexpr char LOG_PATH[] = "/.crosspoint/libby-log.txt";
 constexpr int CODE_ROUNDS = 5;
 constexpr int POLLS_PER_CODE = 30;
 constexpr int POLL_INTERVAL_MS = 2000;
 // Time for the setup page to collect its last answer.
 constexpr unsigned long SETUP_LINGER_MS = 4000;
+constexpr unsigned long UPLOAD_LINGER_MS = 1000;
 constexpr int16_t QR_SIZE = 198;
 constexpr size_t MAX_CREDENTIAL = 255;
+
+void logHeap(const char* when) {
+  const auto heap = HalMemory::getInternalHeap();
+  LOG_INF("LIBBY", "Internal RAM %s: %zu free, %zu largest", when, heap.freeBytes, heap.largestBlockBytes);
+}
 
 std::string dayOf(const int64_t epoch) {
   if (epoch <= 0) return {};
@@ -75,6 +81,9 @@ void LibbyActivity::onEnter() {
         self->enterAccount();
       },
       this);
+  app.on(
+      ACTION_TRANSFER,
+      [](const fui::ActionEvent&, void* user) { static_cast<LibbyActivity*>(user)->transferAnotherWay(); }, this);
 
   device = makeUniqueNoThrow<libby::Device>([this] { return worker.cancelled(); });
   if (device) shelf = makeUniqueNoThrow<libby::Shelf>(device->platform, booksfolder::forNewBooks());
@@ -97,8 +106,7 @@ void LibbyActivity::onEnter() {
 void LibbyActivity::onExit() {
   Activity::onExit();
   worker.stop();
-  if (server) MDNS.end();
-  server.reset();
+  closeServer();
   if (WiFi.getMode() != WIFI_MODE_NULL) {
     WiFi.disconnect(false);
     delay(30);
@@ -146,6 +154,7 @@ void LibbyActivity::startBrowse() {
       startWork([this] { return link(); });
       break;
     case Task::Setup:
+    case Task::Upload:
       startSetup();
       break;
     case Task::SignIn:
@@ -163,8 +172,10 @@ void LibbyActivity::startBrowse() {
       device->http.received = device->http.total = 0;
       beginDownload(rows[downloadIndex].title);
       startWork([this] {
-        const Status status = shelf->download(downloadIndex, device->libby, device->adept,
-                                              accountReady ? &device->store.account() : nullptr);
+        libby::Account* account = accountReady ? &device->store.account() : nullptr;
+        const Status status = account && !acsmPath.empty()
+                                  ? shelf->add(acsmPath, device->adept, *account)
+                                  : shelf->download(downloadIndex, device->libby, device->adept, account);
         if (status.ok() && accountReady && !shelf->loans()[downloadIndex].isOpenFormat() && !device->store.saveCaches())
           LOG_ERR("LIBBY", "Could not save fulfillment cache");
         return status;
@@ -214,7 +225,7 @@ Status LibbyActivity::link() {
       bool entered = false;
       const Status status = device->libby.pollLink(code, entered);
       // A dropped poll loses nothing; a lapsed code gets replaced.
-      if (status.error == Error::Server) break;
+      if (status.error == Error::Server || status.error == Error::NotLinked) break;
       if (!status.ok() && status.error != Error::Network) return status;
       if (!entered) continue;
       claiming = true;
@@ -235,10 +246,24 @@ void LibbyActivity::workFinished() {
     accountReady = device->store.load() == libby::AccountState::Ready;
     if (accountReady && workStatus.ok() && !homeAfterCancel) return accountAdded();
   }
+  if (task == Task::Download && !workStatus.ok()) {
+    LOG_ERR("LIBBY", "Download: %d %s", static_cast<int>(workStatus.error), workStatus.code.c_str());
+    device->files.write(LOG_PATH, getLastLogs());
+  }
   if (homeAfterCancel) return onGoHome();
   if (workStatus.error == Error::Cancelled) return listLoaded ? showList() : finish();
   if (!workStatus.ok()) {
-    if (workStatus.error == Error::NotLinked && task == Task::Refresh) return begin(Task::Link);
+    // Libby may refuse downloads outside its own apps. Its website still gives the file.
+    if (task == Task::Download && workStatus.error == Error::Server && !shelf->loans()[downloadIndex].isOpenFormat()) {
+      char hint[256];
+      snprintf(hint, sizeof(hint), tr(STR_LIBBY_UPLOAD_HINT), workStatus.code.c_str());
+      uploadHint = hint;
+      acsmPath.clear();
+      return begin(Task::Upload);
+    }
+    if (workStatus.error == Error::NotLinked && (task == Task::Refresh || task == Task::Download)) {
+      return begin(Task::Link);
+    }
     return failWith(workStatus);
   }
   if (task == Task::Download) library::markLibraryIndexDirty();
@@ -294,6 +319,7 @@ void LibbyActivity::activateIndex(const int index) {
   app.clearTapFlash();
   if (!rows[index].path.empty()) return onSelectBook(rows[index].path);
   downloadIndex = index;
+  acsmPath.clear();
   const bool blocked = !accountReady && !shelf->loans()[index].isOpenFormat();
   begin(blocked ? Task::Setup : Task::Download);
 }
@@ -341,17 +367,18 @@ void LibbyActivity::failWith(const Status& status) {
   fail(message, status.code);
 }
 
-// The account needs a password, which is easier to type on a phone or computer.
+// A password or a file comes from a phone or computer.
 void LibbyActivity::startSetup() {
   setupDoneAt = 0;
+  delay(50);  // the idle task frees the stack of the work that led here
+  logHeap("before the page");
   server = makeUniqueNoThrow<CrossPointWebServer>();
-  if (server) server->begin(renderer);
+  if (server) server->begin(renderer, /*pagesOnly=*/true);
+  logHeap("with the page");
   if (!server || !server->isRunning()) {
     server.reset();
     return fail(StrId::STR_CONNECTION_FAILED);
   }
-  MDNS.end();
-  MDNS.begin(branding::HOSTNAME);
   address = std::string("http://") + WiFi.localIP().toString().c_str() + "/libby";
   state = SETUP;
   requestUpdate();
@@ -362,15 +389,28 @@ void LibbyActivity::setupLoop() {
     resetTaskWatchdogIfSubscribed();
     server->handleClient();
   }
-  if (setupDoneAt == 0) {
-    if (!server->libbyReady()) return;
-    setupDoneAt = millis();
+  const bool upload = task == Task::Upload;
+  if (upload ? server->libbyFile().empty() : !server->libbyReady()) {
+    setupDoneAt = 0;
+    return;
   }
-  if (millis() - setupDoneAt < SETUP_LINGER_MS) return;
-  MDNS.end();
-  server.reset();
+  if (setupDoneAt == 0) setupDoneAt = millis();
+  if (millis() - setupDoneAt < (upload ? UPLOAD_LINGER_MS : SETUP_LINGER_MS)) return;
+  // The page closes first: it and a download do not fit in internal RAM together.
+  if (upload) acsmPath = server->libbyFile();
+  closeServer();
+  if (upload) return begin(Task::Download);
   accountReady = device->store.load() == libby::AccountState::Ready;
   accountAdded();
+}
+
+void LibbyActivity::closeServer() { server.reset(); }
+
+// A cable or hotspot can bring the file too: a download looks for it on the card.
+void LibbyActivity::transferAnotherWay() {
+  if (state != SETUP || task != Task::Upload) return;
+  closeServer();
+  activityManager.goToFileTransfer();
 }
 
 void LibbyActivity::accountAdded() {
@@ -386,9 +426,8 @@ void LibbyActivity::wipePassword() {
 // The same sign-in without a phone. The page closes first: only one of the two
 // may use an activation.
 void LibbyActivity::enterAccount() {
-  if (state != SETUP || !server || server->libbyBusy() || setupDoneAt != 0) return;
-  MDNS.end();
-  server.reset();
+  if (state != SETUP || task != Task::Setup || !server || server->libbyBusy() || setupDoneAt != 0) return;
+  closeServer();
   const libby::AccountState saved = device->store.load();
   if (saved == libby::AccountState::Damaged) return fail(StrId::STR_LIBBY_ACCOUNT_DAMAGED);
   const libby::Checkpoint* checkpoint = device->store.checkpoint();
@@ -485,14 +524,16 @@ bool LibbyActivity::handleCustomInput() {
     return true;
   }
   if (state == SETUP) {
+    if (!server) return true;
     if (mappedInput.wasReleased(MappedInputManager::Button::Back) && !server->libbyBusy()) {
-      MDNS.end();
-      server.reset();
+      closeServer();
       showList();
       return true;
     }
     routeTouch(mappedInput);
-    if (state == SETUP && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) enterAccount();
+    if (state == SETUP && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      task == Task::Upload ? transferAnotherWay() : enterAccount();
+    }
     return true;
   }
   // Up on the first row refreshes, for readers without touch.
@@ -548,27 +589,28 @@ void LibbyActivity::buildScreen(UiScreen& screen) {
   if (state == SETUP) {
     fui::TextStyle centered = screen.theme().bodyText;
     centered.align = fui::TextAlign::Center;
-    centered.maxLines = 3;
+    centered.maxLines = 4;
     const int16_t line = screen.target().lineHeight(centered.font);
     const int16_t gap = screen.theme().spaceLg;
     const int16_t pad = static_cast<int16_t>(UITheme::getInstance().getMetrics().contentSidePadding);
-    const int16_t hintHeight = static_cast<int16_t>(line * 3);
+    const int16_t hintHeight = static_cast<int16_t>(line * 4);
+    const bool upload = task == Task::Upload;
     const int16_t buttonHeight = screen.theme().rowHeight;
     const int spare = screen.body().height - hintHeight - QR_SIZE - line - buttonHeight - 3 * gap;
     if (spare > 0) screen.spacer(static_cast<int16_t>(spare / 2));
-    screen.target().text(screen.takeTop(hintHeight, gap).inset(fui::Insets{0, pad, 0, pad}), tr(STR_LIBBY_SETUP_HINT),
-                         centered);
+    screen.target().text(screen.takeTop(hintHeight, gap).inset(fui::Insets{0, pad, 0, pad}),
+                         upload ? uploadHint.c_str() : tr(STR_LIBBY_SETUP_HINT), centered);
     const int16_t size =
         static_cast<int16_t>(std::min<int>(QR_SIZE, screen.body().height - line - buttonHeight - 2 * gap));
     const fui::Rect band = screen.takeTop(size, gap);
     qrRect = fui::Rect{static_cast<int16_t>(band.x + (band.width - size) / 2), band.y, size, size};
     screen.target().text(screen.takeTop(line, gap), address.c_str(), centered);
     fui::ButtonProps here;
-    here.label = tr(STR_LIBBY_ENTER_HERE);
-    here.action = ACTION_SIGN_IN;
+    here.label = upload ? tr(STR_LIBBY_TRANSFER_OTHER) : tr(STR_LIBBY_ENTER_HERE);
+    here.action = upload ? ACTION_TRANSFER : ACTION_SIGN_IN;
     here.styles = screen.theme().button;
     here.styles.normal.border = fui::Paint::solid(fui::Color::Black);
-    here.styles.normal.borderWidth = 1;
+    here.styles.normal.borderWidth = upload ? 0 : 1;
     here.radius = screen.theme().controlRadius;
     screen.button(here, screen.takeTop(buttonHeight).inset(fui::Insets{0, pad, 0, pad}));
     return;
@@ -604,7 +646,7 @@ void LibbyActivity::drawFooter() {
     up = selected == 0 ? tr(STR_REFRESH) : tr(STR_DIR_UP);
     down = listCount() > 1 ? tr(STR_DIR_DOWN) : "";
   } else if (state == SETUP) {
-    confirm = tr(STR_PLUGIN_SIGN_IN);
+    confirm = task == Task::Upload ? tr(STR_FILE_TRANSFER) : tr(STR_PLUGIN_SIGN_IN);
   } else if (state == State::ERROR) {
     confirm = tr(STR_RETRY);
   }

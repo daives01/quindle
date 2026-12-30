@@ -2,9 +2,13 @@
 
 #include <ArduinoJson.h>
 #include <Memory.h>
+#include <strings.h>
+
+#include <cstring>
 
 #include "AdeptClient.h"
 #include "Codec.h"
+#include "Xml.h"
 #include "util/StringUtils.h"
 
 namespace libby {
@@ -14,13 +18,22 @@ namespace {
 constexpr char CACHE_PATH[] = "/.crosspoint/libby-loans.json";
 constexpr size_t MAX_CACHE_BYTES = 256 * 1024;
 constexpr size_t MAX_RIGHTS_BYTES = 128 * 1024;
-constexpr size_t MAX_NAME_BYTES = 100;
 // Libby and the licence may disagree about the end by some hours. A larger gap
 // means that the loan was renewed or borrowed again.
 constexpr int64_t DUE_TOLERANCE_S = 36 * 3600;
 
 std::string text(const JsonVariantConst value) {
   return value.is<const char*>() ? std::string(value.as<const char*>()) : std::string();
+}
+
+// One of the titles may leave out the subtitle.
+bool sameBook(const std::string& a, const std::string& b) {
+  const std::string& shorter = a.size() < b.size() ? a : b;
+  const std::string& longer = a.size() < b.size() ? b : a;
+  if (shorter.empty() || strncasecmp(shorter.c_str(), longer.c_str(), shorter.size()) != 0) return false;
+  if (shorter.size() == longer.size()) return true;
+  const size_t next = longer.find_first_not_of(' ', shorter.size());
+  return next != std::string::npos && strchr(":;(-", longer[next]);
 }
 
 }  // namespace
@@ -158,22 +171,10 @@ std::string Shelf::newPath(const std::string& title) const {
   return {};
 }
 
-Status Shelf::download(const size_t index, LibbyClient& client, AdeptClient& adept, Account* account) {
-  if (index >= loans_.size()) return Error::Reply;
-  Loan& loan = loans_[index];
+// Saves the granted book under a free name. A failure leaves nothing behind.
+Status Shelf::store(const std::string& title, const Grant& grant, std::string& path) {
   Files& files = platform_.files;
-  Grant grant;
-  if (loan.isOpenFormat()) {
-    if (const Status status = client.fulfillmentUrl(loan, grant.url); !status.ok()) return status;
-  } else {
-    if (!account) return Error::NotActivated;
-    std::string acsm;
-    if (Status status = client.fetchAcsm(loan, acsm); !status.ok()) return status;
-    if (Status status = adept.fulfill(*account, acsm, grant); !status.ok()) return status;
-    if (grant.expires != 0 && grant.expires <= platform_.nowMs() / 1000) return Error::Expired;
-  }
-
-  std::string path = newPath(loan.title);
+  path = newPath(title);
   if (path.empty()) return Error::Card;
   const std::string part = path + ".part";
   Status status = platform_.http.download(grant.url, part);
@@ -185,19 +186,93 @@ Status Shelf::download(const size_t index, LibbyClient& client, AdeptClient& ade
   }
 
   // The licence and key go first, so a book never appears without them.
-  const bool licensed = loan.isOpenFormat() ||
+  const bool licensed = grant.rights.empty() ||
                         (files.write(path + ".rights", grant.rights) && files.writeKey(path, grant.key, grant.expires));
-  if (licensed && files.replace(part, path)) {
-    loan.path.swap(path);
-    if (save()) return {};
-    loan.path.swap(path);
-    if (!files.remove(path)) return Error::Card;
-  } else {
-    files.remove(part);
-  }
+  if (licensed && files.replace(part, path)) return {};
+  files.remove(part);
   files.remove(path + ".rights");
   files.remove(path + ".key");
   return Error::Card;
+}
+
+Status Shelf::download(const size_t index, LibbyClient& client, AdeptClient& adept, Account* account) {
+  if (index >= loans_.size()) return Error::Reply;
+  Loan& loan = loans_[index];
+  Files& files = platform_.files;
+  Grant grant;
+  if (loan.isOpenFormat()) {
+    if (const Status status = client.fulfillmentUrl(loan, grant.url); !status.ok()) return status;
+  } else {
+    if (!account) return Error::NotActivated;
+    // A file that the user put on the card comes first.
+    Status refused;
+    std::vector<std::string> folders = {folder_, "/"};
+    if (folder_ != "/Books") folders.push_back("/Books");
+    for (const std::string& folder : folders) {
+      for (const std::string& file : files.list(folder, ".acsm")) {
+        std::string text;
+        if (files.read(file, MAX_ACSM_BYTES, text) != Files::Read::Ok || !sameBook(loan.title, acsmTitle(text)))
+          continue;
+        refused = add(file, adept, *account);
+        if (refused.ok() || refused.error == Error::Cancelled || refused.error == Error::Network ||
+            refused.error == Error::Card) {
+          return refused;
+        }
+      }
+    }
+    if (refused.error == Error::Server) return refused;
+    std::string acsm;
+    if (Status status = client.fetchAcsm(loan, acsm); !status.ok()) return status;
+    if (Status status = adept.fulfill(*account, acsm, grant); !status.ok()) return status;
+    if (grant.expires != 0 && grant.expires <= platform_.nowMs() / 1000) return Error::Expired;
+  }
+
+  std::string path;
+  if (Status status = store(loan.title, grant, path); !status.ok()) return status;
+  loan.path.swap(path);
+  if (save()) return {};
+  loan.path.swap(path);
+  if (!files.remove(path)) return Error::Card;
+  files.remove(path + ".rights");
+  files.remove(path + ".key");
+  return Error::Card;
+}
+
+std::string Shelf::acsmTitle(const std::string& acsm) {
+  const auto token = xml::parse(acsm);
+  if (!token || !xml::isNamed(*token, "fulfillmentToken")) return {};
+  const xml::Node* metadata = xml::find(*token, "metadata");
+  const xml::Node* name = metadata ? xml::child(*metadata, "title") : nullptr;
+  const std::string title = name ? name->content() : std::string();
+  return title.empty() ? "Library book" : title;
+}
+
+Status Shelf::add(const std::string& file, AdeptClient& adept, Account& account) {
+  std::string acsm;
+  if (platform_.files.read(file, MAX_ACSM_BYTES, acsm) != Files::Read::Ok) return Error::Card;
+  std::string title = acsmTitle(acsm);
+  if (title.empty()) return Error::Reply;
+  Grant grant;
+  if (Status status = adept.fulfill(account, acsm, grant); !status.ok()) return status;
+  if (grant.expires != 0 && grant.expires <= platform_.nowMs() / 1000) return Error::Expired;
+
+  Loan* match = nullptr;
+  for (Loan& loan : loans_) {
+    const int64_t gap = loan.due == 0 ? 0 : grant.expires - loan.due;
+    if (loan.isOpenFormat() || gap < -DUE_TOLERANCE_S || gap > DUE_TOLERANCE_S || !sameBook(loan.title, title))
+      continue;
+    match = &loan;
+    title = loan.title;
+    break;
+  }
+  std::string path;
+  if (Status status = store(title, grant, path); !status.ok()) return status;
+  if (match) {
+    match->path = path;
+    save();  // if this fails, adopt() finds the book by its title
+  }
+  platform_.files.remove(file);  // it works only once
+  return {};
 }
 
 }  // namespace libby

@@ -44,10 +44,11 @@ class LibbyActivity final : public CatalogActivity {
  private:
   static constexpr freeink::ui::ActionId ACTION_REFRESH = ACTION_USER + 2;
   static constexpr freeink::ui::ActionId ACTION_SIGN_IN = ACTION_USER + 3;
+  static constexpr freeink::ui::ActionId ACTION_TRANSFER = ACTION_USER + 4;
 
   // What needs the network. Kept so that Retry repeats it.
-  enum class Task { Refresh, Link, Setup, SignIn, Download };
-  // CatalogActivity's names for the two setup screens.
+  enum class Task { Refresh, Link, Setup, SignIn, Download, Upload };
+  // CatalogActivity's names for the code and web page screens.
   static constexpr State LINKING = State::AUTH;
   static constexpr State SETUP = State::NO_TOKEN;
 
@@ -66,6 +67,8 @@ class LibbyActivity final : public CatalogActivity {
   libby::Status link();
   void startSetup();
   void setupLoop();
+  void closeServer();
+  void transferAnotherWay();
   void accountAdded();
   void enterAccount();
   void askUser();
@@ -96,6 +99,8 @@ class LibbyActivity final : public CatalogActivity {
   std::vector<Row> rows;
   std::vector<freeink::ui::ListItem> items;
   std::string address;
+  std::string uploadHint;
+  std::string acsmPath;  // the file from the page, for the next download
   std::string user;
   std::string password;  // empty except on the way to a sign-in
   freeink::ui::Rect qrRect{};

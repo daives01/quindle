@@ -12,6 +12,7 @@
 namespace libby {
 
 class AdeptClient;
+struct Grant;
 
 class Shelf {
  public:
@@ -37,7 +38,17 @@ class Shelf {
   // Downloads one loan. On failure or cancel the card is as it was.
   Status download(size_t index, LibbyClient& client, AdeptClient& adept, Account* account);
 
+  // Downloads the book of an ACSM file on the card, marks its loan if it is
+  // listed, and removes the file.
+  Status add(const std::string& file, AdeptClient& adept, Account& account);
+
+  // The title in an ACSM file. Empty for any other file.
+  static std::string acsmTitle(const std::string& acsm);
+  static constexpr size_t MAX_ACSM_BYTES = 64 * 1024;
+  static constexpr size_t MAX_NAME_BYTES = 100;
+
  private:
+  Status store(const std::string& title, const Grant& grant, std::string& path);
   bool lock(const std::string& path);
   bool save() const;
   std::string newPath(const std::string& title) const;
