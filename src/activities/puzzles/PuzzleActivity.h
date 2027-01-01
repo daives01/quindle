@@ -61,6 +61,8 @@ class PuzzleActivity final : public Activity {
   // A row of tools is words when split by "|" or marked by "*", otherwise single characters.
   static bool isWords(std::string_view row);
   static int buttonCount(std::string_view row);
+  // Takes the next button off a row of characters. A "~" before one makes it gray.
+  static std::string_view nextCharacter(std::string_view& row, bool& gray);
   // Which button of a row a tap at x falls on, or -1.
   static int buttonAt(std::string_view row, int x, int width);
   void drawButtons(std::string_view row, int x, int y, int width, int height, int font);

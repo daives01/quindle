@@ -213,8 +213,19 @@ bool PuzzleActivity::isWords(const std::string_view row) {
   return row.find('|') != std::string_view::npos || (!row.empty() && row[0] == '*');
 }
 
-int PuzzleActivity::buttonCount(const std::string_view row) {
-  return isWords(row) ? 1 + static_cast<int>(std::count(row.begin(), row.end(), '|')) : static_cast<int>(row.size());
+std::string_view PuzzleActivity::nextCharacter(std::string_view& row, bool& gray) {
+  gray = row.size() > 1 && row[0] == '~';
+  row.remove_prefix(gray);
+  const auto character = row.substr(0, 1);
+  row.remove_prefix(character.size());
+  return character;
+}
+
+int PuzzleActivity::buttonCount(std::string_view row) {
+  if (isWords(row)) return 1 + static_cast<int>(std::count(row.begin(), row.end(), '|'));
+  int count = 0;
+  for (bool gray; !row.empty(); count++) nextCharacter(row, gray);
+  return count;
 }
 
 int PuzzleActivity::buttonAt(const std::string_view row, const int x, const int width) {
@@ -239,7 +250,8 @@ int PuzzleActivity::toolAt(std::string_view tools, const Board& g, const int x, 
         for (int i = 0; i < button; i++) row.remove_prefix(row.find('|') + 1);
         label = row.substr(0, row.find('|'));
       } else {
-        label = row.substr(button, 1);
+        bool gray;
+        for (int i = 0; i <= button; i++) label = nextCharacter(row, gray);
       }
       return first + button;
     }
@@ -264,7 +276,7 @@ int PuzzleActivity::keyAt(const Board& g, const Tap& tap) const {
     return 0;
   }
   if (x >= g.x && x < g.x + layout.columns * g.pitch && y >= g.y && y < g.y + layout.rows * g.pitch) {
-    return 1 + (y - g.y) / g.pitch * layout.columns + (x - g.x) / g.pitch;
+    return PuzzleVM::squareKey(1 + (y - g.y) / g.pitch * layout.columns + (x - g.x) / g.pitch);
   }
   // A button that changed since the tap, such as one now asking to confirm, was not what the finger aimed at.
   std::string_view seen, current;
@@ -495,7 +507,8 @@ void PuzzleActivity::drawButtons(std::string_view row, const int x, const int y,
   const int slots = words ? count : std::max(count, 9);
   const int gap = words ? 5 : 1;
   for (int i = 0; i < count; i++) {
-    const auto label = words ? row.substr(0, row.find('|')) : row.substr(0, 1);
+    bool gray = false;
+    const auto label = words ? row.substr(0, row.find('|')) : nextCharacter(row, gray);
     const bool selected = words && !label.empty() && label[0] == '*';
     char text[sizeof(game.frame.tools)]{};
     label.substr(selected).copy(text, sizeof(text) - 1);
@@ -508,7 +521,12 @@ void PuzzleActivity::drawButtons(std::string_view row, const int x, const int y,
     }
     renderer.drawText(font, left + (w - renderer.getTextWidth(font, text)) / 2,
                       y + (height - renderer.getLineHeight(font)) / 2, text, !selected);
-    row.remove_prefix(std::min(label.size() + (words ? 1 : 0), row.size()));
+    if (gray) {
+      for (int dy = 0; dy < height; dy++) {
+        for (int dx = dy % 2; dx < w; dx += 2) renderer.drawPixel(left + dx, y + dy, false);
+      }
+    }
+    if (words) row.remove_prefix(std::min(label.size() + 1, row.size()));
   }
 }
 

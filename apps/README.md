@@ -21,7 +21,7 @@ Lua's standard libraries are not available. An app gets 64 KB of memory and 100,
 
 | Input | Meaning |
 | --- | --- |
-| `key` | 0 at the start, 1 to 100 for a square (left to right, top to bottom), 101 and up for a tool, 121 to 130 for a level. 120 only passes on the time, before the app closes |
+| `key` | 0 at the start, 1 to 100 for a square (left to right, top to bottom; square 101 is 131 and so on), 101 and up for a tool, 121 to 130 for a level. 120 only passes on the time, before the app closes |
 | `saved(i)` | byte `i` of the last save, 1 to 1024 |
 | `data(n)` | record `n` as text, or nothing. `data(n, i)` is one byte, `data(n, i, j)` a part of it |
 | `seconds` | playing time since the last call, up to 300 |
@@ -29,14 +29,14 @@ Lua's standard libraries are not available. An app gets 64 KB of memory and 100,
 | Output | Meaning |
 | --- | --- |
 | `message` | up to 40 characters above the board, often `""` |
-| `tools` | one button per character, or words as `"*Fill\|Mark"`; `*` fills a button and also makes a lone word such as `"*Next"` one button. `/` starts a second row |
+| `tools` | one button per character, or words as `"*Fill\|Mark"`; `*` fills a button and also makes a lone word such as `"*Next"` one button. `~` before a character makes its button gray, but taps still reach the app. `/` starts a second row |
 | `cells` | a character code per square, or 1 to 9 for a printed digit (bold, on a dotted square); negative means filled (or framed, in chess) |
 | `save` | up to 1,024 bytes, written when the app closes or the reader sleeps |
 | `extra` | with `clues=true`: numbers for each column, then each row, such as `"3 1"`. With `notes=true`: small digits per square, 1 for a 1, 2 for a 2, 4 for a 3 and so on, added up |
 | `levels` | optional menu shown before the board, up to 10 rows such as `"*Easy\|Hard"`. `*` marks the current level, whose name joins the title. Text after a colon goes on the right: `"Easy:12 of 500"`. Back returns to the menu |
 | `newBoard` | optional boolean. True discards pending taps for the previous board. If omitted, the reader infers a change from the clues and cells |
 
-Layout fields: `columns` and `rows` (up to 10), `box` (squares between heavy lines), `chess` (a checkered board where `KQRBNPkqrbnp` are pieces), `clues` and `notes`. Without a layout the board is 9 by 9 with heavy lines every 3 squares.
+Layout fields: `columns` (up to 10) and `rows` (up to 12), `box` (squares between heavy lines), `chess` (a checkered board where `KQRBNPkqrbnp` are pieces), `clues` and `notes`. Without a layout the board is 9 by 9 with heavy lines every 3 squares.
 
 Only install apps you trust: the limits above are not a security audit.
 

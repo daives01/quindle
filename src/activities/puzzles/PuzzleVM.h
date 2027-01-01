@@ -10,19 +10,22 @@ extern "C" {
 class PuzzleVM {
  public:
   static constexpr size_t maxSource = 8192, budget = 65536, saveSize = 1024;
-  static constexpr int maxSide = 10, firstTool = 101, leaving = 120, firstLevel = 121, maxLevels = 10;
+  static constexpr int maxColumns = 10, maxRows = 12, maxCells = maxColumns * maxRows, firstTool = 101, leaving = 120,
+                       firstLevel = 121, maxLevels = 10;
   static constexpr size_t maxRecord = 128;
+  // The key of a square, from 1. Tools and levels sit between square 100 and the next ones.
+  static constexpr int squareKey(int square) { return square <= 100 ? square : firstLevel + maxLevels + square - 101; }
   struct Frame {
     char message[41]{};
     char tools[48]{};
     // The menu shown first, such as "*Easy:2 of 9|Hard"; "*" marks the current level.
     char levels[320]{};
-    int8_t cells[maxSide * maxSide]{};
+    int8_t cells[maxCells]{};
     uint8_t save[saveSize]{};
     // The numbers above each column, then left of each row.
-    char clues[2 * maxSide][12]{};
+    char clues[maxColumns + maxRows][12]{};
     // Small digits in a square, bit 0 for 1.
-    uint16_t notes[maxSide * maxSide]{};
+    uint16_t notes[maxCells]{};
   };
   struct Layout {
     int columns = 9, rows = 9;
@@ -67,7 +70,7 @@ class PuzzleVM {
   // seconds is the playing time since the last step. The leaving key only passes on the time.
   bool step(int key, int seconds = 0) {
     displayChanged = saveChanged = false;
-    if (!vm || key < 0 || key >= firstLevel + maxLevels) return false;
+    if (!vm || key < 0 || key > squareKey(maxCells)) return false;
     lua_pushvalue(vm, 1);
     lua_pushinteger(vm, key);
     // Read-only access to the previous save. No user-controlled paths or standard libraries.
@@ -159,11 +162,11 @@ class PuzzleVM {
     lua_pushlstring(s, self.record + first - 1, last < first ? 0 : static_cast<size_t>(last - first + 1));
     return 1;
   }
-  int field(const char* name, int fallback) {
+  int field(const char* name, int fallback, int limit) {
     lua_getfield(vm, 2, name);
     int isInteger = 0;
     const auto v = lua_tointegerx(vm, -1, &isInteger);
-    const int result = lua_isnil(vm, -1) ? fallback : isInteger && v >= 0 && v <= maxSide ? static_cast<int>(v) : -1;
+    const int result = lua_isnil(vm, -1) ? fallback : isInteger && v >= 0 && v <= limit ? static_cast<int>(v) : -1;
     lua_pop(vm, 1);
     return result;
   }
@@ -175,9 +178,9 @@ class PuzzleVM {
   }
   bool readLayout() {
     if (lua_istable(vm, 2)) {
-      layout.columns = field("columns", 9);
-      layout.rows = field("rows", 9);
-      layout.box = field("box", layout.columns == 9 ? 3 : 0);
+      layout.columns = field("columns", 9, maxColumns);
+      layout.rows = field("rows", 9, maxRows);
+      layout.box = field("box", layout.columns == 9 ? 3 : 0, maxColumns);
       layout.chess = flag("chess");
       layout.clues = flag("clues");
       layout.notes = flag("notes");

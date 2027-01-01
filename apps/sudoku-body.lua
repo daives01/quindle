@@ -2,7 +2,7 @@
 local COUNT=PER_LEVEL
 -- Saved: the level and whether notes are on, then for each level the grid number and
 -- two bytes per square, holding a digit as 512+digit or a bit per note. Then the times and the progress.
-local s,board,notes,answer,given={},{},{},{},{}
+local s,board,notes,answer,given,placed={},{},{},{},{},{}
 local base,sel,solved,ask,time=0,0,false,0,0
 local DONE=512
 local NAMES={"Easy","Medium","Hard"}
@@ -40,6 +40,10 @@ local function peer(i,j)
   i=i-1; j=j-1
   return i//9==j//9 or i%9==j%9 or (i//27==j//27 and i%9//3==j%9//3)
 end
+-- Whether all nine of a digit are placed. The selected square can still drop its own.
+local function full(d)
+  return placed[d]>8 and not (sel>0 and (digit(sel)==d or s[2]==1 and get(sel)<512 and get(sel)&(1<<(d-1))>0))
+end
 local function enter(d)
   local v=get(sel)
   if s[2]==1 then
@@ -76,14 +80,16 @@ return function(k,saved,read,passed)
     if k==101 then open(read,nextPuzzle(number())-number()) end
   elseif k<=81 then sel=(given[k] or sel==k) and 0 or k
   elseif k<=109 then
-    if sel>0 then enter(k-100) end
+    if sel>0 and not full(k-100) then enter(k-100) end
   elseif k==110 or k==113 then
     if asked~=k and started() then ask=k else open(read,k-111<0 and -1 or 1) end
   elseif k==111 then s[2]=1-s[2]
   elseif k==112 then checked=true end
   local wrong,right=0,0
+  for d=1,9 do placed[d]=0 end
   for i=1,81 do
     local d=digit(i)
+    if d>0 then placed[d]=placed[d]+1 end
     if d==answer[i] then right=right+1 elseif d>0 then wrong=wrong+1 end
     notes[i]=d==0 and get(i) or 0
     -- 1-9 are bold digits, for the given ones.
@@ -100,6 +106,8 @@ return function(k,saved,read,passed)
     if best==0 or t<best then best=t; keep(time+2,t) end
     msg="Solved  "..clock(t)..(t==best and "" or "   Best "..clock(best))
   end
-  return msg,solved and "*Next" or "123456789/"..(ask==110 and "*<|" or "<|")..(s[2]==1 and "*" or "").."Notes|Check|"..(ask==113 and "*>" or ">"),
+  local digits=""
+  for d=1,9 do digits=digits..(placed[d]>8 and "~" or "")..d end
+  return msg,solved and "*Next" or digits.."/"..(ask==110 and "*<|" or "<|")..(s[2]==1 and "*" or "").."Notes|Check|"..(ask==113 and "*>" or ">"),
     board,s,notes,menu()
 end,{notes=true}

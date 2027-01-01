@@ -226,6 +226,46 @@ int main(int argc, char** argv) {
     assert(number(2) == grids);
     tap(113);
     assert(number(2) == 1);
+    // A digit placed nine times is gray and only its own squares can drop it.
+    {
+      const auto now = recordAt(number(2));
+      const auto value = [&](int i) { return now[i] <= '9' ? now[i] - '0' : now[i] - 'a' + 1; };
+      int own = 0, other = 0;
+      for (int i = 0; i < 81; i++) {
+        if (now[i] <= '9') continue;
+        if (value(i) != right) {
+          other = i + 1;
+          continue;
+        }
+        assert(!strchr(f.tools, '~'));
+        own = i + 1;
+        tap(own);
+        tap(100 + right);
+      }
+      const std::string gray = "~" + std::to_string(right);
+      assert(own && strstr(f.tools, gray.c_str()));
+      tap(other);
+      assert(strstr(f.tools, gray.c_str()));
+      for (int notesOn = 0; notesOn < 2; notesOn++) {
+        tap(100 + right);
+        assert(!vm.saveChanged && f.cells[other - 1] == -' ' && !f.notes[other - 1]);
+        tap(111);
+      }
+      tap(other);
+      resume(sudoku);
+      assert(strstr(f.tools, gray.c_str()));
+      tap(own);
+      tap(100 + right);
+      assert(f.cells[own - 1] == -' ' && !strchr(f.tools, '~'));
+      for (int i = 0; i < 81; i++) {
+        if (now[i] <= '9' || value(i) != right || i + 1 == own) continue;
+        tap(i + 1);
+        tap(100 + right);
+      }
+      tap(113);
+      tap(113);
+      tap(110);
+    }
     // Times: kept per level, stopped once solved, and compared with the best.
     const auto solve = [&](int seconds) {
       const auto now = recordAt(number(2));
@@ -279,28 +319,31 @@ int main(int argc, char** argv) {
 #endif
 
   peak = 0;
-  constexpr int MINES[] = {10, 14, 18};
+  constexpr int MINES[] = {15, 21, 27};
+  constexpr int SQUARES = 120, STATE = SQUARES + 4, BOARDS = 268;
+  const auto square = [&](int i) { tap(PuzzleVM::squareKey(i)); };
   for (int level = 0; level < 3; level++) {
-    const auto* s = f.save + 1 + 85 * level;
+    const auto* s = f.save + BOARDS + STATE * level;
     const std::string left = std::to_string(MINES[level] - 1) + " mines";
     f = {};
     assert(run(mines));
+    assert(vm.layout.columns * vm.layout.rows == SQUARES);
     tap(121 + level);
     tap(102);
     for (int i = 1; i <= MINES[level] + 1; i++) tap(i);
     assert(!vm.saveChanged && !strcmp(f.message, "0 mines"));
     tap(1);
-    tap(81);
-    assert(f.cells[80] == -'F');
-    for (int first = 1; first <= 81; first++) {
+    square(SQUARES);
+    assert(f.cells[SQUARES - 1] == -'F');
+    for (int first = 1; first <= SQUARES; first++) {
       f = {};
       assert(run(mines));
       tap(121 + level);
-      tap(first);
+      square(first);
       assert(!vm.boardChanged);
       assert(f.cells[first - 1] == ' ');
       int count = 0, mine = 0;
-      for (int i = 0; i < 81; i++) {
+      for (int i = 0; i < SQUARES; i++) {
         if (s[i] >= 4) {
           count++;
           mine = i + 1;
@@ -308,7 +351,7 @@ int main(int argc, char** argv) {
       }
       assert(count == MINES[level]);
       tap(102);
-      tap(mine);
+      square(mine);
       assert(f.cells[mine - 1] == -'F' && f.message == left);
       resume(mines);
       // Another level has its own board.
@@ -316,27 +359,28 @@ int main(int argc, char** argv) {
       assert(f.cells[first - 1] == -' ');
       tap(121 + level);
       assert(f.cells[mine - 1] == -'F' && f.cells[first - 1] == ' ');
-      tap(mine);
+      square(mine);
       tap(101);
-      tap(mine);
+      square(mine);
       assert(!strcmp(f.message, "Mine hit") && !strcmp(f.tools, "*New game"));
       stays();
       tap(101);
       assert(vm.boardChanged);
-      tap(first, 500);  // the clock starts with the first square
+      tap(PuzzleVM::squareKey(first), 500);  // the clock starts with the first square
       tap(120, 61);
-      for (int i = 0; i < 81 && !s[84]; i++) {
-        if (s[i] == 0) tap(i + 1);
+      for (int i = 0; i < SQUARES && !s[STATE - 1]; i++) {
+        if (s[i] == 0) square(i + 1);
       }
       assert(!strcmp(f.message, "Won  1:01"));
       resume(mines);
     }
   }
-  for (int flag : {2, 10}) {
+  for (int flag : {2, 11}) {
     f = {};
-    f.save[82] = f.save[83] = f.save[1] = 1;
-    f.save[2] = 4;
-    for (int i = 73; i <= 81; ++i) f.save[i] = 4;
+    auto* s = f.save + BOARDS;
+    s[SQUARES] = s[SQUARES + 1] = s[0] = 1;
+    s[1] = 4;
+    for (int i = SQUARES - 14; i < SQUARES; ++i) s[i] = 4;
     assert(run(mines));
     tap(1);
     assert(!vm.saveChanged);
@@ -345,11 +389,17 @@ int main(int argc, char** argv) {
     tap(101);
     tap(1);
     if (flag == 2)
-      assert(f.cells[9] == '1' && f.cells[10] == '1');
+      assert(f.cells[10] == '1' && f.cells[11] == '1');
     else
       assert(!strcmp(f.message, "Mine hit"));
   }
-  std::cout << "243 Minesweeper openings, flags, losses, wins and levels passed, peak " << peak << "\n";
+  // The save of an older version keeps its level and starts a new board.
+  f = {};
+  memset(f.save + 1, 1, 267);
+  f.save[0] = 2;
+  assert(run(mines));
+  assert(f.save[0] == 2 && !strcmp(f.message, "27 mines") && f.cells[0] == -' ');
+  std::cout << 3 * SQUARES << " Minesweeper openings, flags, losses, wins and levels passed, peak " << peak << "\n";
 #ifdef PUZZLE_PROFILE
   profile::report("Minesweeper");
 #endif
@@ -363,7 +413,7 @@ int main(int argc, char** argv) {
   assert(vm.layout.columns == 8 && vm.layout.rows == 8 && vm.layout.chess);
   for (int level = 0; level < categories; level++) {
     const int base = 1 + 3 * level;
-    tap(121 + level);
+    tap(122 + level);
     for (int n = 1; n <= puzzles; n++) {
       const auto puzzle = recordAt(level * puzzles + n);
       const int steps = puzzle[65] - '0';
@@ -402,14 +452,14 @@ int main(int argc, char** argv) {
           if (n % 10 == 0) {
             // The place on this level survives a look at another one.
             const auto before = f;
-            tap(121 + (level + 1) % categories);
-            tap(121 + level);
+            tap(122 + (level + 1) % categories);
+            tap(122 + level);
             assert(!memcmp(before.cells, f.cells, sizeof(f.cells)) && !memcmp(before.save + base, f.save + base, 3));
           }
         }
         if (n % 5 == 0) resume(chess);
       }
-      assert(!strcmp(f.tools, "*Next") && progress(level) == of(n, puzzles));
+      assert(!strcmp(f.tools, "*Next") && progress(level + 1) == of(n, puzzles));
       stays();
       tap(101);
     }
@@ -422,8 +472,68 @@ int main(int argc, char** argv) {
   }
   memset(f.save, 255, sizeof(f.save));
   assert(run(chess));
-  assert(f.save[0] == 0 && number(1) == 1 && f.save[3] == 0 && progress(8) == of(puzzles, puzzles));
-  std::cout << categories * puzzles << " chess puzzles, hints, wrong moves and levels passed, peak " << peak << "\n";
+  assert(f.save[0] == 0 && number(1) == 1 && f.save[3] == 0 && progress(9) == of(puzzles, puzzles));
+  // Random plays every puzzle once, in its level's own list, and never names the level.
+  f = {};
+  assert(run(chess));
+  tap(121);
+  int last = -1, switches = 0;
+  for (int solved = 1; solved <= categories * puzzles; solved++) {
+    const int level = f.save[0];
+    const auto hidden = [&] {
+      const std::string levels = f.levels;
+      assert(levels.rfind("*Random:", 0) == 0 && levels.find('*', 1) == std::string::npos);
+    };
+    hidden();
+    switches += level != last;
+    last = level;
+    const auto puzzle = recordAt(level * puzzles + number(1 + 3 * level));
+    const auto at = [&](int i) { return puzzle[66 + i] - 39; };
+    const int steps = puzzle[65] - '0';
+    assert(!strcmp(f.tools, "Hint|>") && !strcmp(f.message, puzzle[64] == 'w' ? "White to play" : "Black to play"));
+    if (solved % 50 == 0) {
+      tap(101);
+      tap(101);
+      assert(f.cells[at(0) - 1] < 0 && f.cells[at(1) - 1] < 0);
+      tap(at(0));
+      int wrong = 1;
+      while (wrong == at(1) || shown(wrong) != ' ') wrong++;
+      tap(wrong);
+      assert(!strcmp(f.message, "Try another move"));
+      // A look at another level keeps the pick.
+      tap(122 + (level + 1) % categories);
+      assert(strncmp(f.levels, "Random", 6) == 0 && !strcmp(f.tools, "<|Hint|>"));
+      tap(121);
+      assert(f.save[0] == level);
+      hidden();
+      resume(chess);
+    }
+    const auto before = progress(level + 1);
+    for (int step = 0; step < steps; step++) {
+      tap(at(4 * step));
+      if (f.cells[at(4 * step) - 1] >= 0) tap(at(4 * step));
+      tap(at(4 * step + 1));
+    }
+    assert(!strcmp(f.tools, "*Next") && progress(0) == of(solved, categories * puzzles) &&
+           progress(level + 1) != before);
+    if (solved % 50 == 0) resume(chess);
+    tap(101);
+  }
+  assert(switches > categories * puzzles / 2);
+  // With everything solved it still offers puzzles.
+  assert(!strcmp(f.tools, "Hint|>"));
+  // Skipping moves the level on.
+  f = {};
+  assert(run(chess));
+  tap(121);
+  for (int i = 0; i < 200; i++) {
+    const int level = f.save[0], n = number(1 + 3 * level);
+    tap(102);
+    assert(f.save[0] != level || number(1 + 3 * level) == n + 1);
+  }
+  assert(progress(0) == of(0, categories * puzzles));
+  std::cout << categories * puzzles << " chess puzzles, hints, wrong moves, levels and random play passed, peak "
+            << peak << "\n";
 #ifdef PUZZLE_PROFILE
   profile::report("Chess");
 #endif
@@ -502,8 +612,8 @@ int main(int argc, char** argv) {
 #endif
   // Bad layouts are refused. Reading outside the records gives nothing.
   const std::string handler = "return function(k,s,d) return d(9999) or 'ok','T',{},{} end,";
-  for (const auto layout :
-       {"5", "{columns=0}", "{columns=11}", "{rows=0}", "{box=-1}", "{columns='x'}", "{clues=true}", "{notes=true}"}) {
+  for (const auto layout : {"5", "{columns=0}", "{columns=11}", "{rows=0}", "{rows=13}", "{box=-1}", "{columns='x'}",
+                            "{clues=true}", "{notes=true}"}) {
     assert(!run(handler + layout));
     assert(vm.layout.columns && vm.layout.rows);
   }
@@ -527,10 +637,10 @@ int main(int argc, char** argv) {
   vm.readRecord = nullptr;
   if (trace.is_open()) trace.close();
   f = {};
-  f.save[82] = 13;
-  f.save[11] = 1;  // An unplanted board cannot have an open cell.
+  f.save[BOARDS + SQUARES] = 13;
+  f.save[BOARDS + 9] = 1;  // An unplanted board cannot have an open cell.
   assert(run(mines));
-  assert(f.save[11] == 0 && f.save[82] == 1);
+  assert(f.save[BOARDS + 9] == 0 && f.save[BOARDS + SQUARES] == 1);
   std::cout << "PASS unplanted board with an open cell resets before rendering\n";
 
   // A gesture can change the display, the save, both, or neither.
